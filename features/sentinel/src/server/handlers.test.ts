@@ -11,6 +11,7 @@ import {
     sentinelCount,
     sentinelFindings,
     sentinelOverview,
+    sentinelReopen,
     sentinelResetBaseline,
     sentinelResolve,
     sentinelScanNow,
@@ -357,6 +358,32 @@ describe('sentinel.acknowledge et sentinel.resolve : un groupe d’un geste', ()
             handlerFor(sentinelResolve)(ctx, { findingIds: [1, 2] }),
             (e: unknown) => e instanceof FeatureError && e.code === 'conflict'
         );
+    });
+});
+
+describe('clore ou rouvrir un constat : le droit d’écrire sur la machine', () => {
+    const forbidden = (e: unknown): boolean => e instanceof FeatureError && e.code === 'forbidden';
+
+    it('refuse à qui ne fait que lire la machine, sans rien écrire', async () => {
+        const repo = fakeRepo([
+            finding({ id: 1, device_id: 'dev-a' }),
+            finding({ id: 2, device_id: 'dev-a', state: 'acknowledged' })
+        ]);
+        const ctx = createTestContext({ repo, devices: FLEET, readOnlyDevices: ['dev-a'] });
+
+        await assert.rejects(
+            handlerFor(sentinelAcknowledge)(ctx, { findingIds: [1], scope: 'device', reason: null }),
+            forbidden
+        );
+        await assert.rejects(handlerFor(sentinelResolve)(ctx, { findingIds: [1] }), forbidden);
+        await assert.rejects(handlerFor(sentinelReopen)(ctx, { findingId: 2 }), forbidden);
+
+        assert.deepEqual(
+            repo.findingRows.map((r) => r.state),
+            ['open', 'acknowledged']
+        );
+        assert.equal(repo.allowRows.length, 0);
+        assert.equal(ctx.recorded.audits.length, 0);
     });
 });
 

@@ -39,8 +39,8 @@ interface AuthorizedFinding {
  * réglages valent pour toute sa flotte, qu'un espace où il n'est que projeté
  * ne voit pas.
  */
-async function homeDevice(ctx: Ctx, deviceId: string, level: 'read' | 'write' = 'read'): Promise<SdkDevice> {
-    const device = await ctx.deveye.devices.authorize(deviceId, { level });
+async function homeDevice(ctx: Ctx, deviceId: string): Promise<SdkDevice> {
+    const device = await ctx.deveye.devices.authorize(deviceId, { level: 'write' });
     if (device.workspaceId !== ctx.workspaceId) {
         throw new FeatureError('forbidden', "Sentinelle se règle depuis l'espace de cette machine");
     }
@@ -307,7 +307,7 @@ export const sentinelHandlers = [
         access: { level: 'write' },
         mutates: true,
         handler: async (ctx: Ctx, input) => {
-            const device = await homeDevice(ctx, input.deviceId, 'write');
+            const device = await homeDevice(ctx, input.deviceId);
             const current = await ctx.repo.deviceConfig.get(device.id);
             const wasEnabled = current?.enabled === 1;
 
@@ -356,7 +356,7 @@ export const sentinelHandlers = [
         ...sentinelScanNow,
         access: { level: 'write' },
         handler: async (ctx: Ctx, input) => {
-            const device = await homeDevice(ctx, input.deviceId, 'write');
+            const device = await homeDevice(ctx, input.deviceId);
             const config = await ctx.repo.deviceConfig.get(device.id);
             if (config?.enabled !== 1) {
                 throw new FeatureError('conflict', "Sentinelle n'est pas active sur cet appareil");
@@ -371,7 +371,7 @@ export const sentinelHandlers = [
         access: { level: 'write' },
         mutates: true,
         handler: async (ctx: Ctx, input) => {
-            const device = await homeDevice(ctx, input.deviceId, 'write');
+            const device = await homeDevice(ctx, input.deviceId);
             // Le moteur d'abord : sans lui, autant échouer avant d'avoir effacé quoi
             // que ce soit.
             const running = engine();
