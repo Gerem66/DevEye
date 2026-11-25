@@ -43,6 +43,10 @@
     "node_modules/@deveye/types/src/sdk/visitors.ts": {
       "count": 1,
       "reason": "L'empreinte d'un visiteur : le sel secret du module y entre en premier, et tourne chaque jour. Un condensé sous secret, pas un condensé nu."
+    },
+    "node_modules/@deveye/types/src/crypto/webcrypto.ts": {
+      "count": 1,
+      "reason": "La primitive SHA-256 du socle crypto du navigateur, rendue telle quelle à son appelant : ce qu'il condense (la transcription d'une poignée de main, l'empreinte d'une clé publique) se juge chez lui."
     }
   }
 }
