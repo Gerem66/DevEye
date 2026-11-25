@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import { maintenance } from '@/Services/maintenance';
 import { passwordResetMail } from '@/Services/passwordReset/mails';
-import type { TestSession } from '../accounts';
+import { sessionKeyOf, type TestSession } from '../accounts';
 import { check, expectRefusal, type E2eContext, type E2eScenario } from '../scenario';
 
 const RESET_SUBJECT = passwordResetMail('', '', false).subject;
@@ -135,11 +135,24 @@ export const passwordReset: E2eScenario = {
                 const login = await logIn(account, password);
                 check(login.status === 'signedIn', 'Le nouveau mot de passe n’a pas ouvert la session');
                 await account.client.connect();
-                const { status } = await account.client.send<{ status: { enabled: boolean; unlocked: boolean } }>(
-                    'secrecy.unlock',
-                    { password }
+                type Status = { status: { enabled: boolean; unlocked: boolean } };
+                const opened = await account.client.send<Status>('secrecy.status', {});
+                check(opened.status.enabled && opened.status.unlocked, 'La connexion n’a pas ouvert les données');
+
+                // Verrouillée, la session se rouvre par la clé que l'appareil tire
+                // du mot de passe : lui ne part pas, et le serveur le refuse.
+                await account.client.send('secrecy.lock', {});
+                await expectRefusal(account.client.send('secrecy.unlock', { password }), 'conflict');
+                await expectRefusal(
+                    account.client.send('secrecy.unlock', {
+                        sessionKey: await sessionKeyOf(account.client, newPassword())
+                    }),
+                    'auth_invalid'
                 );
-                check(status.enabled && status.unlocked, 'Le nouveau mot de passe n’ouvre pas les données chiffrées');
+                const { status } = await account.client.send<Status>('secrecy.unlock', {
+                    sessionKey: await sessionKeyOf(account.client, password)
+                });
+                check(status.enabled && status.unlocked, 'La clé de session n’ouvre pas les données chiffrées');
             }
         },
         {

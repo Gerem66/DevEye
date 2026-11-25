@@ -83,6 +83,7 @@ const AT_OPENING: readonly (readonly [string, Answer<never, unknown>])[] = [
                 enabled: false,
                 unlocked: false,
                 recoveryEnabled: false,
+                kdf: null,
                 reAuthInterval: null,
                 unlockedUntil: null
             }

@@ -6,14 +6,16 @@ import { Dialog } from '@/Components/Dialog';
 import ErrorNote, { type ErrorNoteInput } from '@/Components/ErrorNote';
 import { TextInput } from '@/Components';
 import Button from '@/Components/Button';
+import { sessionKeyOf, unlockSession } from '@/crypto/sessionKey';
 import { cancelUnlock, resolveUnlock, useSecrecy, useUnlockTarget } from '@/stores/secrecy';
 
 /**
  * App-level prompt for password-based encryption. Mounted once; opens whenever
- * a feature calls `ensureUnlocked()` (typically after a `locked` error). On
- * success the session DEK is held server-side for the rest of the connection.
+ * a feature calls `ensureUnlocked()` (typically after a `locked` error). The
+ * password is turned into the account's session key here and goes no further:
+ * the server receives that key, and holds the DEK it opens for the session.
  */
-export default function SecrecyGate() {
+export default function SecrecyGate({ derive = sessionKeyOf }: { derive?: typeof sessionKeyOf }) {
     const { prompting } = useSecrecy();
     const promptFor = useUnlockTarget();
     const [password, setPassword] = useState('');
@@ -48,7 +50,7 @@ export default function SecrecyGate() {
             // passe est celui du compte de là-bas, et ne passe que par elle.
             const conn = promptFor ? ws.connectionFor(promptFor.instanceId) : ws;
             if (!conn) throw new WsError('closed', 'Instance distante déconnectée');
-            await conn.send('secrecy.unlock', { password });
+            await unlockSession(conn, password, derive);
             reset();
             resolveUnlock();
         } catch (e) {

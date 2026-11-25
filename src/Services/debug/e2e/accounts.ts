@@ -1,3 +1,7 @@
+import type { SecrecyStatus } from '@deveye/types';
+import { deriveSessionKey, webCryptoProvider } from '@deveye/types/crypto';
+import argon2 from 'argon2';
+
 import { hashPassword } from '@/auth/argon';
 import type { Database } from '@/db';
 import { deleteUserEverywhere } from '@/features/_users';
@@ -67,4 +71,27 @@ export async function removeTestAccount(
     await deleteUserEverywhere({ db, live }, account.userId, by);
     await db.debug.purgeLogsOf([account.userId]);
     await db.debug.purgeSignupsLike(account.email);
+}
+
+/**
+ * La clé de session qu'un appareil tire d'un mot de passe, d'après ce que le
+ * statut du compte dit de sa dérivation : ce que `secrecy.unlock` reçoit.
+ */
+export async function sessionKeyOf(client: TestClient, password: string): Promise<string> {
+    const { status } = await client.send<{ status: SecrecyStatus }>('secrecy.status', {});
+    if (status.kdf?.scheme !== 'session') throw new Error('Ce compte ne se déverrouille pas par une clé de session');
+    const master = await argon2.hash(password, {
+        type: argon2.argon2id,
+        raw: true,
+        hashLength: 32,
+        salt: Buffer.from(status.kdf.salt, 'base64url'),
+        memoryCost: status.kdf.memoryKiB,
+        timeCost: status.kdf.iterations,
+        parallelism: status.kdf.parallelism
+    });
+    try {
+        return Buffer.from(await deriveSessionKey(webCryptoProvider(), new Uint8Array(master))).toString('base64url');
+    } finally {
+        master.fill(0);
+    }
 }

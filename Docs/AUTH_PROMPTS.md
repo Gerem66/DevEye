@@ -7,8 +7,13 @@ celle qui existe au lieu d'en écrire une.
 
 - Fichier : `client/src/Components/SecrecyGate/SecrecyGate.tsx`, monté une fois
   au niveau de l'app.
-- Commande WS : `secrecy.unlock` (entrée `{ password }`, le mot de passe du
-  compte ; l'espace visé voyage sur l'enveloppe, comme pour toute commande).
+- Commande WS : `secrecy.unlock`, entrée `{ sessionKey }` : la clé de session
+  que le navigateur tire du mot de passe saisi (`unlockSession`,
+  `client/src/crypto/sessionKey.ts`, d'après le `kdf` de `secrecy.status`). Le
+  mot de passe ne part pas. Seul un compte dont l'emballage date d'avant
+  (`kdf.scheme === 'legacy'`) envoie `{ password }`, une fois : le serveur le
+  fait alors monter. L'espace visé voyage sur l'enveloppe, comme pour toute
+  commande.
 - Rôle : déverrouille la **DEK gardée** de la session quand « Chiffrement par
   mot de passe » est actif (le `SecureStore` est verrouillé).
 - Portée : la session (DEK en cache côté serveur, fenêtre de grâce glissante ;

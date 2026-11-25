@@ -52,6 +52,7 @@ async function buildStatus(ctx: FeatureContext): Promise<SecrecyStatus> {
         enabled,
         unlocked: await ctx.secure.isUnlockedPassive(),
         recoveryEnabled: row.recovery_wrapped !== null,
+        kdf: ctx.secretKeys.kdfOf(row),
         reAuthInterval: await reAuthInterval(ctx),
         // Only meaningful while the feature is on and the session is unlocked with
         // a real (non single-use) cached DEK; null otherwise (see peekDekExpiry).
@@ -112,18 +113,28 @@ export const secrecyUnlockFeature: FeatureDefinition<
             // Nothing to unlock — server-wrapped data is always accessible.
             return { status: await buildStatus(ctx) };
         }
+        // Le mot de passe ne voyage que pour une ligne d'avant la clé de session, et
+        // une clé de session ne dit rien à une telle ligne. Refusé avant tout
+        // décompte : l'appareil relit le statut et recommence dans la bonne forme.
+        const legacy = ctx.secretKeys.kdfOf(row)?.scheme === 'legacy';
+        if (legacy !== 'password' in input) {
+            throw new FeatureError('conflict', 'La façon de déverrouiller ce compte a changé : réessayez');
+        }
         guardAttempt('unlock', String(ctx.userId));
         let dek;
         try {
-            dek = await ctx.secretKeys.unwrapWithPassword(row, input.password);
+            dek =
+                'password' in input
+                    ? await ctx.secretKeys.unwrapWithPassword(row, input.password)
+                    : ctx.secretKeys.unwrapWithSessionKey(row, Buffer.from(input.sessionKey, 'base64url'));
         } catch (e) {
             if (e instanceof WrongSecretError) refuseSecret(ctx, 'unlock', 'secrecy.unlock', 'Mot de passe incorrect');
             throw e;
         }
         clearAttempts('unlock', String(ctx.userId));
-        // Une ligne dérivée sous un ancien profil Argon2 monte au profil courant
-        // ici, seul moment où le mot de passe est en main.
-        if (ctx.secretKeys.needsKdfUpgrade(row)) {
+        // Le mot de passe est en main pour la dernière fois : la ligne passe sous
+        // clé de session, que l'appareil tirera seul au prochain déverrouillage.
+        if ('password' in input) {
             await ctx.secretKeys.wrapWithPassword(ctx.userId, dek, input.password, 'keep', row);
             wrapModeChanged(ctx);
         }

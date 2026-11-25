@@ -11,8 +11,9 @@ active le **chiffrement par mot de passe**, l'étage gardé de son espace
 personnel ne s'ouvre plus qu'avec son mot de passe : la base de données et la
 clé du serveur ne suffisent plus, et un serveur dont la session est verrouillée
 ne lit pas. Un serveur en marche reçoit pourtant ce mot de passe à chaque
-connexion et à chaque déverrouillage, en tire la clé et la garde en mémoire
-tant que la session est déverrouillée : pendant ce temps-là, il lit. L'étage
+connexion, et à chaque déverrouillage la clé de session que le navigateur en
+tire : il ouvre avec elle la clé des données et la garde en mémoire tant que
+la session est déverrouillée. Pendant ce temps-là, il lit. L'étage
 ouvert (ce qu'une tâche de fond doit servir sans personne devant l'écran :
 relevés, identifiants d'infrastructure, CloudSync) reste lisible par un serveur
 vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Seule
@@ -21,7 +22,8 @@ appareils ont la clé (voir la section CloudSync).
 
 Le chiffrement par mot de passe n'est donc pas du « zero knowledge » : le mot
 promet un serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit le mot
-de passe. Ce qu'il garantit se dit autrement : illisible dans la base de
+de passe à la connexion, puis la clé qui ouvre l'étage gardé. Ce qu'il
+garantit se dit autrement : illisible dans la base de
 données, et tant que la session est verrouillée. Un partage CloudSync créé de
 bout en bout, lui, tient la promesse pour ses contenus : sa clé ne quitte pas
 les appareils et ne dérive pas du mot de passe du compte. Le détail de ce que
@@ -43,11 +45,18 @@ décrit côté types dans `src/domain/secrecy.ts` de `@deveye/types`.
     - **`server`** → emballée par la clé serveur (dérivée de l'env). C'est le cas
       quand la feature **"Chiffrement par mot de passe" est OFF**. Le serveur peut
       déballer seul → aucune saisie de mot de passe n'est requise pour lire/écrire.
-    - **`password`** → emballée par une clé dérivée du mot de passe via
-      **Argon2id** (profil versionné par ligne, `KDF_VERSIONS` : une ligne dérivée
-      sous un ancien profil se ré-emballe sous le courant au déverrouillage
-      suivant, sans migration). Le serveur ne peut alors plus déballer la DEK
-      sans le mot de passe, qu'il reçoit à la connexion et au déverrouillage.
+    - **`password`** → emballée par la **clé de session** du compte :
+      `HKDF(Argon2id(mot de passe, sel), "deveye/session/v1")`. Le navigateur
+      la tire seul (`secrecy.status` lui donne le sel et les coûts ; Argon2id
+      tourne dans un worker, `client/src/crypto/`), et c'est elle que
+      `secrecy.unlock` reçoit : l'invite de déverrouillage n'envoie plus le mot
+      de passe. Le serveur sait la tirer aussi tant qu'il reçoit le mot de
+      passe, donc à la connexion, où la session s'ouvre déverrouillée sans
+      seconde saisie. Le profil est versionné par ligne (`KDF_VERSIONS`) : une
+      ligne d'avant la clé de session (profils 1 et 2, où la clé d'emballage
+      est la sortie d'Argon2id, que seul le serveur sait employer) monte à la
+      connexion suivante ; à défaut, son premier déverrouillage envoie le mot
+      de passe une dernière fois, et le serveur la ré-emballe.
       Limite à connaître : activer le chiffrement ne fait pas
       tourner la DEK. Une sauvegarde de la base antérieure à l'activation contient
       encore `dek_wrapped` sous la clé serveur, et cette DEK est toujours celle

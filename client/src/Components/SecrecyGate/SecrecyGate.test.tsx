@@ -4,27 +4,43 @@ import type { SecrecyStatus } from '@deveye/types';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+import type { sessionKeyOf } from '@/crypto/sessionKey';
 import { ensureUnlocked, getSecrecy, UnlockCancelledError } from '@/stores/secrecy';
 import { fakeServer, Refusal } from '@/test/fakeServer';
 import SecrecyGate from './SecrecyGate';
 
 const server = fakeServer();
 
+const PASSWORD = 'correct horse battery staple';
+const SESSION_KEY = 'zkxByWiEe9FcGqiFZqaI6tDDj-IhxLzuI7tWwPRsaYo';
+
 const LOCKED: SecrecyStatus = {
     enabled: true,
     unlocked: false,
     recoveryEnabled: false,
+    kdf: { scheme: 'session', salt: 'AAECAwQFBgcICQoLDA0ODw', memoryKiB: 65_536, iterations: 3, parallelism: 1 },
     reAuthInterval: null,
     unlockedUntil: null
 };
 const UNLOCKED: SecrecyStatus = { ...LOCKED, unlocked: true, unlockedUntil: Date.now() + 60_000 };
+
+/**
+ * La dérivation, de papier : le harnais n'a ni worker ni WebCrypto utilisable,
+ * et `crypto/sessionKey.test.ts` tient le vrai calcul. Elle note de quoi la clé
+ * a été tirée.
+ */
+const derived: [string, string][] = [];
+const derive: typeof sessionKeyOf = (password, kdf) => {
+    derived.push([password, kdf.salt]);
+    return Promise.resolve(password === PASSWORD ? SESSION_KEY : 'A'.repeat(43));
+};
 
 /** Une session verrouillée, l'invite montée, et une action qui attend le déverrouillage. */
 async function locked(): Promise<{ waiting: Promise<'ouverte' | Error>; field: HTMLInputElement }> {
     server.on('secrecy.status', () => ({ status: LOCKED }));
     await server.connect();
     await waitFor(() => assert.equal(getSecrecy().enabled, true));
-    render(<SecrecyGate />);
+    render(<SecrecyGate derive={derive} />);
     const waiting = ensureUnlocked().then(
         () => 'ouverte' as const,
         (error: Error) => error
@@ -34,21 +50,23 @@ async function locked(): Promise<{ waiting: Promise<'ouverte' | Error>; field: H
 
 const flagged = (field: HTMLInputElement): boolean => field.classList.contains('input-error');
 
-test('le mot de passe part une seule fois, et l’invite se ferme sur ce qui attendait', async () => {
+test('seule la clé de session part, une fois, et l’invite se ferme sur ce qui attendait', async () => {
     const user = userEvent.setup();
     const { waiting, field } = await locked();
     let answer!: (output: { status: SecrecyStatus }) => void;
     server.on('secrecy.unlock', () => new Promise((resolve) => (answer = resolve)));
 
-    await user.type(field, 'correct horse{Enter}');
-    // Tant que le serveur n'a pas répondu, ni Entrée ni le bouton ne renvoient le mot de passe.
+    await user.type(field, `${PASSWORD}{Enter}`);
+    // Tant que le serveur n'a pas répondu, ni Entrée ni le bouton ne renvoient rien.
     const busy = await screen.findByRole<HTMLButtonElement>('button', { name: 'Déverrouillage…' });
     assert.equal(busy.disabled, true);
     await user.keyboard('{Enter}');
     answer({ status: UNLOCKED });
 
     assert.equal(await waiting, 'ouverte');
-    assert.deepEqual(server.calls('secrecy.unlock'), [{ password: 'correct horse' }]);
+    // Le mot de passe n'a pas quitté le navigateur : ce qui est parti en est tiré, sous le sel du compte.
+    assert.deepEqual(server.calls('secrecy.unlock'), [{ sessionKey: SESSION_KEY }]);
+    assert.deepEqual(derived.at(-1), [PASSWORD, 'AAECAwQFBgcICQoLDA0ODw']);
     await waitFor(() => assert.ok(!screen.queryByRole('dialog')));
     assert.equal(getSecrecy().unlocked, true);
 });
@@ -71,6 +89,21 @@ test('un mot de passe refusé s’efface du champ, et l’invite reste ouverte',
     await user.click(screen.getByRole('button', { name: 'Annuler' }));
     assert.ok((await waiting) instanceof UnlockCancelledError);
     assert.equal(server.calls('secrecy.unlock').length, 1);
+});
+
+test('un compte d’avant la clé de session envoie son mot de passe, pour la dernière fois', async () => {
+    const user = userEvent.setup();
+    server.on('secrecy.status', () => ({ status: { ...LOCKED, kdf: { scheme: 'legacy' } } }));
+    await server.connect();
+    await waitFor(() => assert.equal(getSecrecy().enabled, true));
+    render(<SecrecyGate derive={derive} />);
+    const waiting = ensureUnlocked();
+    server.on('secrecy.unlock', () => ({ status: UNLOCKED }));
+
+    await user.type(await screen.findByPlaceholderText('Mot de passe'), `${PASSWORD}{Enter}`);
+
+    await waiting;
+    assert.deepEqual(server.calls('secrecy.unlock'), [{ password: PASSWORD }]);
 });
 
 test('une panne du serveur efface aussi le champ, sans accuser le mot de passe', async () => {

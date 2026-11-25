@@ -3,24 +3,37 @@ import crypto from 'crypto';
 
 import type { Database } from '@/db';
 import type { WrapState } from '@/db/repos/userSecretKeys';
-import type { SecrecyWrapMode, UserSecretKeyRow } from '@deveye/types';
+import type { SecrecyKdf, SecrecyWrapMode, UserSecretKeyRow } from '@deveye/types';
+import { ARGON2_STANDARD, deriveSessionKey, webCryptoProvider, type Argon2Params } from '@deveye/types/crypto';
 import Encryption from './Encryption';
 import { userDekContext, userOpenDekContext, workspaceDekContext } from './sealContexts';
 
 /**
- * Les profils Argon2id de la clé d'emballage (KEK), par version. La version
- * d'une ligne dit avec quel profil son emballage a été dérivé : monter le coût
- * n'exige donc aucune migration, une ligne se ré-emballe au déverrouillage
- * suivant (`needsKdfUpgrade`). Le profil 1 est le minimum OWASP, le même que le
- * hachage de connexion ; le 2 coûte ~5x plus au cracking hors ligne, pour un
- * déverrouillage qui reste sous le quart de seconde.
+ * Les profils de la clé d'emballage (KEK), par version. La version d'une ligne
+ * dit comment son emballage a été dérivé : en changer n'exige aucune migration,
+ * une ligne se ré-emballe la prochaine fois que son secret est en main
+ * (`needsKdfUpgrade`).
+ *
+ * 1 et 2 : la KEK est Argon2id(secret, sel), que seul le serveur sait employer.
+ * 3 : la KEK est la clé de session, HKDF(Argon2id(secret, sel)). Un navigateur
+ * la tire seul du mot de passe, et le déverrouillage ne reçoit plus qu'elle.
  */
-const KDF_VERSIONS: Record<number, argon2.Options & { raw: true }> = {
-    1: { type: argon2.argon2id, raw: true, hashLength: 32, memoryCost: 19_456, timeCost: 2, parallelism: 1 },
-    2: { type: argon2.argon2id, raw: true, hashLength: 32, memoryCost: 65_536, timeCost: 3, parallelism: 1 }
+interface KdfProfile {
+    argon2: Argon2Params;
+    /** La KEK est la clé de session, pas la sortie d'Argon2id. */
+    session: boolean;
+}
+
+const KDF_VERSIONS: Record<number, KdfProfile> = {
+    1: { argon2: { memoryKiB: 19_456, iterations: 2, parallelism: 1, hashLength: 32 }, session: false },
+    2: { argon2: ARGON2_STANDARD, session: false },
+    3: { argon2: ARGON2_STANDARD, session: true }
 };
 
-export const CURRENT_KDF_VERSION = 2;
+export const CURRENT_KDF_VERSION = 3;
+
+/** La dérivation HKDF est celle que le navigateur exécute : même code, même étiquette. */
+const hkdf = webCryptoProvider();
 
 const DEK_BYTES = 32;
 const SALT_BYTES = 16;
@@ -45,14 +58,24 @@ export class SecretKeyService {
         private readonly crypt: Encryption
     ) {}
 
-    /** Derive a 32-byte key from a password and salt (Argon2id), under the given KDF version. */
-    private async deriveKey(password: string, salt: Buffer, version: number): Promise<Buffer> {
-        const params = KDF_VERSIONS[version];
-        if (!params) throw new Error(`Unknown KDF version ${version}`);
-        const out = await argon2.hash(password, { ...params, salt });
-        const key = Buffer.from(out);
-        out.fill(0);
-        return key;
+    /** La KEK qu'un secret (mot de passe, code de récupération) donne sous cette version. */
+    private async deriveKey(secret: string, salt: Buffer, version: number): Promise<Buffer> {
+        const profile = KDF_VERSIONS[version];
+        if (!profile) throw new Error(`Unknown KDF version ${version}`);
+        const out = await argon2.hash(secret, {
+            type: argon2.argon2id,
+            raw: true,
+            salt,
+            hashLength: profile.argon2.hashLength,
+            memoryCost: profile.argon2.memoryKiB,
+            timeCost: profile.argon2.iterations,
+            parallelism: profile.argon2.parallelism
+        });
+        try {
+            return profile.session ? Buffer.from(await deriveSessionKey(hkdf, new Uint8Array(out))) : Buffer.from(out);
+        } finally {
+            out.fill(0);
+        }
     }
 
     /**
@@ -132,6 +155,24 @@ export class SecretKeyService {
     }
 
     /**
+     * Ce que l'appareil du compte doit savoir pour tirer sa clé de session, ou
+     * `legacy` tant que l'emballage date d'avant elle. `null` : rien n'attend de
+     * mot de passe.
+     */
+    kdfOf(row: UserSecretKeyRow): SecrecyKdf | null {
+        if (row.wrap_mode !== 'password' || !row.kdf_salt) return null;
+        const profile = KDF_VERSIONS[row.version];
+        if (!profile?.session) return { scheme: 'legacy' };
+        return {
+            scheme: 'session',
+            salt: Buffer.from(row.kdf_salt).toString('base64url'),
+            memoryKiB: profile.argon2.memoryKiB,
+            iterations: profile.argon2.iterations,
+            parallelism: profile.argon2.parallelism
+        };
+    }
+
+    /**
      * Unwrap the DEK using the server key. Only valid while the feature is OFF;
      * throws otherwise so callers don't silently rely on the server key when the
      * user expects password protection.
@@ -158,6 +199,19 @@ export class SecretKeyService {
         } finally {
             key.fill(0);
         }
+    }
+
+    /**
+     * Unwrap the DEK with the session key a device derived from the password.
+     * Only a row under the session scheme has one. Throws {@link WrongSecretError}.
+     */
+    unwrapWithSessionKey(row: UserSecretKeyRow, sessionKey: Buffer): Buffer {
+        if (this.kdfOf(row)?.scheme !== 'session') throw new Error('DEK is not wrapped by a session key');
+        // Une clé venue d'un client : mal formée, elle est fausse, pas un bug.
+        if (sessionKey.length !== DEK_BYTES || sessionKey.every((b) => b === 0)) throw new WrongSecretError();
+        const dek = Encryption.decryptWithKeyRaw(sessionKey, row.dek_wrapped);
+        if (!dek) throw new WrongSecretError();
+        return dek;
     }
 
     /** Unwrap the DEK with a recovery code. Throws {@link WrongSecretError}. */

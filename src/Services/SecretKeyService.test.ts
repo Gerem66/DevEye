@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
+import argon2 from 'argon2';
+
 import type { Database } from '@/db';
 import type { WrapState } from '@/db/repos/userSecretKeys';
 import type { UserSecretKeyRow } from '@deveye/types';
+import { deriveSessionKey, webCryptoProvider } from '@deveye/types/crypto';
 import Encryption from './Encryption';
 import { CURRENT_KDF_VERSION, SecretKeyService, WrongSecretError } from './SecretKeyService';
 
@@ -93,6 +96,113 @@ describe('SecretKeyService', () => {
         await assert.rejects(keys.unwrapWithPassword(row, 'autre'), WrongSecretError);
         assert.equal(keys.needsKdfUpgrade(row), false);
         assert.equal(keys.needsKdfUpgrade({ ...row, version: 1 }), true);
+    });
+
+    /**
+     * Le vecteur du banc (`client/src/crypto/argon2Vectors.ts`) : ce mot de
+     * passe et ce sel donnent cette clé de session, que le navigateur tire de
+     * son côté (`client/src/crypto/sessionKey.test.ts` l'attend aussi).
+     */
+    const PASSWORD = 'correct horse battery staple';
+    const SALT = Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex');
+    const SESSION_KEY = Buffer.from('ce4c41c968847bd15c1aa88566a688ead0c38fe221c4bcee23bb56c0f46c698a', 'hex');
+
+    function sessionRow(dek: Buffer): UserSecretKeyRow {
+        return {
+            ...serverRow(7, dek),
+            dek_wrapped: Encryption.encryptWithKey(SESSION_KEY, dek),
+            wrap_mode: 'password',
+            kdf_salt: SALT,
+            version: 3
+        };
+    }
+
+    it('la clé de session qu’un navigateur tire du mot de passe ouvre la ligne, sans le mot de passe', async () => {
+        const keys = new SecretKeyService(fakeDb().db, crypt);
+        const dek = Buffer.alloc(32, 8);
+        const row = sessionRow(dek);
+
+        assert.deepEqual(keys.kdfOf(row), {
+            scheme: 'session',
+            salt: SALT.toString('base64url'),
+            memoryKiB: 65_536,
+            iterations: 3,
+            parallelism: 1
+        });
+        assert.ok(keys.unwrapWithSessionKey(row, SESSION_KEY).equals(dek));
+        // Le serveur, quand il tient encore le mot de passe, arrive à la même clé.
+        assert.ok((await keys.unwrapWithPassword(row, PASSWORD)).equals(dek));
+        assert.equal(keys.needsKdfUpgrade(row), false);
+
+        assert.throws(() => keys.unwrapWithSessionKey(row, Buffer.alloc(32, 1)), WrongSecretError);
+        assert.throws(() => keys.unwrapWithSessionKey(row, Buffer.alloc(32)), WrongSecretError);
+        assert.throws(() => keys.unwrapWithSessionKey(row, Buffer.alloc(16, 1)), WrongSecretError);
+    });
+
+    it('un emballage neuf est sous clé de session, et dit à l’appareil comment la tirer', async () => {
+        const keys = new SecretKeyService(fakeDb().db, crypt);
+        const dek = Buffer.alloc(32, 9);
+        const { state } = await keys.prepareWrapWithPassword(dek, 'un-mot-de-passe', 'none', serverRow(7, dek));
+        const row = rowFrom(7, state);
+        const kdf = keys.kdfOf(row);
+        assert.equal(kdf?.scheme, 'session');
+        if (kdf?.scheme !== 'session') return;
+
+        // Ce qu'un appareil fait de `kdf` : Argon2id, puis la clé de session.
+        const master = await argon2.hash('un-mot-de-passe', {
+            type: argon2.argon2id,
+            raw: true,
+            hashLength: 32,
+            salt: Buffer.from(kdf.salt, 'base64url'),
+            memoryCost: kdf.memoryKiB,
+            timeCost: kdf.iterations,
+            parallelism: kdf.parallelism
+        });
+        const sessionKey = Buffer.from(await deriveSessionKey(webCryptoProvider(), new Uint8Array(master)));
+        assert.ok(keys.unwrapWithSessionKey(row, sessionKey).equals(dek));
+    });
+
+    it('une ligne d’avant ne s’ouvre que par le mot de passe, et monte en gardant son code de récupération', async () => {
+        const { db, calls } = fakeDb();
+        const keys = new SecretKeyService(db, crypt);
+        const dek = Buffer.alloc(32, 4);
+        const legacyKey = async (secret: string): Promise<Buffer> =>
+            argon2.hash(secret, {
+                type: argon2.argon2id,
+                raw: true,
+                hashLength: 32,
+                salt: SALT,
+                memoryCost: 65_536,
+                timeCost: 3,
+                parallelism: 1
+            });
+        const legacy: UserSecretKeyRow = {
+            ...serverRow(7, dek),
+            dek_wrapped: Encryption.encryptWithKey(await legacyKey(PASSWORD), dek),
+            wrap_mode: 'password',
+            kdf_salt: SALT,
+            version: 2,
+            recovery_wrapped: Encryption.encryptWithKey(await legacyKey('K7H29QXM4ZPTRW8N'), dek),
+            recovery_salt: SALT,
+            recovery_version: 2
+        };
+
+        assert.deepEqual(keys.kdfOf(legacy), { scheme: 'legacy' });
+        assert.equal(keys.needsKdfUpgrade(legacy), true);
+        assert.throws(() => keys.unwrapWithSessionKey(legacy, SESSION_KEY), /not wrapped by a session key/);
+        assert.ok((await keys.unwrapWithPassword(legacy, PASSWORD)).equals(dek));
+
+        const { state } = await keys.prepareWrapWithPassword(dek, PASSWORD, 'keep', legacy);
+        const raised = rowFrom(7, state);
+        assert.equal(keys.kdfOf(raised)?.scheme, 'session');
+        assert.ok((await keys.unwrapWithPassword(raised, PASSWORD)).equals(dek));
+        assert.ok((await keys.unwrapWithRecovery(raised, 'K7H2-9QXM-4ZPT-RW8N')).equals(dek));
+        assert.deepEqual(calls, []);
+    });
+
+    it('une ligne sous clé serveur n’a rien à dire à l’appareil', () => {
+        const keys = new SecretKeyService(fakeDb().db, crypt);
+        assert.equal(keys.kdfOf(serverRow(7, Buffer.alloc(32, 3))), null);
     });
 
     it('la DEK serveur ne s’ouvre que pour sa propre ligne', () => {
