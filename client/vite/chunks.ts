@@ -49,6 +49,11 @@ function staticReach(): (id: string, getModuleInfo: Rollup.GetModuleInfo) => boo
 export function manualChunks(featureRoots: [string, string][]): Rollup.GetManualChunk {
     const reachable = staticReach();
     return (id, { getModuleInfo }) => {
+        // L'aide de Vite aux imports à la demande, dans un chunk à elle. Laissée
+        // à Rollup, elle part dans celui d'une feature : `vendor`, dès qu'une
+        // bibliothèque importe à la demande, attend alors ce chunk qui l'attend,
+        // et la page reste blanche.
+        if (id.includes('vite/preload-helper')) return 'preload';
         if (!reachable(id, getModuleInfo)) return undefined;
         // Deux formes de chemin selon la provenance : package installé, ou
         // workspace `features/*` résolu à son vrai chemin.
