@@ -772,11 +772,6 @@
     color: var(--text-muted);
 }
 
-.fieldError {
-    color: var(--danger);
-    font-size: 0.8rem;
-}
-
 /* Le « + » du carnet, de la hauteur et du cadre du sélecteur qu'il complète. */
 .pickerAdd {
     flex: none;

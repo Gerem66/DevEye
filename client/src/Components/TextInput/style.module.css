@@ -74,6 +74,16 @@
     border-color: var(--danger);
 }
 
+/* La même ligne que l'aide d'un champ, au rouge : elle dit quoi corriger sans peser sur l'écran. */
+.input-error-text {
+    margin: var(--space-xs) 0 0;
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.4;
+    text-align: left;
+    color: var(--danger);
+}
+
 /* La croix d'effacement. Sur une date, le navigateur de bureau a la sienne et
    le mobile n'en a aucune : elle ne paraît alors qu'au doigt, sans quoi deux
    croix se suivraient. */

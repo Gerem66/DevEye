@@ -413,10 +413,15 @@ function LoginPage({ onSignup, onForgot, prefillUsername, onBack }: LoginPagePro
                                             value={password}
                                             onChange={(e) => setPassword(e.target.value)}
                                             autoFocus={!!prefillUsername}
-                                            error={error}
+                                            invalid={error !== ''}
                                         />
                                         <span className='icon icon-lock' />
                                     </div>
+                                    {error !== '' && (
+                                        <p className='signup-error' role='alert'>
+                                            {error}
+                                        </p>
+                                    )}
 
                                     <button className='submit' onClick={onSubmit} disabled={loading}>
                                         Se connecter
@@ -459,10 +464,15 @@ function LoginPage({ onSignup, onForgot, prefillUsername, onBack }: LoginPagePro
                                                     void onSubmitCode(next);
                                                 }
                                             }}
-                                            error={error}
+                                            invalid={error !== ''}
                                         />
                                         <span className={`icon ${STEP_ICON[prompt.step]}`} />
                                     </div>
+                                    {error !== '' && (
+                                        <p className='signup-error' role='alert'>
+                                            {error}
+                                        </p>
+                                    )}
 
                                     {prompt.step !== 'totp' && (
                                         <Checkbox

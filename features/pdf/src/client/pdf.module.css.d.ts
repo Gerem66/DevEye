@@ -46,7 +46,6 @@ declare const styles: {
     readonly emptyDrop: string;
     readonly fieldBox: string;
     readonly fieldCheck: string;
-    readonly fieldError: string;
     readonly fieldInput: string;
     readonly fieldLabel: string;
     readonly fieldListCheck: string;

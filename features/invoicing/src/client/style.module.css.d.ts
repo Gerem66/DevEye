@@ -53,7 +53,6 @@ declare const styles: {
     readonly feature: string;
     readonly field: string;
     readonly fieldClient: string;
-    readonly fieldError: string;
     readonly fieldGrid: string;
     readonly fieldPercent: string;
     readonly fieldRef: string;

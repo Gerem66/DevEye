@@ -58,13 +58,8 @@ export function PasswordDialog({ request, onDone }: PasswordDialogProps) {
                         autoComplete='off'
                         aria-label='Mot de passe du PDF'
                         enableShowHideButton
-                        error={request.incorrect && value === '' ? 'refusé' : undefined}
+                        error={request.incorrect && value === '' ? 'Ce mot de passe ne convient pas.' : undefined}
                     />
-                    {request.incorrect && value === '' && (
-                        <p className={styles.fieldError} role='alert'>
-                            Ce mot de passe ne convient pas.
-                        </p>
-                    )}
                 </div>
             )}
         </Dialog>

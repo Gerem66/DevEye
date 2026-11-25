@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 633,
+  "ceiling": 632,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -69,7 +69,6 @@
     "client/src/Components/TaskDialog/TasksHost.tsx",
     "client/src/Components/Term/index.tsx",
     "client/src/Components/TextArea/index.tsx",
-    "client/src/Components/TextInput/index.tsx",
     "client/src/Components/TopNavbar/ConnectionStatus.tsx",
     "client/src/Components/TopNavbar/DeploymentStatus.tsx",
     "client/src/Components/TopNavbar/EditableTopbarWidgets.tsx",

@@ -129,7 +129,7 @@ export function SignupVerify({
                     autoComplete='new-password'
                     enableShowHideButton
                     disabled={!who}
-                    error={error}
+                    invalid={error !== ''}
                 />
             </div>
 

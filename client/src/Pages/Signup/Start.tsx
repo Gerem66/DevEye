@@ -172,7 +172,7 @@ export function SignupStart({ plan, onLogin }: { plan: string | null; onLogin: (
                     autoComplete='username'
                     maxLength={64}
                     autoFocus
-                    error={error?.field === 'username' ? error.message : undefined}
+                    invalid={error?.field === 'username'}
                 />
                 <span className='icon icon-user' />
             </div>
@@ -185,7 +185,7 @@ export function SignupStart({ plan, onLogin }: { plan: string | null; onLogin: (
                     onChange={(e) => setEmail(e.target.value)}
                     autoComplete='email'
                     maxLength={320}
-                    error={error?.field === 'email' ? error.message : undefined}
+                    invalid={error?.field === 'email'}
                 />
                 <span className='icon icon-mail' />
             </div>

@@ -55,13 +55,8 @@ export function RangeDialog({ open, count, onClose, onPick }: RangeDialogProps) 
                     placeholder='1-3, 7, 10-'
                     autoFocus
                     aria-label='Pages à sélectionner'
-                    error={invalid ? 'illisible' : undefined}
+                    error={invalid ? 'Ces numéros ne se lisent pas, ou dépassent le document.' : undefined}
                 />
-                {invalid && (
-                    <p className={styles.fieldError} role='alert'>
-                        Ces numéros ne se lisent pas, ou dépassent le document.
-                    </p>
-                )}
             </div>
         </Dialog>
     );

@@ -493,12 +493,6 @@
     color: var(--text-secondary);
 }
 
-.fieldError {
-    margin: 0;
-    font-size: 0.82rem;
-    color: var(--danger);
-}
-
 @media (max-width: 640px) {
     /* Les gestes de l'en-tête passent à la ligne au lieu de sortir du cadre. */
     .actions {

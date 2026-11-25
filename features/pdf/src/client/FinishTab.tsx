@@ -289,14 +289,9 @@ export function FinishTab({ workshop }: FinishTabProps) {
                                 autoComplete='new-password'
                                 aria-label='Confirmer le mot de passe'
                                 placeholder='Encore une fois'
-                                error={mismatch ? 'différent' : undefined}
+                                error={mismatch ? 'Les deux saisies diffèrent.' : undefined}
                                 onChange={(e) => setConfirm(e.target.value)}
                             />
-                            {mismatch && (
-                                <p className={styles.fieldError} role='alert'>
-                                    Les deux saisies diffèrent.
-                                </p>
-                            )}
                             <p className={styles.note}>
                                 Chiffré en AES-256 : sans le mot de passe, personne ne lit le document, pas même nous.
                                 Ne le perdez pas.

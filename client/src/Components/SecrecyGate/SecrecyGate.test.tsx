@@ -32,7 +32,6 @@ async function locked(): Promise<{ waiting: Promise<'ouverte' | Error>; field: H
     return { waiting, field: await screen.findByPlaceholderText<HTMLInputElement>('Mot de passe') };
 }
 
-/** Le champ est marqué en erreur : c'est tout ce que `TextInput` montre du message qu'on lui passe. */
 const flagged = (field: HTMLInputElement): boolean => field.classList.contains('input-error');
 
 test('le mot de passe part une seule fois, et l’invite se ferme sur ce qui attendait', async () => {
@@ -63,7 +62,8 @@ test('un mot de passe refusé s’efface du champ, et l’invite reste ouverte',
 
     await user.type(field, 'faux{Enter}');
 
-    await waitFor(() => assert.ok(flagged(field)));
+    assert.ok(await screen.findByText('Mot de passe incorrect'));
+    assert.ok(flagged(field));
     assert.equal(field.value, '');
     assert.equal(getSecrecy().unlocked, false);
     assert.ok(screen.getByRole('dialog'));
@@ -96,7 +96,8 @@ test('sans mot de passe, rien ne part', async () => {
 
     await user.click(screen.getByRole('button', { name: 'Déverrouiller' }));
 
-    await waitFor(() => assert.ok(flagged(field)));
+    assert.ok(await screen.findByText('Mot de passe requis'));
+    assert.ok(flagged(field));
     assert.deepEqual(server.calls('secrecy.unlock'), []);
 
     await user.click(screen.getByRole('button', { name: 'Annuler' }));

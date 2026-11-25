@@ -184,7 +184,7 @@ export function PasswordResetForm({
                         autoComplete='off'
                         spellCheck={false}
                         autoFocus
-                        error={error?.field === 'code' ? error.message : undefined}
+                        invalid={error?.field === 'code'}
                     />
                     <span className='icon icon-key' />
                 </div>
@@ -212,7 +212,7 @@ export function PasswordResetForm({
                     autoComplete='new-password'
                     enableShowHideButton
                     disabled={!who}
-                    error={error?.field === 'password' ? error.message : undefined}
+                    invalid={error?.field === 'password'}
                 />
             </div>
 

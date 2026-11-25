@@ -171,7 +171,7 @@ function EnrollElsewhere({ device, workspaces }: { device: Device; workspaces: r
                                     spellCheck={false}
                                     autoCapitalize='off'
                                     autoCorrect='off'
-                                    error={validName ? undefined : 'invalide'}
+                                    invalid={!validName}
                                 />
                                 {!validName && (
                                     <span className={styles.genError}>

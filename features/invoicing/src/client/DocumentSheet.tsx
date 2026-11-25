@@ -806,7 +806,6 @@ export default function DocumentSheet({
                                     min={earliest}
                                     disabled={!canWrite}
                                     error={deadlineError ?? undefined}
-                                    aria-invalid={deadlineError !== null}
                                     onChange={(e) => {
                                         // Obligatoire : un champ vidé reprend sa date.
                                         const day = e.target.value;
@@ -818,7 +817,6 @@ export default function DocumentSheet({
                                         );
                                     }}
                                 />
-                                {deadlineError !== null && <span className={styles.fieldError}>{deadlineError}</span>}
                             </label>
 
                             <label className={`${styles.field} ${styles.datePerformed}`}>

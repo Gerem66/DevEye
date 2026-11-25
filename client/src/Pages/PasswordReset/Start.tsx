@@ -65,7 +65,7 @@ export function PasswordResetStart({ onLogin }: { onLogin: () => void }) {
                     autoComplete='email'
                     maxLength={320}
                     autoFocus
-                    error={error || undefined}
+                    invalid={error !== ''}
                 />
                 <span className='icon icon-mail' />
             </div>

@@ -177,7 +177,7 @@ export function SecurityDialog({ open, enabled, intent, hasRecovery, onClose, on
                     autoComplete='current-password'
                     placeholder='Mot de passe'
                     value={password}
-                    error={aboutPassword(error) ? error?.message : undefined}
+                    invalid={aboutPassword(error)}
                     onChange={(e) => setPassword(e.target.value)}
                 />
                 <ErrorNote note={error} />
@@ -210,7 +210,7 @@ export function SecurityDialog({ open, enabled, intent, hasRecovery, onClose, on
                     autoComplete='current-password'
                     placeholder='Mot de passe'
                     value={password}
-                    error={aboutPassword(error) ? error?.message : undefined}
+                    invalid={aboutPassword(error)}
                     onChange={(e) => setPassword(e.target.value)}
                 />
                 <ErrorNote note={error} />
