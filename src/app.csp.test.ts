@@ -20,7 +20,7 @@ describe('documentCsp', () => {
             'http://10.0.0.4:3000',
             'ws://10.0.0.4:3000'
         ]);
-        assert.deepEqual(directive(csp, 'script-src'), ["'self'"]);
+        assert.deepEqual(directive(csp, 'script-src'), ["'self'", "'wasm-unsafe-eval'"]);
         assert.deepEqual(directive(csp, 'frame-ancestors'), ["'none'"]);
     });
 

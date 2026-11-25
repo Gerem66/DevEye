@@ -102,7 +102,10 @@ export const WS_MAX_PAYLOAD = 12 * 1024 * 1024;
 /**
  * La politique de contenu du client. `script-src 'self'` est ce qui compte :
  * un contournement du nettoyeur HTML (corps de mail) ou un lien `javascript:`
- * ne peut plus exécuter de code. `style-src 'unsafe-inline'` reste nécessaire
+ * ne peut plus exécuter de code. `'wasm-unsafe-eval'` n'y ajoute que la
+ * compilation de WebAssembly (Argon2id, qui tire les clés du mot de passe dans
+ * le navigateur) : ni `eval`, ni script en ligne, et le module compilé vient
+ * d'un script de l'origine. `style-src 'unsafe-inline'` reste nécessaire
  * au thème (styles inline, `setProperty`) ; `img-src https:` aux fonds d'écran
  * et avatars distants, `frame-src 'self'` au corps de mail en bac à sable.
  *
@@ -116,7 +119,7 @@ export const CONTENT_SECURITY_POLICY = {
     useDefaults: false,
     directives: {
         'default-src': ["'self'"],
-        'script-src': ["'self'"],
+        'script-src': ["'self'", "'wasm-unsafe-eval'"],
         'style-src': ["'self'", "'unsafe-inline'"],
         'img-src': ["'self'", 'data:', 'blob:', 'https:'],
         'font-src': ["'self'", 'data:'],

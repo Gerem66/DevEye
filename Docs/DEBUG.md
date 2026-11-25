@@ -2,9 +2,9 @@
 
 Une page d'administration (menu du compte, réservée à l'administrateur du
 site) pour vérifier ce serveur tel qu'il tourne, production comprise, sans rien
-y laisser. Six sections : les parcours complets (essais de bout en bout), les
-mesures, la montée en charge, le testeur de mails, le suivi d'usage de DevEye
-dans Audience, et la galerie des composants.
+y laisser. Sept sections : les parcours complets (essais de bout en bout), les
+mesures, le chiffrement dans le navigateur, la montée en charge, le testeur de
+mails, le suivi d'usage de DevEye dans Audience, et la galerie des composants.
 
 Le code : les commandes `debug.*` dans `src/features/debug/` ne font que
 valider, déléguer et auditer ; tout vit dans `src/Services/debug/`, un
@@ -315,3 +315,33 @@ Tous les composants de l'interface, en vrai et manipulables, dans chaque mode
 de rendu et désactivés. Les jetons du thème et les icônes sont lus dans les
 feuilles chargées, à l'exécution : rien à tenir à jour. Un composant nouveau
 s'y ajoute dans la section de sa famille (`Features/Debug/Gallery/sections/`).
+
+## 7. Le chiffrement dans le navigateur
+
+Ce que le navigateur de l'administrateur sait faire du chiffrement que l'app
+lui demande, et en combien de temps. Tout se mesure sur l'appareil : aucune
+commande ne part au serveur, et rien n'est gardé d'une mesure à l'autre.
+
+| Ligne                              | Ce qu'elle dit                                                                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Réponses connues                   | `selfTest` de `@deveye/types/crypto` : les vecteurs publiés de chaque primitive, la cellule scellée et la clé emballée, refus d'octets modifiés compris |
+| Clé tirée du mot de passe          | Argon2id dans son worker, sous chacun des deux profils, et si le résultat est celui que le serveur tire du même mot de passe et du même sel             |
+| Sceller, ouvrir, dériver, échanger | le temps d'une opération : AES-256-GCM sur 1 Mio, HKDF, un échange X25519                                                                               |
+| Une clé confiée à un autre onglet  | une clé non extractible passée par `BroadcastChannel` doit arriver capable d'ouvrir ce qu'elle a scellé                                                 |
+
+Deux jeux de fonctions se mesurent : celles du navigateur (WebCrypto), et leur
+repli en JavaScript (`@deveye/types/crypto/pure`). Un navigateur ne donne les
+siennes qu'à une page servie en https ou depuis `localhost` : sur une instance
+ouverte en http par une adresse du réseau, l'app n'a que le repli, la page le
+dit et ne propose que lui. Mêmes octets des deux côtés, mais une clé du repli
+est un tableau d'octets ordinaire, qu'un script de la page peut lire, quand
+celle du navigateur ne se relit pas.
+
+Argon2id est compilé en WebAssembly (`hash-wasm`), ce que la politique de
+contenu permet par `'wasm-unsafe-eval'` dans `script-src` (`src/app.ts`) : ni
+`eval`, ni script en ligne. Le worker ne sert qu'à un calcul et meurt avec lui
+(`client/src/crypto/argon2.ts`).
+
+Le code : `client/src/Features/Debug/sections/CryptoSection.tsx` pour l'écran,
+`cryptoBench.ts` pour la mesure, `client/src/crypto/argon2Vectors.ts` pour ce
+que le serveur tire des deux profils.

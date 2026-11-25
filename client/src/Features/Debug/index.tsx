@@ -8,18 +8,20 @@ import StickyHeader from '@/Components/StickyHeader';
 import { useResourceVersion } from '@/stores/invalidation';
 import Gallery from './Gallery/Gallery';
 import BenchSection from './sections/BenchSection';
+import CryptoSection from './sections/CryptoSection';
 import E2eSection from './sections/E2eSection';
 import LoadSection from './sections/LoadSection';
 import MailSection from './sections/MailSection';
 import TrackingSection from './sections/TrackingSection';
 import styles from './Debug.module.css';
 
-type SectionId = 'e2e' | 'bench' | 'load' | 'mail' | 'tracking' | 'gallery';
+type SectionId = 'e2e' | 'bench' | 'crypto' | 'load' | 'mail' | 'tracking' | 'gallery';
 type Overview = CommandOutput<'debug.overview'>;
 
 const SECTIONS: SideNavItem<SectionId>[] = [
     { id: 'e2e', label: 'Parcours complets', icon: 'play' },
     { id: 'bench', label: 'Mesures', icon: 'clock' },
+    { id: 'crypto', label: 'Chiffrement', icon: 'lock' },
     { id: 'load', label: 'Montée en charge', icon: 'users' },
     { id: 'mail', label: 'Mails', icon: 'mail' },
     { id: 'tracking', label: 'Suivi d’usage', icon: 'activity' },
@@ -109,6 +111,7 @@ export default function FeatureDebug() {
                 <div className={styles.panel}>
                     {section === 'e2e' && <E2eSection activeRunId={active?.kind === 'e2e' ? active.id : null} />}
                     {section === 'bench' && <BenchSection activeRunId={active?.kind === 'bench' ? active.id : null} />}
+                    {section === 'crypto' && <CryptoSection />}
                     {section === 'load' && (
                         <LoadSection
                             activeRunId={active?.kind === 'load' ? active.id : null}

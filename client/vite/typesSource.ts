@@ -16,6 +16,8 @@ export function typesSourceAliases(): Record<string, string> {
     // Les sous-chemins AVANT le nu : l'alias remplace par préfixe, et
     // `@deveye/types/sdk` ne doit pas devenir `src/index.ts/sdk`.
     return {
+        '@deveye/types/crypto/pure': path.join(TYPES_SOURCE_DIR, 'crypto', 'pure.ts'),
+        '@deveye/types/crypto': path.join(TYPES_SOURCE_DIR, 'crypto', 'index.ts'),
         '@deveye/types/sdk/server': path.join(TYPES_SOURCE_DIR, 'sdk', 'server.ts'),
         '@deveye/types/sdk/client': path.join(TYPES_SOURCE_DIR, 'sdk', 'client.ts'),
         '@deveye/types/sdk/testing': path.join(TYPES_SOURCE_DIR, 'sdk', 'testing.ts'),
