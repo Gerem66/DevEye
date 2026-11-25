@@ -54,7 +54,7 @@ test('le moteur ouvre ses quatre ports sur un certificat fourni, prévient de sa
     const engine = createEngine(deps);
     try {
         await engine.start();
-        const status = await engine.handle.status();
+        const status = engine.handle.status();
         assert.equal(status.configured, true);
         assert.deepEqual(
             status.listeners.map((l) => [l.name, l.up, l.reason]),
@@ -96,12 +96,12 @@ test('le moteur ouvre ses quatre ports sur un certificat fourni, prévient de sa
         assert.ok(Date.now() - started < 1_500, `arrêt en ${Date.now() - started} ms`);
         idle.destroy();
         assert.deepEqual(await Promise.all(ports.map(listening)), [false, false, false, false]);
-        assert.ok((await engine.handle.status()).listeners.every((l) => !l.up));
+        assert.ok(engine.handle.status().listeners.every((l) => !l.up));
 
         // Le même objet redémarré rouvre ses quatre ports, certificat déjà en main.
         await engine.start();
         assert.deepEqual(await Promise.all(ports.map(listening)), [true, true, true, true]);
-        assert.ok((await engine.handle.status()).listeners.every((l) => l.up));
+        assert.ok(engine.handle.status().listeners.every((l) => l.up));
         assert.equal(deps.recorded.instanceAlerts.length, 1, 'un palier ne prévient qu’une fois');
     } finally {
         await engine.stop();

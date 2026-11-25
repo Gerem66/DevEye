@@ -36,7 +36,8 @@ MX vers le nom du serveur, un SPF `v=spf1 mx -all` (le serveur peut changer
 d'IP sans que chaque domaine retouche son SPF), la clé DKIM du domaine, et un
 DMARC `p=quarantine`. Il vérifie les deux enregistrements sans lesquels rien
 ne marche, le MX et la clé DKIM. Retirer un domaine est refusé tant qu'une
-adresse y vit.
+adresse y vit. Sa clé DKIM part avec lui : l'espace qui déclare ce nom ensuite
+publie la sienne.
 
 ## 2. Ce qui est chiffré, et sous quoi
 

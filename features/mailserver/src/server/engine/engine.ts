@@ -279,15 +279,14 @@ export function createEngine(deps: FeatureServiceDeps<MailserverRepo>): Engine {
     };
 
     const handle: EngineHandle = {
-        async status() {
+        status() {
             const info = certificates.info();
             return {
                 configured,
                 hostname,
                 listeners: configured ? Object.values(states) : [],
                 certificate: info ? { source: info.source, notAfter: info.notAfter, staging: info.staging } : null,
-                certificateError: certificates.lastError,
-                queueDepth: await repo.queueDepth()
+                certificateError: certificates.lastError
             };
         },
         connection: () =>

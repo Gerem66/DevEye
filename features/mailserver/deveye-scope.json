@@ -66,10 +66,6 @@
       "kind": "row",
       "reason": "L'identifiant vient d'une boîte déjà relevée : authentifiée par son adresse (IMAP, soumission), listée dans son espace (export, sauvegarde) ou portée par une ligne de la file d'envoi ; `find`, lui, confronte la ligne à l'espace qu'on lui donne."
     },
-    "src/server/repo.ts#findDomainKey": {
-      "kind": "row",
-      "reason": "L'hôte vient du domaine que le socle remet pour l'espace de l'appelant, et un hôte n'a qu'une clé DKIM dans l'instance."
-    },
     "src/server/repo.ts#listQueue": {
       "kind": "row",
       "reason": "La boîte vient d'être relue visible de l'espace de l'appelant, chez elle ou par un partage (loadMailbox)."
@@ -89,10 +85,6 @@
     "src/server/repo.ts#queueCounts": {
       "kind": "row",
       "reason": "La boîte vient d'être relue visible de l'espace de l'appelant (loadMailbox), ou c'est celle de la session SMTP authentifiée."
-    },
-    "src/server/repo.ts#queueDepth": {
-      "kind": "instance",
-      "reason": "L'état du serveur de mail montre le nombre de messages en file dans toute l'instance, à tout membre qui lit la fonctionnalité."
     },
     "src/server/repo.ts#refBlob": {
       "kind": "row",

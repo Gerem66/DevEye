@@ -133,6 +133,7 @@ export const serverStatusSchema = z.object({
         })
         .nullable(),
     certificateError: z.string(),
+    /** Les messages en attente de remise dans l'espace, hors des boîtes que le rôle de l'appelant masque. */
     queueDepth: z.number().int().nonnegative()
 });
 export type ServerStatus = z.infer<typeof serverStatusSchema>;

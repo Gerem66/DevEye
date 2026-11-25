@@ -146,7 +146,7 @@ export async function loadHomeMailbox(ctx: Ctx, id: number): Promise<MailboxRow>
  * service n'a pas démarré.
  */
 export interface EngineHandle {
-    status(): Promise<ServerStatus>;
+    status(): Omit<ServerStatus, 'queueDepth'>;
     /** `null` sans `MAILSERVER_HOSTNAME`. */
     connection(): Connection | null;
     /** Ferme les sessions ouvertes sur la boîte ; `purge` efface aussi ses fichiers. */

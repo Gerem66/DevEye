@@ -384,10 +384,18 @@ export const mailserverHandlers = [
 
     defineSdkFeature({
         ...mailserverServerStatus,
-        handler: async () => {
+        handler: async (ctx: Ctx) => {
             const engine = getEngine();
             if (!engine) return { status: NOT_CONFIGURED, connection: null };
-            return { status: await engine.status(), connection: engine.connection() };
+            const [depths, hidden] = await Promise.all([
+                ctx.repo.queueDepths(ctx.workspaceId),
+                ctx.items.restrictions()
+            ]);
+            let queueDepth = 0;
+            for (const [mailboxId, depth] of depths) {
+                if (hidden.get(String(mailboxId)) !== 'none') queueDepth += depth;
+            }
+            return { status: { ...engine.status(), queueDepth }, connection: engine.connection() };
         }
     })
 ];

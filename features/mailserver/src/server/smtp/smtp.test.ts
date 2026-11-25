@@ -487,7 +487,7 @@ describe('la file d’envoi', () => {
         assert.ok(mine.length >= 2);
         assert.match(mine[0].raw, /^DKIM-Signature: /m);
 
-        const key = await engine.repo.findDomainKey('exemple.test');
+        const key = await engine.repo.findDomainKey(1, 'exemple.test');
         assert.ok(key);
         const verdict = await dkimVerify(Buffer.from(mine[0].raw, 'latin1'), {
             resolver: (name, rrtype) =>

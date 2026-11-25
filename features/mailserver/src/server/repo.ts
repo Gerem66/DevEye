@@ -258,9 +258,11 @@ export interface MailserverRepo {
     /** Les lignes restées « en cours » à l'arrêt du processus reprennent leur place. */
     requeueStuck(): Promise<void>;
     queueCounts(mailboxId: number): Promise<{ queued: number; deferred: number }>;
-    queueDepth(): Promise<number>;
+    /** Les messages en file de l'espace, par boîte. */
+    queueDepths(workspaceId: number): Promise<Map<number, number>>;
 
-    findDomainKey(host: string): Promise<DomainKeyRow | null>;
+    findDomainKey(workspaceId: number, host: string): Promise<DomainKeyRow | null>;
+    removeDomainKey(workspaceId: number, host: string): Promise<void>;
     insertDomainKey(input: {
         workspaceId: number;
         host: string;
@@ -799,13 +801,28 @@ export function createRepo(q: SdkQueryable): MailserverRepo {
             return { queued: of('queued') + of('sending'), deferred: of('deferred') };
         },
 
-        async queueDepth() {
-            const rows = await q.query<{ total: number }>('SELECT COUNT(*) AS total FROM ft_mailserver_queue');
-            return Number(rows[0]?.total ?? 0);
+        async queueDepths(workspaceId) {
+            const rows = await q.query<{ mailbox_id: number; total: number }>(
+                'SELECT mailbox_id, COUNT(*) AS total FROM ft_mailserver_queue WHERE workspace_id = ? GROUP BY mailbox_id',
+                [workspaceId]
+            );
+            return new Map(rows.map((r) => [r.mailbox_id, Number(r.total)]));
         },
 
-        async findDomainKey(host) {
-            return one(await q.query<DomainKeyRow>('SELECT * FROM ft_mailserver_domain_keys WHERE host = ?', [host]));
+        async findDomainKey(workspaceId, host) {
+            return one(
+                await q.query<DomainKeyRow>(
+                    'SELECT * FROM ft_mailserver_domain_keys WHERE workspace_id = ? AND host = ?',
+                    [workspaceId, host]
+                )
+            );
+        },
+
+        async removeDomainKey(workspaceId, host) {
+            await q.execute('DELETE FROM ft_mailserver_domain_keys WHERE workspace_id = ? AND host = ?', [
+                workspaceId,
+                host
+            ]);
         },
 
         async insertDomainKey(input) {

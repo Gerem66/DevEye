@@ -62,6 +62,8 @@ export function createDomainHooks(hostname = env.MAILSERVER_HOSTNAME): FeatureDo
                     `${held} adresse(s) vivent encore sur ce domaine : supprimez-les d’abord.`
                 );
             }
+            // La clé part avec le domaine : l'espace qui déclarera ce nom ensuite publie la sienne.
+            await ctx.repo.removeDomainKey(domain.workspaceId, domain.host);
         }
     };
 }

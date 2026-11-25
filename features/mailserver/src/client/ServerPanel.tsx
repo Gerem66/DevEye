@@ -96,8 +96,8 @@ export default function ServerPanel() {
                 <span className={shell.fieldLabel}>File d’envoi</span>
                 <span className={shell.sectionHint}>
                     {data.queueDepth === 0
-                        ? 'Vide : tout ce qui devait partir est parti.'
-                        : `${data.queueDepth} message(s) en attente de remise, tous espaces confondus.`}
+                        ? 'Vide : tout ce qui devait partir de cet espace est parti.'
+                        : `${data.queueDepth} message${data.queueDepth > 1 ? 's' : ''} de cet espace en attente de remise.`}
                 </span>
             </div>
         </div>

@@ -32,7 +32,7 @@ test('MX, SPF, DKIM et DMARC, avec une clé créée une fois pour le domaine', a
     assert.deepEqual(records[3], { type: 'TXT', name: '_dmarc.exemple.test', value: 'v=DMARC1; p=quarantine' });
     assert.deepEqual(await hooks.records(ctx, DOMAIN), records, 'la clé ne change pas d’un appel à l’autre');
     // La clé privée n'est jamais en clair dans la base.
-    const key = await repo.findDomainKey('exemple.test');
+    const key = await repo.findDomainKey(1, 'exemple.test');
     assert.ok(key && !key.private_key.includes('PRIVATE KEY'));
 });
 
@@ -59,6 +59,19 @@ test('la sonde veut le MX et la clé DKIM publiée, espaces et point final tolé
     assert.match(((await probe(['mx.deveye.test'], ['v=DKIM1; p=autre'])) as { error: string }).error, /DKIM/);
     const spaced = dkim.value.replace('p=', 'p= ').replace(/(.{60})/g, '$1 ');
     assert.deepEqual(await probe(['MX.DevEye.test.'], [spaced]), { ok: true });
+});
+
+test('la clé DKIM part avec le domaine : l’espace qui reprend le nom publie la sienne', async () => {
+    const repo = memoryRepo();
+    const ctx = createTestDomainsContext<MailserverRepo>({ repo });
+    const before = (await hooks.records(ctx, DOMAIN))[2];
+    await hooks.onRemoved?.(ctx, DOMAIN);
+    assert.equal(await repo.findDomainKey(1, 'exemple.test'), null);
+
+    const taken = testDomain({ id: 2, host: 'exemple.test', workspaceId: 2 });
+    const after = (await hooks.records(createTestDomainsContext<MailserverRepo>({ repo }), taken))[2];
+    assert.notEqual(after.value, before.value);
+    assert.equal((await repo.findDomainKey(2, 'exemple.test'))?.workspace_id, 2);
 });
 
 test('un domaine qui porte encore des adresses ne se retire pas', async () => {

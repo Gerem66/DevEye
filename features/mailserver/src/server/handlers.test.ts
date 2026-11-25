@@ -278,6 +278,41 @@ describe('les mots de passe', () => {
     });
 });
 
+describe('mailserver.serverStatus', () => {
+    it('ne compte que la file de l’espace, sans les boîtes qu’un rôle masque', async () => {
+        setEngine({
+            status: () => ({
+                configured: true,
+                hostname: 'mail.test',
+                listeners: [],
+                certificate: null,
+                certificateError: ''
+            }),
+            connection: () => null
+        } as unknown as EngineHandle);
+        try {
+            const { repo, ctx } = setup();
+            await run(ctx, 'mailserver.create', { ...base, localPart: 'un', domainId: 1 });
+            await run(ctx, 'mailserver.create', { ...base, localPart: 'deux', domainId: 1 });
+            const queued = { blobId: 1, content: '', now: 1 };
+            await repo.enqueue({ ...queued, workspaceId: 1, mailboxId: 1 });
+            await repo.enqueue({ ...queued, workspaceId: 1, mailboxId: 1 });
+            await repo.enqueue({ ...queued, workspaceId: 1, mailboxId: 2 });
+            await repo.enqueue({ ...queued, workspaceId: 2, mailboxId: 9 });
+
+            assert.equal((await run(ctx, 'mailserver.serverStatus', {})).status.queueDepth, 3);
+
+            const hidden = createTestContext({ repo, manifest, domains: DOMAINS, itemRestrictions: { '1': 'none' } });
+            assert.equal((await run(hidden, 'mailserver.serverStatus', {})).status.queueDepth, 1);
+
+            const other = createTestContext({ repo, manifest, domains: DOMAINS, workspaceId: 2 });
+            assert.equal((await run(other, 'mailserver.serverStatus', {})).status.queueDepth, 1);
+        } finally {
+            setEngine(null);
+        }
+    });
+});
+
 describe('mailserver.activity', () => {
     it('rend un point par jour, même sans courrier, et les faits récents descellés', async () => {
         const { repo, ctx } = setup();

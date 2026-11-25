@@ -407,9 +407,24 @@ export function memoryRepo(): MemoryRepo {
                 deferred: own.filter((q) => q.status === 'deferred').length
             });
         },
-        queueDepth: () => Promise.resolve(queue.length),
+        queueDepths(ws) {
+            const depths = new Map<number, number>();
+            for (const row of queue) {
+                if (row.workspace_id === ws) depths.set(row.mailbox_id, (depths.get(row.mailbox_id) ?? 0) + 1);
+            }
+            return Promise.resolve(depths);
+        },
 
-        findDomainKey: (host) => Promise.resolve(copy(domainKeys.find((k) => k.host === host))),
+        findDomainKey: (ws, host) =>
+            Promise.resolve(copy(domainKeys.find((k) => k.workspace_id === ws && k.host === host))),
+        removeDomainKey(ws, host) {
+            domainKeys.splice(
+                0,
+                domainKeys.length,
+                ...domainKeys.filter((k) => !(k.workspace_id === ws && k.host === host))
+            );
+            return Promise.resolve();
+        },
         insertDomainKey(input) {
             if (!domainKeys.some((k) => k.host === input.host)) {
                 domainKeys.push({

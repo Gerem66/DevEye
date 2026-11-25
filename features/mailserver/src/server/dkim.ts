@@ -19,7 +19,7 @@ export async function ensureDomainKey(
     keys: SdkServerKeys,
     domain: { workspaceId: number; host: string }
 ): Promise<DomainKeyRow> {
-    const held = await repo.findDomainKey(domain.host);
+    const held = await repo.findDomainKey(domain.workspaceId, domain.host);
     if (held) return held;
 
     const pair = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -31,7 +31,7 @@ export async function ensureDomainKey(
         publicKey: pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
     });
     // Relue plutôt que rendue : deux appels de front n'en gardent qu'une, la première écrite.
-    const stored = await repo.findDomainKey(domain.host);
+    const stored = await repo.findDomainKey(domain.workspaceId, domain.host);
     if (!stored) throw new Error(`Clé DKIM de ${domain.host} illisible après écriture`);
     return stored;
 }
