@@ -16,12 +16,14 @@ import { createTestContext, createTestServiceDeps } from '@deveye/types/sdk/test
 
 import { cveExposure, cveExposureCount, cveFindingIgnore, cveInventory } from '../../contracts/commands';
 import { cveSoftware } from '../../contracts/software';
+import { subjectKey } from '../matching/match';
 import { osvHealth } from '../matching/osv';
 import type { CveAffectingRow, CveRepo, CveStateKey, CveWatchedRow } from '../repo';
 import { softwareHandlers } from '../software';
 import { createExposureEngine } from './engine';
 import { exposureHandlers } from './handlers';
 import { memoryExposureRepo } from './repo.fake';
+import { findingKey, productKey } from './shared';
 
 /**
  * Un passage de la veille de bout en bout, sur un Git et un OSV de papier : un
@@ -197,6 +199,30 @@ describe('la veille de l’espace', () => {
         const lodash = repo.findings.find((f) => f.advisory_id === 'CVE-2020-8203');
         assert.equal(lodash?.state, 'resolved');
         assert.equal(repo.findings.find((f) => f.advisory_id === 'CVE-2024-7347')?.state, 'open');
+        await engine.stop();
+    });
+
+    it('n’écrit ni produit ni sujet qu’un dictionnaire retrouverait', async () => {
+        osvHealth.blockedUntil = 0;
+        const { repo, deps, engine, pass } = setup();
+        await engine.start();
+        await pass();
+
+        const nginx = { vendor: 'f5', product: 'nginx' };
+        const held = repo.keys.map((k) => k.key_hash);
+        assert.ok(held.includes(productKey(deps.keys, nginx)));
+        assert.ok(held.every((key) => /^[0-9a-f]{32}$/.test(key)));
+        const bare = subjectKey(['vuln', 'CVE-2020-8203', 'npm', 'lodash']);
+        const lodash = repo.findings.find((f) => f.advisory_id === 'CVE-2020-8203');
+        assert.equal(lodash?.subject_key, findingKey(deps.keys, 1, bare));
+        assert.notEqual(lodash?.subject_key, bare);
+        // Le même sujet, vu d'un autre espace, n'a rien de commun.
+        assert.notEqual(findingKey(deps.keys, 2, bare), findingKey(deps.keys, 1, bare));
+
+        // Une CVE ingérée retrouve l'espace par la même empreinte, et un second passage ne double rien.
+        await engine.productsChanged([nginx]);
+        await pass();
+        assert.equal(repo.findings.length, 2);
         await engine.stop();
     });
 

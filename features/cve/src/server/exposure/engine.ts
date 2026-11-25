@@ -7,7 +7,7 @@ import {
     type ExposureComponent,
     type ExposurePrefs
 } from '../../contracts/exposure';
-import { TOOLS, WATCHED_PRODUCTS, type CveProduct } from '../inventory/tools';
+import { WATCHED_PRODUCTS, type CveProduct } from '../inventory/tools';
 import { matchComponents, type AssetComponents, type MatchCatalogues } from '../matching/match';
 import { fetchDump } from '../matching/eol';
 import { queryOsv, type OsvCache, type OsvFetch, type VulnResponse } from '../matching/osv';
@@ -18,7 +18,16 @@ import { findingAlert, firstScanAlert, isAlertable, type AlertedFinding, type Fi
 import { loadEolIndex } from './annotate';
 import { reconcile, type ExistingFinding } from './reconcile';
 import type { AssetRow } from './repo';
-import { EXPOSURE_PREFS_KEY, openJson, productKey, sealJson, setExposureLink, type AssetSummary } from './shared';
+import {
+    EXPOSURE_PREFS_KEY,
+    findingKey,
+    openJson,
+    productKey,
+    productKeysOf,
+    sealJson,
+    setExposureLink,
+    type AssetSummary
+} from './shared';
 import {
     databaseSource,
     deploySource,
@@ -90,16 +99,6 @@ export function osvCacheOf(repo: CveRepo): OsvCache {
                 at
             )
     };
-}
-
-/** Les empreintes des produits d'un inventaire : ce qu'une CVE ingérée cherche. */
-function keysOf(components: readonly ExposureComponent[]): string[] {
-    const keys = new Set<string>();
-    for (const c of components) {
-        if (c.kind !== 'product') continue;
-        for (const p of TOOLS[c.ecosystem]?.products ?? []) keys.add(productKey(p));
-    }
-    return [...keys];
 }
 
 export function createExposureEngine(
@@ -230,7 +229,7 @@ export function createExposureEngine(
             digest: outcome.digest,
             summaryEnc: await sealJson(cipher, summary),
             inventoryEnc: await sealJson(cipher, outcome.components),
-            keys: keysOf(outcome.components),
+            keys: productKeysOf(deps.keys, outcome.components),
             at: now
         });
         return true;
@@ -320,7 +319,11 @@ export function createExposureEngine(
                 components: await openJson<ExposureComponent[]>(cipher, a.inventory_enc, [])
             });
         }
-        const result = await matchComponents(inputs, catalogues(ws, rowsOf));
+        const matched = await matchComponents(inputs, catalogues(ws, rowsOf));
+        const result = {
+            ...matched,
+            drafts: matched.drafts.map((d) => ({ ...d, subjectKey: findingKey(deps.keys, ws, d.subjectKey) }))
+        };
 
         const linkRows = await deps.repo.linksOf(ws);
         const links = new Map<number, Map<number, boolean>>();
@@ -514,7 +517,7 @@ export function createExposureEngine(
             if (changed) wake();
         },
         async productsChanged(products) {
-            const ids = await deps.repo.workspacesWithKeys(products.map(productKey));
+            const ids = await deps.repo.workspacesWithKeys(products.map((p) => productKey(deps.keys, p)));
             for (const id of ids) dirty.add(id);
             if (ids.length > 0) wake();
         },

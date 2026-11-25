@@ -1,9 +1,7 @@
-import crypto from 'node:crypto';
+import type { SdkCipher, SdkServerKeys } from '@deveye/types/sdk/server';
 
-import type { SdkCipher } from '@deveye/types/sdk/server';
-
-import type { AssetFormat } from '../../contracts/exposure';
-import type { CveProduct } from '../inventory/tools';
+import type { AssetFormat, ExposureComponent } from '../../contracts/exposure';
+import { TOOLS, type CveProduct } from '../inventory/tools';
 
 /** La clé des réglages de la veille dans le magasin de l'espace. */
 export const EXPOSURE_PREFS_KEY = 'exposurePrefs';
@@ -32,9 +30,34 @@ export async function openJson<T>(cipher: SdkCipher, blob: string | null, fallba
     }
 }
 
-/** L'empreinte d'un produit du NVD dans `ft_cve_asset_keys` : rien de lisible. */
-export function productKey(p: CveProduct): string {
-    return crypto.createHash('sha256').update(`product|${p.vendor}:${p.product}`).digest('hex');
+type RefKeys = Pick<SdkServerKeys, 'ref'>;
+
+/**
+ * L'empreinte d'un produit du NVD dans `ft_cve_asset_keys`. La même dans
+ * toute l'instance : une CVE fraîchement ingérée y trouve les espaces touchés
+ * sans rien déchiffrer.
+ */
+export function productKey(keys: RefKeys, p: CveProduct): string {
+    return keys.ref('cve-product', 'instance', `${p.vendor}:${p.product}`);
+}
+
+/** Les empreintes des produits d'un inventaire : ce qu'une CVE ingérée cherche. */
+export function productKeysOf(keys: RefKeys, components: readonly ExposureComponent[]): string[] {
+    const found = new Set<string>();
+    for (const c of components) {
+        if (c.kind !== 'product') continue;
+        for (const p of TOOLS[c.ecosystem]?.products ?? []) found.add(productKey(keys, p));
+    }
+    return [...found];
+}
+
+/**
+ * La clé d'un constat dans `ft_cve_findings`, liée à l'espace : le même sujet,
+ * vu d'un autre espace, y a une clé sans rapport. `fingerprint` est
+ * l'empreinte nue que le rapprochement calcule le temps d'une évaluation.
+ */
+export function findingKey(keys: RefKeys, workspaceId: number, fingerprint: string): string {
+    return keys.ref('cve-finding', workspaceId, fingerprint);
 }
 
 /** Ce que les commandes attendent du service, posé par lui au démarrage. */

@@ -936,8 +936,16 @@ entonnoir et d'un formulaire, les libellés mesurés et les réponses comptées
 (liés au site), l'empreinte d'un constat du module Audit (liée au dépôt
 audité) : celle d'un secret trouvé dans un dépôt ne confirme plus ce secret à
 qui le devinerait, ceux des Stores : la fiche d'une app chez un store (liée à
-l'espace) et ses avis (liés à l'app), et celui des Liens courts : le site d'où
-vient une visite (lié à l'espace).
+l'espace) et ses avis (liés à l'app), celui des Liens courts : le site d'où
+vient une visite (lié à l'espace), et ceux de la veille CVE : le sujet d'un
+constat (une faille sur un paquet, la fin de vie d'une version, lié à
+l'espace) et les produits qu'un élément emploie (`ft_cve_asset_keys`).
+
+Ce dernier est le seul condensé commun à toute l'instance : une CVE
+fraîchement ingérée doit retrouver les espaces qu'elle touche sans rien
+déchiffrer. Qui lit la base sans la clé n'y lit plus de nom de produit, mais
+voit encore que deux éléments, fussent-ils de deux espaces, emploient un même
+produit.
 
 Un condensé lié à un espace ne le quitte pas : une copie arrive avec ceux de
 sa destination, un déplacement les recalcule. Les lignes écrites sous l'ancien
@@ -954,14 +962,6 @@ tient en quatre familles : le condensé d'un jeton tiré au sort, dont l'aléa n
 se devine pas ; la somme de contrôle d'un fichier ou d'une archive ; ce qu'un
 protocole tiers impose (S3, OpenSSH, OVH) ; et l'unicité d'une valeur trop
 longue pour un index, lisible dans la colonne voisine.
-
-**Une exception connue : la veille CVE.** L'inventaire d'un élément est scellé,
-mais les empreintes des produits qu'il emploie (`ft_cve_asset_keys`) et la clé
-d'unicité de ses constats (`ft_cve_findings.subject_key`) sont des SHA-256 nus
-d'un vocabulaire public : noms de produits, de paquets, identifiants de
-failles. Qui lit la base retrouve donc par dictionnaire les produits employés
-et le sujet des constats (une faille sur un paquet, la fin de vie d'une
-version). L'inventaire complet et le détail des constats restent scellés.
 
 ## Ce que le serveur ne lit jamais
 

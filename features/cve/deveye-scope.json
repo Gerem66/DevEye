@@ -8,14 +8,36 @@
       "class": "instance",
       "reason": "Les fins de support publiées, communes à toute l'instance."
     },
-    "ft_cve_osv_queries": { "class": "instance", "reason": "Le cache des réponses d'OSV, par paquet." },
-    "ft_cve_osv_vulns": { "class": "instance", "reason": "Le cache des avis d'OSV." },
-    "ft_cve_pkg_meta": { "class": "instance", "reason": "Le cache des fiches de paquets." },
-    "ft_cve_products": { "class": "instance", "reason": "Les produits que touche chaque vulnérabilité du catalogue." },
-    "ft_cve_state": { "class": "instance", "reason": "L'état de la relève du catalogue." },
-    "ft_cve_watched": { "class": "instance", "reason": "Les produits que la relève suit, tous espaces confondus." }
+    "ft_cve_osv_queries": {
+      "class": "instance",
+      "reason": "Le cache des réponses d'OSV, par paquet."
+    },
+    "ft_cve_osv_vulns": {
+      "class": "instance",
+      "reason": "Le cache des avis d'OSV."
+    },
+    "ft_cve_pkg_meta": {
+      "class": "instance",
+      "reason": "Le cache des fiches de paquets."
+    },
+    "ft_cve_products": {
+      "class": "instance",
+      "reason": "Les produits que touche chaque vulnérabilité du catalogue."
+    },
+    "ft_cve_state": {
+      "class": "instance",
+      "reason": "L'état de la relève du catalogue."
+    },
+    "ft_cve_watched": {
+      "class": "instance",
+      "reason": "Les produits que la relève suit, tous espaces confondus."
+    }
   },
   "exempt": {
+    "src/server/exposure/rekey.ts#rekeyExposure": {
+      "kind": "service",
+      "reason": "La reprise des empreintes parcourt les éléments et les constats de tous les espaces, au démarrage, avant tout service."
+    },
     "src/server/exposure/repo.ts#askRefresh": {
       "kind": "row",
       "reason": "L'élément vient d'être lu : par findAsset dans l'espace de l'appelant, ou par la veille au rapport de son appareil."

@@ -46,6 +46,7 @@ export interface FindingContent {
 export interface FindingDraft {
     kind: FindingKind;
     origin: FindingOrigin;
+    /** À la sortie du rapprochement, l'empreinte nue du sujet : la veille la scelle avant de comparer ou d'écrire. */
     subjectKey: string;
     advisoryId: string | null;
     severity: CveSeverity;
@@ -93,6 +94,7 @@ export interface MatchResult {
     unavailable: Partial<Record<FindingOrigin, string>>;
 }
 
+/** L'empreinte d'un sujet, le temps d'une évaluation. Jamais écrite telle quelle : voir `findingKey`. */
 export function subjectKey(parts: readonly string[]): string {
     return crypto.createHash('sha256').update(parts.join('|')).digest('hex');
 }

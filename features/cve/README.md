@@ -54,10 +54,12 @@ est `EXPOSURE_FORMATS` (`src/contracts/formats.ts`), ce que l'onglet
 Inventaire montre sous « Formats reconnus ».
 
 L'inventaire est **scellé** par le chiffre de l'espace (`summary_enc`,
-`inventory_enc`) : il dit ce qu'un dépôt privé contient. Seules les empreintes
-des produits employés sont en clair (`ft_cve_asset_keys`), pour qu'une CVE
-fraîchement ingérée trouve les espaces qu'elle peut toucher sans rien
-déchiffrer.
+`inventory_enc`) : il dit ce qu'un dépôt privé contient. À côté, les produits
+employés ne laissent qu'une empreinte à clé (`ft_cve_asset_keys`, `keys.ref`),
+la même dans toute l'instance, pour qu'une CVE fraîchement ingérée trouve les
+espaces qu'elle peut toucher sans rien déchiffrer. La clé d'un constat
+(`ft_cve_findings.subject_key`) est liée à l'espace : le même sujet, vu d'un
+autre, n'a rien de commun.
 
 ## 2. Les correspondances
 
