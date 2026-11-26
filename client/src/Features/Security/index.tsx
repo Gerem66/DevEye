@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { errorNote } from '@/api/useResource';
 import { ws, WsError } from '@/api/ws';
+import { withPasswordProof } from '@/auth/proof';
 import { AuthenticatorCodeField, authenticatorCodeReady, CodeInput } from '@/Components/CodeInput';
 import { Dialog } from '@/Components/Dialog';
 import ErrorNote, { type ErrorNoteInput } from '@/Components/ErrorNote';
@@ -79,11 +80,15 @@ function showEncryptionInfo() {
                     la base de données, même volée avec la clé du serveur, ne suffit pas à lire ces données.
                 </p>
                 <p>
-                    Votre mot de passe ne part ni à la connexion ni au déverrouillage : votre navigateur n&apos;envoie
-                    que des clés qu&apos;il en tire. Celle du déverrouillage ouvre la DEK, que le serveur garde en
-                    mémoire le temps de la session déverrouillée : pendant ce temps-là il déchiffre pour vous afficher
-                    vos données. Le mot de passe part encore quand vous le changez, quand vous activez ce chiffrement et
-                    quand vous confirmez un geste sensible.
+                    Votre mot de passe reste dans votre navigateur, qui n&apos;envoie que des clés qu&apos;il en tire :
+                    à la connexion, au déverrouillage, et pour confirmer un geste sensible. Celle du déverrouillage
+                    ouvre la DEK, que le serveur garde en mémoire le temps de la session déverrouillée : pendant ce
+                    temps-là il déchiffre pour vous afficher vos données.
+                </p>
+                <p>
+                    Deux exceptions, le temps que tous les comptes de ce serveur se soient reconnectés une fois : un
+                    compte créé avant ce fonctionnement envoie son mot de passe à sa première connexion, et un mot de
+                    passe refusé à la connexion est renvoyé tel quel.
                 </p>
                 <p>
                     Ce mode protège l&apos;étage gardé (notes privées, coffre, projets confidentiels, boîtes mail
@@ -286,7 +291,7 @@ export default function Security({ user: _user, workspace: _ws }: FeatureProps) 
         setSetupLoading(true);
         setSetupPasswordError(null);
         try {
-            const res = await ws.send('twofa.setup', { password: setupPassword });
+            const res = await withPasswordProof(setupPassword, (proof) => ws.send('twofa.setup', { proof }));
             setSetupPassword('');
             setSetupData(res.setup);
         } catch (e) {

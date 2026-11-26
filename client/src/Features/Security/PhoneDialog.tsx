@@ -4,6 +4,7 @@ import type { LoginChecksStatus } from '@deveye/types';
 
 import { errorNote } from '@/api/useResource';
 import { ws, WsError } from '@/api/ws';
+import { withPasswordProof } from '@/auth/proof';
 import Button from '@/Components/Button';
 import { CodeInput, CODE_LENGTH } from '@/Components/CodeInput';
 import { Dialog } from '@/Components/Dialog';
@@ -53,7 +54,9 @@ export function PhoneDialog({ open, current, onClose, onChange }: PhoneDialogPro
         setBusy(true);
         setError(null);
         try {
-            const { to } = await ws.send('loginChecks.phoneStart', { phone: phone.trim(), password });
+            const { to } = await withPasswordProof(password, (proof) =>
+                ws.send('loginChecks.phoneStart', { phone: phone.trim(), proof })
+            );
             setPassword('');
             setSentTo(to);
         } catch (e) {
@@ -89,7 +92,8 @@ export function PhoneDialog({ open, current, onClose, onChange }: PhoneDialogPro
         setBusy(true);
         setError(null);
         try {
-            onChange((await ws.send('loginChecks.phoneRemove', { password })).status);
+            const removed = await withPasswordProof(password, (proof) => ws.send('loginChecks.phoneRemove', { proof }));
+            onChange(removed.status);
             onClose();
         } catch (e) {
             setPassword('');

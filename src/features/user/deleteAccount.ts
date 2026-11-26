@@ -1,14 +1,13 @@
 import { userDeleteAccount } from '@deveye/types';
 
-import { verifyAccountPassword } from '@/auth/authKey';
-import { assertAttemptAllowed, LockedOutError, recordFailedAttempt } from '@/Services/attempts';
 import { defineFeature, FeatureError, type FeatureDefinition } from '../_define';
+import { assertAccountPassword } from '../_password';
 import { deleteUserEverywhere } from '../_users';
 
 /**
- * Le titulaire supprime son compte. Le mot de passe est redemandé, avec le
- * même compteur d'essais que son changement : une session volée ne suffit
- * pas à tout effacer.
+ * Le titulaire supprime son compte. Son mot de passe est prouvé de nouveau,
+ * avec le même compteur d'essais que son changement : une session volée ne
+ * suffit pas à tout effacer.
  */
 export const userDeleteAccountFeature: FeatureDefinition<
     typeof userDeleteAccount.command,
@@ -22,23 +21,11 @@ export const userDeleteAccountFeature: FeatureDefinition<
         const row = await ctx.db.users.findById(ctx.userId);
         if (!row) throw new FeatureError('not_found', 'Compte introuvable');
 
-        const attemptKey = String(ctx.userId);
-        try {
-            assertAttemptAllowed('password', attemptKey);
-        } catch (e) {
-            if (e instanceof LockedOutError) throw new FeatureError('rate_limited', e.message);
-            throw e;
-        }
-        if (!(await verifyAccountPassword(ctx.db.users, row, input.password))) {
-            recordFailedAttempt('password', attemptKey);
-            ctx.audit({
-                action: 'user.deleteSelf_failed',
-                level: 'warning',
-                category: 'user',
-                description: 'Suppression du compte refusée : mot de passe incorrect'
-            });
-            throw new FeatureError('auth_invalid', 'Mot de passe incorrect');
-        }
+        await assertAccountPassword(ctx, input.proof, {
+            action: 'user.deleteSelf_failed',
+            category: 'user',
+            description: 'Suppression du compte refusée : mot de passe incorrect'
+        });
         if (row.role === 'admin' && (await ctx.db.users.listAdminIds()).length <= 1) {
             throw new FeatureError('forbidden', 'Le dernier administrateur du site ne peut pas supprimer son compte');
         }

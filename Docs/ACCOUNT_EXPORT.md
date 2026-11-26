@@ -11,11 +11,13 @@ d'abord.
    les modules déclarent (`files`), pour que la popup dise ce que pèsera
    l'archive. Une partie `optional` (les fichiers CloudSync) peut être laissée
    de côté ; à 0 octet, le choix n'est même pas proposé.
-2. **`user.exportPrepare({ password, leaveOut })`** vérifie le mot de passe
-   (même compteur d'essais que la suppression), refuse si un module qui exporte
-   est en maintenance complète (l'archive le manquerait), puis **prête la DEK
-   gardée** du compte à cet export seul et rend un lien valable 5 minutes, à
-   usage unique.
+2. **`user.exportPrepare({ proof, sessionKey, leaveOut })`** vérifie la preuve
+   du mot de passe (sa clé de connexion ; même compteur d'essais que la
+   suppression), refuse si un module qui exporte est en maintenance complète
+   (l'archive le manquerait), puis **prête la DEK** du compte à cet export seul
+   et rend un lien valable 5 minutes, à usage unique. Un compte au chiffrement
+   par mot de passe joint `sessionKey`, la clé de session que sa fenêtre tire
+   du mot de passe : c'est elle qui ouvre la DEK.
 3. **`GET /api/account/export?token=`** (`src/Services/accountExport/route.ts`)
    écrit l'archive pendant qu'elle part. Rien ne passe par un fichier
    temporaire : ni le disque du serveur ni un proxy (`X-Accel-Buffering: no`)

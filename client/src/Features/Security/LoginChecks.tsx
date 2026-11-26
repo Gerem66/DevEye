@@ -11,6 +11,7 @@ import {
 } from '@deveye/types';
 
 import { ws, WsError } from '@/api/ws';
+import { withPasswordProof } from '@/auth/proof';
 import { errorNote } from '@/api/useResource';
 import Button from '@/Components/Button';
 import { ConfirmDialog, type ConfirmRequest } from '@/Components/ConfirmDialog';
@@ -224,9 +225,12 @@ export function EmailCheckRow({ checks, onChange }: RowProps) {
                 onClose={() => setDisableOpen(false)}
                 title='Désactiver le code par mail'
                 description='⚠️ Votre mot de passe suffira de nouveau pour entrer depuis n’importe quel navigateur. Saisissez-le pour confirmer.'
-                onConfirm={async (password) =>
-                    onChange((await ws.send('loginChecks.setEmail', { enabled: false, password })).status)
-                }
+                onConfirm={async (password) => {
+                    const off = await withPasswordProof(password, (proof) =>
+                        ws.send('loginChecks.setEmail', { enabled: false, proof })
+                    );
+                    onChange(off.status);
+                }}
             />
         </>
     );
@@ -297,9 +301,12 @@ export function SmsCheckRow({ checks, onChange }: RowProps) {
                 onClose={() => setDisableOpen(false)}
                 title='Désactiver le code par SMS'
                 description='Les connexions depuis un nouveau navigateur ne demanderont plus de code par SMS. Saisissez votre mot de passe pour confirmer.'
-                onConfirm={async (password) =>
-                    onChange((await ws.send('loginChecks.setSms', { enabled: false, password })).status)
-                }
+                onConfirm={async (password) => {
+                    const off = await withPasswordProof(password, (proof) =>
+                        ws.send('loginChecks.setSms', { enabled: false, proof })
+                    );
+                    onChange(off.status);
+                }}
             />
         </>
     );

@@ -8,7 +8,8 @@ import { SecretKeyService, WrongSecretError } from '@/Services/SecretKeyService'
 import { FeatureError } from '@/features/_define';
 import { forgetSessionDek, forgetSessionsOf } from '@/Services/SecureStore';
 import { forgetStepUp, forgetStepUpsOf } from '@/Services/stepUp';
-import { authKeyOfPassword, hashAuthKey, verifyAccountPassword } from './authKey';
+import { authKeyOfPassword, hashAuthKey } from './authKey';
+import { checkPasswordProof } from './passwordScheme';
 import { clearAuthCookies, REFRESH_COOKIE } from './cookies';
 import { authTransport, readAccessToken } from './federation';
 import { clearFederationCookie, syncFederationCookie } from './federationCookie';
@@ -169,7 +170,7 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
             if (!parsed.success) {
                 return reply.code(400).send(err('validation', 'Invalid password payload', parsed.error.flatten()));
             }
-            const { currentPassword, newPassword, kdfSalt, clientKeys } = parsed.data;
+            const { current, newAuthKey, sessionKey, kdfSalt, newSessionKey, clientKeys } = parsed.data;
 
             const row = await db.users.findById(Number(claims.sub));
             if (!row) return reply.code(401).send(err('auth_invalid', 'Unknown user'));
@@ -191,9 +192,19 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
                 return reply.code(401).send(err('auth_invalid', 'Current password is incorrect'));
             };
 
-            if (!(await verifyAccountPassword(db.users, row, currentPassword))) return refuse();
+            const secretKeys = new SecretKeyService(db, crypt);
+            const verdict = await checkPasswordProof(db, secretKeys, row, current);
+            if (verdict === 'form') {
+                return reply.code(409).send(
+                    err('conflict', 'La façon de prouver le mot de passe de ce compte a changé : réessayez', {
+                        authScheme: row.auth_scheme
+                    })
+                );
+            }
+            if (verdict === 'wrong') return refuse();
 
-            if (currentPassword === newPassword) {
+            const currentKey = 'authKey' in current ? current.authKey : await authKeyOfPassword(current.password);
+            if (currentKey === newAuthKey) {
                 return reply.code(400).send(err('validation', 'New password must differ from the current one'));
             }
 
@@ -201,28 +212,33 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
             // password: the new wrap and the new hash land in one transaction, so the
             // vault and the login never disagree on which password is current. The
             // Argon2 work is done before it opens (no connection held meanwhile).
-            const secretKeys = new SecretKeyService(db, crypt);
             const keyRow = await db.userSecretKeys.get(row.id);
-            const newHash = await hashAuthKey(await authKeyOfPassword(newPassword));
+            const newHash = await hashAuthKey(newAuthKey);
             if (keyRow && secretKeys.isPasswordWrapped(keyRow)) {
-                // Le sel du nouveau mot de passe vient de l'appareil, qui a déjà
-                // ré-emballé sous lui ses clés de navigateur : les deux partent
-                // avec la DEK et le hachage, ou rien ne part.
-                if (!kdfSalt || !clientKeys) {
+                // Tout vient de l'appareil : la clé de session qui ouvre la DEK,
+                // celle du nouveau mot de passe et son sel, et ses clés de
+                // navigateur déjà ré-emballées. Ils partent avec le hachage, ou
+                // rien ne part.
+                if (!sessionKey || !kdfSalt || !newSessionKey || !clientKeys) {
                     return reply
                         .code(400)
                         .send(err('validation', 'Rechargez la page avant de changer votre mot de passe'));
                 }
+                if (secretKeys.kdfOf(keyRow)?.scheme !== 'session') {
+                    return reply
+                        .code(409)
+                        .send(err('conflict', 'Déverrouillez vos données avant de changer votre mot de passe'));
+                }
                 let dek: Buffer;
                 try {
-                    dek = await secretKeys.unwrapWithPassword(keyRow, currentPassword);
+                    dek = secretKeys.unwrapWithSessionKey(keyRow, Buffer.from(sessionKey, 'base64url'));
                 } catch (e) {
                     if (e instanceof WrongSecretError) return refuse();
                     throw e;
                 }
-                const state = await secretKeys.prepareWrapWithPassword(
+                const state = secretKeys.prepareWrapWithSessionKey(
                     dek,
-                    newPassword,
+                    Buffer.from(newSessionKey, 'base64url'),
                     'keep',
                     keyRow,
                     Buffer.from(kdfSalt, 'base64url')

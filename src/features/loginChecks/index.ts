@@ -94,8 +94,8 @@ export const loginChecksSetEmailFeature: FeatureDefinition<
     handler: async (ctx, input) => {
         if (!input.enabled) {
             // Baisser la garde de la prochaine connexion : une session volée ne le fait pas seule.
-            if (!input.password) throw new FeatureError('validation', 'Mot de passe requis');
-            await assertAccountPassword(ctx, input.password, 'loginChecks.setEmail_failed');
+            if (!input.proof) throw new FeatureError('validation', 'Mot de passe requis');
+            await assertAccountPassword(ctx, input.proof, 'loginChecks.setEmail_failed');
         }
         await ctx.db.users.setLoginEmailCheck(ctx.userId, input.enabled);
         ctx.audit({
@@ -122,8 +122,8 @@ export const loginChecksSetSmsFeature: FeatureDefinition<
             throw new FeatureError('conflict', 'Ajoutez d’abord un numéro de téléphone');
         }
         if (!input.enabled) {
-            if (!input.password) throw new FeatureError('validation', 'Mot de passe requis');
-            await assertAccountPassword(ctx, input.password, 'loginChecks.setSms_failed');
+            if (!input.proof) throw new FeatureError('validation', 'Mot de passe requis');
+            await assertAccountPassword(ctx, input.proof, 'loginChecks.setSms_failed');
         }
         await ctx.db.userPhones.setSmsCheck(ctx.userId, input.enabled);
         ctx.audit({
@@ -147,7 +147,7 @@ export const loginChecksPhoneStartFeature: FeatureDefinition<
     handler: async (ctx, input) => {
         if (!sms.available) throw new FeatureError('conflict', 'Ce serveur n’envoie pas de SMS');
         // Déplacer le code par SMS vers un autre téléphone : une session volée ne le fait pas seule.
-        await assertAccountPassword(ctx, input.password, 'loginChecks.phoneStart_failed');
+        await assertAccountPassword(ctx, input.proof, 'loginChecks.phoneStart_failed');
         const raw = input.phone.trim();
         // Sans indicatif, un numéro se lit comme français, le pays du service.
         const parsed = raw.startsWith('+') ? parsePhoneNumberFromString(raw) : parsePhoneNumberFromString(raw, 'FR');
@@ -235,7 +235,7 @@ export const loginChecksPhoneRemoveFeature: FeatureDefinition<
     access: { scope: 'account' },
     mutates: true,
     handler: async (ctx, input) => {
-        await assertAccountPassword(ctx, input.password, 'loginChecks.phoneRemove_failed');
+        await assertAccountPassword(ctx, input.proof, 'loginChecks.phoneRemove_failed');
         await ctx.db.userPhones.remove(ctx.userId);
         pendingPhones.delete(ctx.userId);
         ctx.audit({ action: 'loginChecks.phoneRemove', level: 'warning', description: 'Numéro de téléphone retiré' });

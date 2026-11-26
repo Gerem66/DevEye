@@ -79,8 +79,9 @@ async function passwordRow(userId: number, version: 2 | 3): Promise<UserSecretKe
 }
 
 setAuthSalt(Buffer.alloc(16, 7));
-/** Le hachage du compte, que l'activation vérifie : calculé une fois. */
-const PASSWORD_HASH = authKeyOfPassword(PASSWORD).then(hashAuthKey);
+/** La clé de connexion du compte, que l'activation vérifie, et son hachage : calculés une fois. */
+const AUTH_KEY = authKeyOfPassword(PASSWORD);
+const PASSWORD_HASH = AUTH_KEY.then(hashAuthKey);
 
 function setup(row: UserSecretKeyRow) {
     const userId = row.user_id;
@@ -186,8 +187,9 @@ async function enabling(userId: number, withCode: boolean) {
         code,
         made,
         input: {
-            password: PASSWORD,
+            proof: { authKey: await AUTH_KEY },
             kdfSalt: kdf.salt,
+            sessionKey: device.sessionKey,
             clientKey: { kid: 2, wrapped: made.wrapped, recoveryWrapped: made.recoveryWrapped },
             recovery: withCode ? { salt: recoveryKdf.salt, sessionKey: code.sessionKey } : undefined
         }
@@ -311,8 +313,13 @@ describe('secrecy.enable', () => {
             refused('conflict')
         );
         await assert.rejects(
-            secrecyEnableFeature.handler(account.ctx, { ...sent.input, password: 'faux' }),
+            secrecyEnableFeature.handler(account.ctx, { ...sent.input, proof: { authKey: 'x'.repeat(43) } }),
             refused('auth_invalid')
+        );
+        // Le mot de passe lui-même n'est pas la forme que ce compte prend.
+        await assert.rejects(
+            secrecyEnableFeature.handler(account.ctx, { ...sent.input, proof: { password: PASSWORD } }),
+            refused('conflict')
         );
         assert.equal(JSON.stringify([account.row(), account.clientKeys]), before);
     });

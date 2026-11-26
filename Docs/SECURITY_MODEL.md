@@ -14,9 +14,9 @@ ne lit pas. Un serveur en marche reçoit pourtant, à chaque déverrouillage, la
 clé de session que le navigateur tire de ce mot de passe : il ouvre avec elle
 la clé des données et la garde en mémoire tant que la session est
 déverrouillée. Pendant ce temps-là, il lit. Le mot de passe lui-même ne part
-plus à la connexion (voir « Authentification »), mais il part encore pour
-quelques gestes faits dans la session : le changer, activer ce chiffrement, et
-confirmer un geste sensible. L'étage
+plus : à la connexion comme pour un geste fait dans la session, le navigateur
+n'envoie que des clés qu'il en tire (voir « Authentification », qui dit aussi
+la seule exception, un compte d'avant). L'étage
 ouvert (ce qu'une tâche de fond doit servir sans personne devant l'écran :
 relevés, identifiants d'infrastructure, CloudSync) reste lisible par un serveur
 vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Seule
@@ -54,12 +54,11 @@ décrit côté types dans `src/domain/secrecy.ts` de `@deveye/types`.
       tourne dans un worker, `client/src/crypto/`), et c'est elle que
       `secrecy.unlock` reçoit : l'invite de déverrouillage n'envoie pas le mot
       de passe. Désactiver le chiffrement et refaire le code de récupération
-      se prouvent par cette même clé. Le serveur la tire lui-même là où il
-      reçoit le mot de passe (activation, changement de mot de passe,
-      export) pour ré-emballer la DEK, sous le sel que
-      l'appareil a tiré pour le nouveau mot de passe ; une réinitialisation
-      lui remet la clé de session du nouveau mot de passe, pas le mot de
-      passe. Le profil est versionné par ligne
+      se prouvent par cette même clé. Activer le chiffrement, changer de
+      mot de passe, le réinitialiser et exporter ses données la lui
+      remettent aussi (et celle du nouveau mot de passe, avec le sel que
+      l'appareil lui a tiré) : le serveur ne la tire jamais lui-même, sauf
+      du dernier mot de passe d'un compte d'avant. Le profil est versionné par ligne
       (`KDF_VERSIONS`) : une ligne d'avant la clé de session (profils 1 et 2,
       où la clé d'emballage est la sortie d'Argon2id, que seul le serveur sait
       employer) est ré-emballée par le serveur la dernière fois qu'il a le
@@ -278,8 +277,9 @@ Limites à connaître :
 
 L'export des données d'un compte ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md))
 écrit l'étage de session en clair : il lui faut la DEK, sans déverrouiller la
-session. `user.exportPrepare` la déballe par le mot de passe qu'il vient de
-vérifier (ou par la clé serveur quand le mot de passe ne la protège pas), et
+session. `user.exportPrepare` la déballe par la clé de session que l'appareil
+lui remet avec la preuve du mot de passe (ou par la clé serveur quand le mot
+de passe ne la protège pas), et
 la **prête** sous un jeton opaque (`lendExportDek`, `src/Services/SecureStore.ts`),
 sur le modèle de la DEK en attente du 2FA :
 
@@ -379,6 +379,19 @@ Application directe des deux étages ci-dessus (`features/notes/src/server/handl
       jusqu'à ce que le dernier compte d'avant se soit connecté, un mot de
       passe mal tapé part lui aussi, comme avant ce changement. Un compte
       qui ne revient jamais garde donc ce repli ouvert pour toute l'instance.
+- **Les confirmations par mot de passe**, pour un geste qu'une session volée
+  ne doit pas faire seule (poser ou retirer la 2FA et les codes de connexion,
+  changer de mot de passe, activer le chiffrement, exporter ou supprimer le
+  compte), reçoivent la **preuve** du mot de passe : sa clé de connexion
+  (`passwordProofSchema` ; `assertAccountPassword`, `src/features/_password.ts`,
+  et `withPasswordProof`, `client/src/auth/proof.ts`, pour toutes). Le
+  changement de mot de passe envoie la preuve de l'actuel et la clé du
+  nouveau, aucun des deux mots de passe. Dans une session le compte est
+  connu : à un compte d'avant dont la session est restée ouverte, le serveur
+  répond que sa clé ne prouve rien (`conflict`, `authScheme: 'password'`),
+  sans compter d'essai ; le navigateur renvoie alors le mot de passe, une
+  fois, et le compte passe à la clé. Tout autre refus laisse le mot de passe
+  dans le navigateur.
 - Sessions par JWT (access + refresh en cookies), `sessionId` partagée entre le
   monde HTTP (login) et le monde WS (features). C'est sous cette `sessionId` que
   le serveur garde la DEK d'une session déverrouillée.
@@ -709,9 +722,10 @@ Le clair existe déjà sur les appareils : ce sont eux qui tiennent la clé.
   lui-même chaque blob (DEVB v3 : nonce aléatoire par bloc, AAD liant le bloc
   à son rang, à son blob et au nom du contenu). Le serveur stocke et relaie
   sans déchiffrer.
-- Pourquoi pas le **mot de passe du compte** : le serveur le reçoit encore
-  pour quelques gestes faits dans la session. Une clé qui en dériverait lui
-  serait accessible.
+- Pourquoi pas le **mot de passe du compte** : le serveur reçoit, à chaque
+  déverrouillage, une clé qui en dérive, et un compte d'avant le lui envoie
+  encore une fois. Ce sont en outre les appareils qui chiffrent, et ils ne
+  l'ont pas.
 
 Ce que ça protège : les contenus contre la base, l'env, le bucket et le
 disque réunis, et contre un opérateur qui lit. Ce que ça ne protège pas :

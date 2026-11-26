@@ -65,15 +65,36 @@ le chiffrement par mot de passe. Un espace partagé se lit sans invite.
 - « Retenir sur cet appareil » garde le jeton de rafraîchissement dans le
   navigateur, jamais le mot de passe. Voir [FEDERATION.md](./FEDERATION.md).
 
-## 1 ter. Mot de passe d'un geste sur le compte : suppression et export
+## 1 ter. La preuve du mot de passe, pour un geste sensible
+
+Une fenêtre qui redemande le mot de passe du compte ne l'envoie pas : elle
+passe par `withPasswordProof(motDePasse, (proof) => ...)`
+(`client/src/auth/proof.ts`), qui en tire la clé de connexion sous le sel de
+l'instance visée et la remet à la commande, dans son champ `proof`. Côté
+serveur, une seule garde : `assertAccountPassword`
+(`src/features/_password.ts`), compteur d'essais et audit compris.
+
+- Qui s'en sert : `twofa.setup`, les quatre `loginChecks.*` qui baissent ou
+  déplacent une garde, `user.deleteAccount`, `user.exportPrepare`,
+  `secrecy.enable`, et `POST /api/auth/change-password` (son champ `current`).
+- Un compte d'avant dont la session est restée ouverte : le serveur refuse sa
+  clé (`conflict`, `details.authScheme === 'password'`), l'aide renvoie le mot
+  de passe une fois, et le compte passe à la clé. Aucun autre refus ne fait
+  partir le mot de passe.
+- Une fenêtre nouvelle qui confirme par le mot de passe prend ce chemin, et
+  aucun autre.
+
+## 1 ter a. Suppression du compte et export de ses données
 
 - Fichiers : `client/src/Features/Profile/DeleteAccountDialog.tsx` et
   `ExportDataDialog.tsx`, dans la carte « Vos données » du Profil.
-- Commandes WS : `user.deleteAccount` et `user.exportPrepare`, même compteur
-  d'essais (`verifyPassword`), envoyées sur `ws.connectionFor(null)` : le compte
+- Commandes WS : `user.deleteAccount` et `user.exportPrepare`, par la preuve
+  ci-dessus (`on: 'here'`), envoyées sur `ws.connectionFor(null)` : le compte
   visé est toujours celui de cette instance, même quand un espace distant est
   ouvert.
-- Ce n'est pas un déverrouillage : l'export reçoit une DEK prêtée à lui seul
+- Ce n'est pas un déverrouillage : l'export d'un compte chiffré reçoit en plus
+  la clé de session que la fenêtre tire du mot de passe (`deviceKeysFor`,
+  `client/src/crypto/deviceKeys.ts`), et en fait une DEK prêtée à lui seul
   (voir [SECURITY_MODEL.md](./SECURITY_MODEL.md#la-dek-prêtée-à-une-exportation)),
   la session reste verrouillée.
 
@@ -82,11 +103,13 @@ le chiffrement par mot de passe. Un espace partagé se lit sans invite.
 - Fichiers : `client/src/Features/Security/SecurityDialog.tsx` (allumer,
   éteindre, refaire le code) et `client/src/Features/Profile/PasswordDialog.tsx`
   (changer de mot de passe), sur `client/src/keys/account.ts`.
-- Le mot de passe saisi sert d'abord dans le navigateur : il en tire les clés
-  qui ré-emballent celles du navigateur. Ce qui part : le mot de passe pour
-  allumer (`secrecy.enable`) et pour le changer (`POST
-/api/auth/change-password`), la seule clé de session pour éteindre
-  (`secrecy.disable`) et pour refaire le code (`secrecy.regenerateRecovery`).
+- Le mot de passe saisi ne sert que dans le navigateur : il en tire les clés
+  qui ré-emballent celles du navigateur. Ce qui part : pour allumer
+  (`secrecy.enable`), la preuve du mot de passe et sa clé de session ; pour
+  le changer (`POST /api/auth/change-password`), la preuve de l'actuel, la clé
+  de connexion du nouveau et la clé de session de chacun ; pour éteindre
+  (`secrecy.disable`) et refaire le code (`secrecy.regenerateRecovery`), la
+  seule clé de session.
 - Un code de récupération se montre dans `RecoveryCodeDialog`
   (`client/src/Components/RecoveryCodeDialog`, monté une fois dans l'app,
   store `client/src/stores/recoveryCode.ts`). La fenêtre ne se ferme que par

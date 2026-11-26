@@ -165,8 +165,9 @@ export const passwordReset: E2eScenario = {
                 const ref = { userId: before.userId, kid: 2 };
                 const made = await newClientKey(deviceCrypto, ref, password.keys.kek, recovery.keys.kek);
                 const { status } = await account.client.send<Status>('secrecy.enable', {
-                    password: account.password,
+                    proof: { authKey: await deviceAuthKey(account.client, account.password) },
                     kdfSalt: password.kdf.salt,
+                    sessionKey: password.keys.sessionKey,
                     clientKey: { kid: 2, wrapped: made.wrapped, recoveryWrapped: made.recoveryWrapped },
                     recovery: { salt: recovery.kdf.salt, sessionKey: recovery.keys.sessionKey }
                 });
@@ -200,10 +201,13 @@ export const passwordReset: E2eScenario = {
                 const wrapped = keys.find((k) => k.kid === device.kid)?.wrapped ?? '';
                 const password = newPassword();
                 const next = await fresh(password);
+                // Ni l'un ni l'autre mot de passe ne part : la preuve de l'actuel, les clés du nouveau.
                 const change = {
-                    currentPassword: account.password,
-                    newPassword: password,
-                    kdfSalt: next.kdf.salt
+                    current: { authKey: await deviceAuthKey(account.client, account.password) },
+                    newAuthKey: await deviceAuthKey(account.client, password),
+                    sessionKey: device.password.sessionKey,
+                    kdfSalt: next.kdf.salt,
+                    newSessionKey: next.keys.sessionKey
                 };
                 // Sans la clé ré-emballée, le changement est refusé en entier.
                 await expectRefusal(

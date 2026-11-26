@@ -65,7 +65,7 @@ export const twoFactor: E2eScenario = {
             run: async (ctx) => {
                 const [account] = ctx.accounts;
                 const { setup } = await account.client.send<{ setup: Setup }>('twofa.setup', {
-                    password: account.password
+                    proof: { authKey: await deviceAuthKey(account.client, account.password) }
                 });
                 check(setup.backupCodes.length > 0, 'Aucun code de secours fourni');
                 ctx.state.set('setup', setup);

@@ -80,7 +80,7 @@ export const twoFactorSetupFeature: FeatureDefinition<
         const existing = await ctx.db.twoFactor.get(ctx.userId);
         if (existing?.enabled) throw new FeatureError('conflict', '2FA is already enabled');
         // Une session volée ne doit pas poser sa propre application : elle ouvrirait les machines.
-        await assertAccountPassword(ctx, input.password, 'twofa.setup_failed');
+        await assertAccountPassword(ctx, input.proof, 'twofa.setup_failed');
 
         const user = await ctx.db.users.findById(ctx.userId);
         const account = user?.email ?? `user-${ctx.userId}`;

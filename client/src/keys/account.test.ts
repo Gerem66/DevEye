@@ -12,7 +12,7 @@ import {
     prepareRecoveryCode,
     type AccountConnection
 } from './account';
-import { authKeyOf, derive, fakeAccount, type FakeAccount } from './account.fake';
+import { authKeyOf, derive, fakeAccount, proofs, type FakeAccount } from './account.fake';
 import { loadKeyring, StaleKekError, type KeyConnection } from './ring';
 
 const conn = (account: FakeAccount): AccountConnection & KeyConnection =>
@@ -45,7 +45,7 @@ async function ringOf(account: FakeAccount, password: string) {
 /** Un compte chiffré, avec son code, et un témoin scellé sous sa clé du navigateur. */
 async function encrypted(withRecovery = true) {
     const account = fakeAccount();
-    const enabled = await enablePasswordEncryption(conn(account), account.password, withRecovery, derive);
+    const enabled = await enablePasswordEncryption(conn(account), account.password, withRecovery, derive, proofs);
     const { ring } = await ringOf(account, account.password);
     const witness = await witnessUnder(ring.keys.get(ring.current)!, ring.current);
     return { account, witness, code: enabled.recoveryCode, kid: ring.current };
@@ -61,7 +61,8 @@ describe('allumer le chiffrement par mot de passe', () => {
             conn(account),
             account.password,
             true,
-            derive
+            derive,
+            proofs
         );
         assert.equal(status.enabled, true);
         assert.match(recoveryCode ?? '', /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$/);
@@ -90,15 +91,41 @@ describe('allumer le chiffrement par mot de passe', () => {
     it('refait la clé à son rang quand un autre onglet vient d’en prendre un', async () => {
         const account = fakeAccount();
         account.refuseNext.set('secrecy.enable', 'conflict');
-        await enablePasswordEncryption(conn(account), account.password, false, derive);
+        await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
         assert.equal(account.sent.filter(([command]) => command === 'clientKeys.mine').length, 2);
         assert.equal(account.wrap !== null, true);
     });
 
     it('laisse remonter un mot de passe faux', async () => {
         const account = fakeAccount();
-        await assert.rejects(enablePasswordEncryption(conn(account), 'faux', true, derive), { code: 'auth_invalid' });
+        await assert.rejects(enablePasswordEncryption(conn(account), 'faux', true, derive, proofs), {
+            code: 'auth_invalid'
+        });
         assert.equal(account.wrap, null);
+    });
+
+    it('prouve le mot de passe par sa clé, et le mot de passe ne part que pour un compte d’avant', async () => {
+        const account = fakeAccount();
+        await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
+        const sent = account.sent.filter(([command]) => command === 'secrecy.enable').map(([, input]) => input);
+        assert.deepEqual(
+            sent.map((input) => (input as { proof: object }).proof),
+            [{ authKey: authKeyOf(account.password) }]
+        );
+
+        const before = fakeAccount();
+        before.authScheme = 'password';
+        await enablePasswordEncryption(conn(before), before.password, false, derive, proofs);
+        assert.deepEqual(
+            before.sent
+                .filter(([command]) => command === 'secrecy.enable')
+                .map(([, input]) => Object.keys((input as { proof: object }).proof)),
+            [['authKey'], ['password']]
+        );
+        // La mauvaise forme n'est pas un conflit de clés : rien n'est relu ni refait.
+        assert.equal(before.sent.filter(([command]) => command === 'clientKeys.mine').length, 1);
+        assert.equal(before.authScheme, 'key');
+        assert.notEqual(before.wrap, null);
     });
 });
 
@@ -154,8 +181,9 @@ describe('changer de mot de passe', () => {
         const { keys } = await changeAccountPassword(
             conn(account),
             { current: account.password, next },
-            (material) => account.changePassword({ currentPassword: account.password, newPassword: next, ...material }),
-            derive
+            (request) => account.changePassword(request),
+            derive,
+            proofs
         );
         assert.equal(account.password, next);
         const ring = await loadKeyring(await cryptoProvider(), conn(account), keys!.kek);
@@ -172,16 +200,19 @@ describe('changer de mot de passe', () => {
         const { keys } = await changeAccountPassword(
             conn(account),
             { current: account.password, next: 'nouveau mot de passe' },
-            (material) => {
-                assert.deepEqual(material, {});
-                return account.changePassword({
-                    currentPassword: account.password,
-                    newPassword: 'nouveau mot de passe'
+            (request) => {
+                // Ni l'un ni l'autre mot de passe : la preuve de l'actuel, la clé du nouveau.
+                assert.deepEqual(request, {
+                    current: { authKey: authKeyOf(account.password) },
+                    newAuthKey: authKeyOf('nouveau mot de passe')
                 });
+                return account.changePassword(request);
             },
-            derive
+            derive,
+            proofs
         );
         assert.equal(keys, null);
+        assert.equal(account.password, 'nouveau mot de passe');
     });
 
     it('refuse un mot de passe actuel faux avant d’envoyer la requête', async () => {
@@ -195,11 +226,31 @@ describe('changer de mot de passe', () => {
                     sent = true;
                     return Promise.resolve();
                 },
-                derive
+                derive,
+                proofs
             ),
             { code: 'auth_invalid' }
         );
         assert.equal(sent, false);
+    });
+
+    it('un compte d’avant envoie son mot de passe actuel une dernière fois, jamais le nouveau', async () => {
+        const account = fakeAccount();
+        account.authScheme = 'password';
+        const current = account.password;
+        await changeAccountPassword(
+            conn(account),
+            { current, next: 'le suivant' },
+            (request) => account.changePassword(request),
+            derive,
+            proofs
+        );
+        const sent = account.sent.filter(([command]) => command === 'change-password').map(([, body]) => body);
+        assert.deepEqual(sent, [
+            { current: { authKey: authKeyOf(current) }, newAuthKey: authKeyOf('le suivant') },
+            { current: { password: current }, newAuthKey: authKeyOf('le suivant') }
+        ]);
+        assert.deepEqual([account.password, account.authScheme], ['le suivant', 'key']);
     });
 
     it('refait les emballages quand le serveur dit que les clés ont changé', async () => {
@@ -209,8 +260,9 @@ describe('changer de mot de passe', () => {
         await changeAccountPassword(
             conn(account),
             { current: account.password, next },
-            (material) => account.changePassword({ currentPassword: account.password, newPassword: next, ...material }),
-            derive
+            (request) => account.changePassword(request),
+            derive,
+            proofs
         );
         assert.equal(account.password, next);
     });

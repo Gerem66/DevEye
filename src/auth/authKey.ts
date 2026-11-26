@@ -1,8 +1,6 @@
 import argon2 from 'argon2';
 
 import type { ServerAuthSaltRepo } from '@/db/repos/serverAuthSalt';
-import type { UsersRepo } from '@/db/repos/users';
-import type { UserRow } from '@deveye/types';
 import { ARGON2_STANDARD, authKey, webCryptoProvider, type Argon2id, type KdfSpec } from '@deveye/types/crypto';
 
 import { hashPassword, verifyPassword } from './argon';
@@ -67,22 +65,3 @@ export function authKeyOfPassword(password: string): Promise<string> {
 export const hashAuthKey = (key: string): Promise<string> => hashPassword(key);
 
 export const verifyAuthKey = (hash: string, key: string): Promise<boolean> => verifyPassword(hash, key);
-
-/**
- * Le mot de passe d'un compte, pour une commande qui le reçoit encore tel
- * quel. Celui d'un compte d'avant se vérifie comme toujours, et le compte
- * passe à la clé pendant que le serveur l'a en main ; sinon c'est sa clé de
- * connexion qui est tirée ici, puis vérifiée.
- */
-export async function verifyAccountPassword(
-    users: Pick<UsersRepo, 'setAuthKeyHash'>,
-    row: Pick<UserRow, 'id' | 'password_hash' | 'auth_scheme'>,
-    password: string
-): Promise<boolean> {
-    if (!row.password_hash) return false;
-    const key = await authKeyOfPassword(password);
-    if (row.auth_scheme === 'key') return verifyAuthKey(row.password_hash, key);
-    if (!(await verifyPassword(row.password_hash, password))) return false;
-    await users.setAuthKeyHash(row.id, await hashAuthKey(key));
-    return true;
-}

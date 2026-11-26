@@ -120,7 +120,9 @@ export const accountLifecycle: E2eScenario = {
             run: async (ctx) => {
                 const client = clientOf(ctx);
                 await client.connect();
-                await client.send('user.deleteAccount', { password: identityOf(ctx).password });
+                await client.send('user.deleteAccount', {
+                    proof: { authKey: await deviceAuthKey(client, identityOf(ctx).password) }
+                });
             }
         },
         {

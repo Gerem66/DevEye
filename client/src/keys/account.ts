@@ -1,6 +1,8 @@
 import type {
+    ChangePasswordRequest,
     CommandInput,
     CommandOutput,
+    PasswordProof,
     PasswordResetCompleteRequest,
     PasswordResetVerifyResponse,
     RecoveryMaterial,
@@ -47,6 +49,17 @@ export interface AccountConnection {
 
 const refusedAs = (e: unknown, code: string): boolean => (e as { code?: unknown } | null)?.code === code;
 
+/** Ce qui prouve et pose un mot de passe auprès du serveur : sa clé de connexion (`auth/proof.ts`). */
+export interface AccountProofs {
+    prove<T>(password: string, send: (proof: PasswordProof) => Promise<T>): Promise<T>;
+    authKeyFor(password: string): Promise<string>;
+}
+
+const inPage: AccountProofs = {
+    prove: async (password, send) => (await import('@/auth/proof')).withPasswordProof(password, send),
+    authKeyFor: async (password) => (await import('@/auth/proof')).authKeyFor(password)
+};
+
 /** Les clés du compte ont pu changer entre leur lecture et l'envoi : au `conflict`, on relit et on refait, une fois. */
 async function onFreshKeys<T>(run: () => Promise<T>): Promise<T> {
     try {
@@ -81,7 +94,8 @@ export async function enablePasswordEncryption(
     conn: AccountConnection,
     password: string,
     withRecovery: boolean,
-    derive: DeriveKeys = deviceKeysOf
+    derive: DeriveKeys = deviceKeysOf,
+    proofs: AccountProofs = inPage
 ): Promise<{ status: SecrecyStatus; keys: SecretKeys; recoveryCode: string | null }> {
     const provider = await cryptoProvider();
     const own = await fresh(password, derive);
@@ -90,12 +104,15 @@ export async function enablePasswordEncryption(
         const { userId, keys } = await conn.send('clientKeys.mine', {});
         const kid = keys.reduce((max, k) => Math.max(max, k.kid), 0) + 1;
         const made = await newClientKey(provider, { userId, kid }, own.keys.kek, recovery?.kek);
-        return conn.send('secrecy.enable', {
-            password,
-            kdfSalt: own.salt,
-            clientKey: { kid, wrapped: made.wrapped, recoveryWrapped: made.recoveryWrapped },
-            recovery: recovery?.material
-        });
+        return proofs.prove(password, (proof) =>
+            conn.send('secrecy.enable', {
+                proof,
+                kdfSalt: own.salt,
+                sessionKey: own.keys.sessionKey,
+                clientKey: { kid, wrapped: made.wrapped, recoveryWrapped: made.recoveryWrapped },
+                recovery: recovery?.material
+            })
+        );
     });
     return { status, keys: own.keys, recoveryCode: recovery?.code ?? null };
 }
@@ -164,28 +181,31 @@ export async function prepareRecoveryCode(
     };
 }
 
-/** Ce qu'un changement de mot de passe porte en plus pour un compte chiffré par lui. */
-export interface PasswordChangeMaterial {
-    kdfSalt?: string;
-    clientKeys?: { kid: number; wrapped: string }[];
-}
-
 /**
- * Change le mot de passe d'un compte, ses clés du navigateur ré-emballées sous
- * le nouveau quand il en chiffre les données. `send` porte la requête ; `keys`
- * rend les clés du nouveau mot de passe, `null` pour un compte sans chiffrement
- * par mot de passe. Un mot de passe actuel faux est refusé (`auth_invalid`)
- * avant tout envoi pour un compte chiffré.
+ * Change le mot de passe d'un compte sans envoyer ni l'ancien ni le nouveau :
+ * la preuve de l'un, la clé de connexion de l'autre, et pour un compte dont il
+ * chiffre les données, la clé de session de chacun et les clés du navigateur
+ * ré-emballées sous le nouveau. `send` porte la requête ; `keys` rend les clés
+ * du nouveau mot de passe, `null` pour un compte sans chiffrement par mot de
+ * passe. Un mot de passe actuel faux est refusé (`auth_invalid`) avant tout
+ * envoi pour un compte chiffré.
  */
 export async function changeAccountPassword<T>(
     conn: AccountConnection,
     passwords: { current: string; next: string },
-    send: (material: PasswordChangeMaterial) => Promise<T>,
-    derive: DeriveKeys = deviceKeysOf
+    send: (request: ChangePasswordRequest) => Promise<T>,
+    derive: DeriveKeys = deviceKeysOf,
+    proofs: AccountProofs = inPage
 ): Promise<{ result: T; keys: SecretKeys | null }> {
     const provider = await cryptoProvider();
     const own = await unlockSession(conn, passwords.current, derive);
-    if (!own) return { result: await send({}), keys: null };
+    const newAuthKey = await proofs.authKeyFor(passwords.next);
+    if (!own) {
+        return {
+            result: await proofs.prove(passwords.current, (current) => send({ current, newAuthKey })),
+            keys: null
+        };
+    }
     const next = await fresh(passwords.next, derive);
     const result = await onFreshKeys(async () => {
         const { userId, keys } = await conn.send('clientKeys.mine', {});
@@ -197,7 +217,16 @@ export async function changeAccountPassword<T>(
                 wrapped: await rewrapClientKey(provider, { userId, kid }, own.kek, next.keys.kek, wrapped)
             });
         }
-        return send({ kdfSalt: next.salt, clientKeys });
+        return proofs.prove(passwords.current, (current) =>
+            send({
+                current,
+                newAuthKey,
+                sessionKey: own.sessionKey,
+                kdfSalt: next.salt,
+                newSessionKey: next.keys.sessionKey,
+                clientKeys
+            })
+        );
     });
     return { result, keys: next.keys };
 }

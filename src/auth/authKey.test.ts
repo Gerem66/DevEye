@@ -1,16 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { hashPassword } from './argon';
-import {
-    authKdf,
-    authKeyOfPassword,
-    hashAuthKey,
-    loadAuthSalt,
-    setAuthSalt,
-    verifyAccountPassword,
-    verifyAuthKey
-} from './authKey';
+import { authKdf, authKeyOfPassword, hashAuthKey, loadAuthSalt, setAuthSalt, verifyAuthKey } from './authKey';
 
 const SALT = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
 const PASSWORD = 'correct horse battery staple';
@@ -41,31 +32,5 @@ describe('la clé de connexion', () => {
         assert.throws(() => authKdf(), /pas chargé/);
         await loadAuthSalt({ get: async () => SALT });
         assert.equal(authKdf().salt, 'AAECAwQFBgcICQoLDA0ODw');
-    });
-});
-
-describe('le mot de passe d’un compte, reçu tel quel', () => {
-    const noWrite = {
-        setAuthKeyHash: async () => {
-            throw new Error('rien à écrire');
-        }
-    };
-
-    it('se vérifie par sa clé pour un compte passé à la clé', async () => {
-        const row = { id: 1, password_hash: await hashAuthKey(AUTH_KEY), auth_scheme: 'key' as const };
-        assert.ok(await verifyAccountPassword(noWrite, row, PASSWORD));
-        assert.ok(!(await verifyAccountPassword(noWrite, row, 'un autre')));
-    });
-
-    it('fait passer à la clé un compte d’avant, mais pas sur un mot de passe faux', async () => {
-        const row = { id: 2, password_hash: await hashPassword(PASSWORD), auth_scheme: 'password' as const };
-        const written: [number, string][] = [];
-        const users = { setAuthKeyHash: async (id: number, hash: string) => void written.push([id, hash]) };
-        assert.ok(!(await verifyAccountPassword(users, row, 'un autre')));
-        assert.deepEqual(written, []);
-        assert.ok(await verifyAccountPassword(users, row, PASSWORD));
-        assert.equal(written.length, 1);
-        assert.equal(written[0][0], 2);
-        assert.ok(await verifyAuthKey(written[0][1], AUTH_KEY));
     });
 });

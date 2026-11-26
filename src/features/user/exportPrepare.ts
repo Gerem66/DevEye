@@ -1,12 +1,11 @@
-import { userExportPrepare } from '@deveye/types';
+import { userExportPrepare, type UserSecretKeyRow } from '@deveye/types';
 
-import { verifyAccountPassword } from '@/auth/authKey';
 import { issueExportTicket } from '@/Services/accountExport/tickets';
-import { assertAttemptAllowed, LockedOutError, recordFailedAttempt } from '@/Services/attempts';
 import { maintenance } from '@/Services/maintenance';
 import { discardExportDek, lendExportDek } from '@/Services/SecureStore';
-import { SecretKeyService } from '@/Services/SecretKeyService';
+import { SecretKeyService, WrongSecretError } from '@/Services/SecretKeyService';
 import { defineFeature, FeatureError, type FeatureDefinition } from '../_define';
+import { assertAccountPassword } from '../_password';
 import { haltedExportModules, optionalExportKeys } from '../_sdk/register';
 
 /**
@@ -15,6 +14,19 @@ import { haltedExportModules, optionalExportKeys } from '../_sdk/register';
  * protège, en clair. La clé du compte est prêtée à ce seul export, sous un
  * lien qui ne sert qu'une fois.
  */
+/** La DEK d'un compte chiffré, par la clé de session que son appareil prête à cet export. */
+function sessionDek(keys: SecretKeyService, keyRow: UserSecretKeyRow, sessionKey: string | undefined): Buffer {
+    if (!sessionKey || keys.kdfOf(keyRow)?.scheme !== 'session') {
+        throw new FeatureError('conflict', 'Déverrouillez vos données avant de les exporter');
+    }
+    try {
+        return keys.unwrapWithSessionKey(keyRow, Buffer.from(sessionKey, 'base64url'));
+    } catch (e) {
+        if (e instanceof WrongSecretError) throw new FeatureError('auth_invalid', 'Mot de passe incorrect');
+        throw e;
+    }
+}
+
 export const userExportPrepareFeature: FeatureDefinition<
     typeof userExportPrepare.command,
     typeof userExportPrepare.input,
@@ -26,23 +38,11 @@ export const userExportPrepareFeature: FeatureDefinition<
         const row = await ctx.db.users.findById(ctx.userId);
         if (!row) throw new FeatureError('not_found', 'Compte introuvable');
 
-        const attemptKey = String(ctx.userId);
-        try {
-            assertAttemptAllowed('password', attemptKey);
-        } catch (e) {
-            if (e instanceof LockedOutError) throw new FeatureError('rate_limited', e.message);
-            throw e;
-        }
-        if (!(await verifyAccountPassword(ctx.db.users, row, input.password))) {
-            recordFailedAttempt('password', attemptKey);
-            ctx.audit({
-                action: 'user.export_failed',
-                level: 'warning',
-                category: 'user',
-                description: 'Export des données refusé : mot de passe incorrect'
-            });
-            throw new FeatureError('auth_invalid', 'Mot de passe incorrect');
-        }
+        await assertAccountPassword(ctx, input.proof, {
+            action: 'user.export_failed',
+            category: 'user',
+            description: 'Export des données refusé : mot de passe incorrect'
+        });
 
         const optional = optionalExportKeys();
         const unknown = input.leaveOut.filter((key) => !optional.has(key));
@@ -52,14 +52,13 @@ export const userExportPrepareFeature: FeatureDefinition<
             throw new FeatureError('conflict', `En maintenance, à exporter plus tard : ${halted.join(', ')}`);
         }
 
-        // Toujours déballée ici, par le mot de passe s'il la protège : un
-        // changement de mode entre la demande et le téléchargement n'y change rien.
+        // Toujours déballée ici, par la clé de session si le mot de passe la
+        // protège : un changement de mode entre la demande et le téléchargement
+        // n'y change rien.
         const keys = new SecretKeyService(ctx.db, ctx.crypt);
         const keyRow = await keys.ensureRow(ctx.userId);
         const dek = keys.isPasswordWrapped(keyRow)
-            ? await keys.unwrapWithPassword(keyRow, input.password).catch(() => {
-                  throw new FeatureError('auth_invalid', 'Mot de passe incorrect');
-              })
+            ? sessionDek(keys, keyRow, input.sessionKey)
             : keys.resolveServerDek(keyRow);
         const dekToken = lendExportDek(ctx.userId, dek);
         dek.fill(0);

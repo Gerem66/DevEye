@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { unlockSession } from '@/crypto/deviceKeys';
 import { cryptoProvider } from '@/crypto/provider';
 import { enablePasswordEncryption, prepareRecoveryCode, type AccountConnection } from './account';
-import { derive, fakeAccount, type FakeAccount } from './account.fake';
+import { derive, fakeAccount, proofs, type FakeAccount } from './account.fake';
 import { createKeyAgent, type HandOffChannel, type KeyAgent } from './keyAgent';
 import type { KeyConnection } from './ring';
 
@@ -61,7 +61,7 @@ function tab(account: FakeAccount, channel: HandOffChannel | null, password: str
 
 async function encrypted(): Promise<FakeAccount> {
     const account = fakeAccount();
-    await enablePasswordEncryption(conn(account), account.password, true, derive);
+    await enablePasswordEncryption(conn(account), account.password, true, derive, proofs);
     return account;
 }
 
@@ -108,7 +108,7 @@ describe('l’agent de clés', () => {
         // Le compte change de sel sous l'onglet resté ouvert : sa clé n'ouvre plus rien.
         account.keys.length = 0;
         account.wrap = null;
-        await enablePasswordEncryption(conn(account), account.password, false, derive);
+        await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
 
         const ring = await fresh.agent.keyring();
         assert.deepEqual([fresh.prompts, fresh.agent.held(null)?.source, ring.held], [1, 'password', false]);
@@ -157,7 +157,7 @@ describe('l’agent de clés', () => {
 
     it('relit ses clés après un geste qui les a changées, sans rien redemander', async () => {
         const account = fakeAccount();
-        await enablePasswordEncryption(conn(account), account.password, false, derive);
+        await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
         const one = tab(account, null);
         assert.equal((await one.agent.keyring()).uncovered, true);
 
@@ -181,7 +181,7 @@ describe('l’agent de clés', () => {
         await one.agent.keyring();
         account.keys.length = 0;
         account.wrap = null;
-        await enablePasswordEncryption(conn(account), account.password, false, derive);
+        await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
         await one.agent.refresh(null);
         assert.equal(one.agent.held(null), null);
     });

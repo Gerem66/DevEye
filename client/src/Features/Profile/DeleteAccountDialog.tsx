@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import { errorNote } from '@/api/useResource';
 import { ws, WsError } from '@/api/ws';
+import { withPasswordProof } from '@/auth/proof';
 import { useAuth } from '@/auth/AuthProvider';
 import { Dialog } from '@/Components/Dialog';
 import { TextInput } from '@/Components';
@@ -51,7 +52,7 @@ export function DeleteAccountDialog({ open, onClose, onExport }: DeleteAccountDi
         setError(null);
         setLoading(true);
         try {
-            await local.send('user.deleteAccount', { password });
+            await withPasswordProof(password, (proof) => local.send('user.deleteAccount', { proof }), { on: 'here' });
             await logout();
         } catch (err) {
             setError(humanize(err));

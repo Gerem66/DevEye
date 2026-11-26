@@ -11,7 +11,7 @@ import { SecretKeyService } from '@/Services/SecretKeyService';
 import type { UserSecretKeyRow } from '@deveye/types';
 import { hashPassword } from './argon';
 import { authKeyOfPassword, hashAuthKey, setAuthSalt, verifyAuthKey } from './authKey';
-import { leavePasswordScheme, verifyLoginProof } from './passwordScheme';
+import { checkPasswordProof, leavePasswordScheme, verifyLoginProof } from './passwordScheme';
 
 const PASSWORD = 'un mot de passe d’avant';
 
@@ -119,6 +119,23 @@ describe('le dernier mot de passe d’un compte d’avant', () => {
         assert.deepEqual(h.keys.unwrapWithSessionKey(row, Buffer.from(device.sessionKey, 'base64url')), dek);
         assert.equal(row.recovery_wrapped, 'copie-sous-le-code');
         assert.equal(row.recovery_version, 2);
+    });
+
+    it('prouvé dans la session : la clé pour un compte passé, le mot de passe pour un compte d’avant, qui passe alors', async () => {
+        const key = await authKeyOfPassword(PASSWORD);
+        const passed = { id: 5, password_hash: await hashAuthKey(key), auth_scheme: 'key' as const };
+        const h = harness(null);
+        assert.equal(await checkPasswordProof(h.db, h.keys, passed, { authKey: key }), 'ok');
+        assert.equal(await checkPasswordProof(h.db, h.keys, passed, { authKey: 'x'.repeat(43) }), 'wrong');
+        assert.equal(await checkPasswordProof(h.db, h.keys, passed, { password: PASSWORD }), 'form');
+        assert.equal(h.state.hash, null, 'rien ne s’écrit pour un compte déjà passé');
+
+        const before = { id: 5, password_hash: await hashPassword(PASSWORD), auth_scheme: 'password' as const };
+        assert.equal(await checkPasswordProof(h.db, h.keys, before, { authKey: key }), 'form');
+        assert.equal(await checkPasswordProof(h.db, h.keys, before, { password: 'faux' }), 'wrong');
+        assert.equal(h.state.hash, null, 'un mot de passe faux ne fait passer personne');
+        assert.equal(await checkPasswordProof(h.db, h.keys, before, { password: PASSWORD }), 'ok');
+        assert.ok(h.state.hash && (await verifyAuthKey(h.state.hash, key)));
     });
 
     it('laisse tel quel un emballage que ce mot de passe n’ouvre pas', async () => {

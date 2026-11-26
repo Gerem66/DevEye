@@ -69,6 +69,22 @@ export async function unlockSession(
 }
 
 /**
+ * Les clés que ce mot de passe donne pour le compte derrière `conn`, sans
+ * toucher au verrou de sa session ; `null` pour un compte sans chiffrement par
+ * mot de passe. Un compte d'avant la clé de session ne les a qu'une fois
+ * monté, ce que seul son déverrouillage fait.
+ */
+export async function deviceKeysFor(
+    conn: UnlockConnection,
+    password: string,
+    derive: DeriveKeys = deviceKeysOf
+): Promise<SecretKeys | null> {
+    const { status } = await conn.send('secrecy.status', {});
+    if (!status.enabled || !status.kdf) return null;
+    return status.kdf.scheme === 'session' ? derive(password, status.kdf) : unlockSession(conn, password, derive);
+}
+
+/**
  * Juste après une connexion : la session s'ouvre verrouillée, et le navigateur
  * la déverrouille avec le mot de passe qu'il vient de recevoir, sans seconde
  * saisie. Une session qu'un autre onglet tient déjà ouverte est rouverte quand

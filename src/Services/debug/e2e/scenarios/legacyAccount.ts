@@ -13,8 +13,9 @@ const logIn = (account: TestSession, proof: { authKey: string } | { password: st
 
 /**
  * Un compte créé quand la connexion envoyait encore le mot de passe : sa clé
- * ne l'ouvre pas, son mot de passe l'ouvre une dernière fois, et le serveur le
- * fait alors passer à la clé.
+ * ne prouve rien, son mot de passe vaut une dernière fois, et le serveur le
+ * fait alors passer à la clé. D'abord dans une session restée ouverte, puis à
+ * la connexion.
  */
 export const legacyAccount: E2eScenario = {
     id: 'core.legacyAccount',
@@ -23,6 +24,23 @@ export const legacyAccount: E2eScenario = {
     accounts: 1,
     skip: () => (maintenance.siteDown() ? 'Le site est en maintenance' : null),
     steps: [
+        {
+            label: 'Dans sa session, une confirmation veut son mot de passe une fois, puis sa clé',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                await ctx.deps.db.debug.ageTestAccount(account.userId, await hashPassword(account.password));
+                const authKey = await deviceAuthKey(account.client, account.password);
+                const confirm = (proof: { authKey: string } | { password: string }): Promise<unknown> =>
+                    account.client.send('loginChecks.setEmail', { enabled: false, proof });
+                await expectRefusal(confirm({ authKey }), 'conflict');
+                await expectRefusal(confirm({ password: `${account.password}?` }), 'auth_invalid');
+                await confirm({ password: account.password });
+                const row = await ctx.deps.db.users.findById(account.userId);
+                check(row?.auth_scheme === 'key', 'La confirmation n’a pas fait passer le compte à la clé');
+                await expectRefusal(confirm({ password: account.password }), 'conflict');
+                await confirm({ authKey });
+            }
+        },
         {
             label: 'Remettre le compte comme avant : le serveur annonce qu’un mot de passe peut encore partir',
             run: async (ctx) => {

@@ -204,9 +204,18 @@ async function runRequest<TOut>(
     return envelope.data.data;
 }
 
-/** Comment cette instance étire un mot de passe en clé de connexion, et si un compte d'avant y attend encore. */
-export function authParams(): Promise<AuthParamsResponse> {
-    return request('/api/auth/params', { method: 'GET' }, authParamsResponseSchema, null);
+/**
+ * Comment une instance étire un mot de passe en clé de connexion, et si un
+ * compte d'avant y attend encore. `here` : celle-ci, où l'on se connecte ;
+ * `active` : celle de l'espace actif, où part un geste fait dans la session.
+ */
+export function authParams(on: 'here' | 'active' = 'here'): Promise<AuthParamsResponse> {
+    return request(
+        '/api/auth/params',
+        { method: 'GET' },
+        authParamsResponseSchema,
+        on === 'here' ? null : activeTarget()
+    );
 }
 
 export function login(payload: LoginRequest): Promise<LoginResponse> {

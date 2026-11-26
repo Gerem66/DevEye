@@ -1,4 +1,4 @@
-import type { UserRow } from '@deveye/types';
+import type { PasswordProof, UserRow } from '@deveye/types';
 
 import { randomBytes } from 'node:crypto';
 
@@ -62,4 +62,25 @@ export async function leavePasswordScheme(
     } finally {
         dek.fill(0);
     }
+}
+
+/**
+ * Ce que vaut la preuve du mot de passe d'un compte, dans sa session. Comme à
+ * la connexion, une clé ne vaut que pour un compte passé à la clé et un mot de
+ * passe que pour un compte d'avant ; mais ici le compte est connu, et `form`
+ * dit sans rien vérifier que la preuve n'est pas dans la forme qu'il prend. Le
+ * mot de passe juste d'un compte d'avant le fait passer à la clé.
+ */
+export async function checkPasswordProof(
+    db: Pick<Database, 'users' | 'userSecretKeys'>,
+    secretKeys: SecretKeyService,
+    row: Pick<UserRow, 'id' | 'password_hash' | 'auth_scheme'>,
+    proof: PasswordProof
+): Promise<'ok' | 'wrong' | 'form'> {
+    if (row.auth_scheme !== ('authKey' in proof ? 'key' : 'password')) return 'form';
+    if (!row.password_hash) return 'wrong';
+    if ('authKey' in proof) return (await verifyAuthKey(row.password_hash, proof.authKey)) ? 'ok' : 'wrong';
+    if (!(await verifyPassword(row.password_hash, proof.password))) return 'wrong';
+    await leavePasswordScheme(db, secretKeys, row.id, proof.password);
+    return 'ok';
 }

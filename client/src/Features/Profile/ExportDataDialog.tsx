@@ -3,6 +3,8 @@ import type { UserExportPart } from '@deveye/types';
 
 import { errorNote } from '@/api/useResource';
 import { ws, WsError } from '@/api/ws';
+import { withPasswordProof } from '@/auth/proof';
+import { deviceKeysFor } from '@/crypto/deviceKeys';
 import { TextInput } from '@/Components';
 import Button from '@/Components/Button';
 import ErrorNote, { type ErrorNoteInput } from '@/Components/ErrorNote';
@@ -85,7 +87,13 @@ export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
         setError(null);
         setLoading(true);
         try {
-            const { url } = await local.send('user.exportPrepare', { password, leaveOut });
+            // Un compte chiffré prête la clé qui déverrouille ses données, le temps de cet export.
+            const keys = await deviceKeysFor(local, password);
+            const { url } = await withPasswordProof(
+                password,
+                (proof) => local.send('user.exportPrepare', { proof, sessionKey: keys?.sessionKey, leaveOut }),
+                { on: 'here' }
+            );
             const link = document.createElement('a');
             link.href = url;
             // Un refus du serveur reste un téléchargement raté, jamais une page qui remplace l'app.

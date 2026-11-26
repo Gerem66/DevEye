@@ -27,9 +27,7 @@ const MIN_LENGTH = 8;
  * même requête, et l'onglet garde celles qu'il vient d'en tirer.
  */
 async function changeHere(current: string, next: string): Promise<void> {
-    const { keys } = await changeAccountPassword(ws, { current, next }, (material) =>
-        changePassword({ currentPassword: current, newPassword: next, ...material })
-    );
+    const { keys } = await changeAccountPassword(ws, { current, next }, changePassword);
     if (!keys) return;
     const instanceId = getActiveInstanceId();
     keyAgent.forget(instanceId);

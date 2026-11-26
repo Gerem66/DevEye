@@ -12,7 +12,7 @@ import {
     type SecrecyStatus
 } from '@deveye/types';
 
-import { verifyAccountPassword } from '@/auth/authKey';
+import { checkPasswordProof } from '@/auth/passwordScheme';
 import { clearAttempts, guardAttempt, recordFailedAttempt, type AttemptScope } from '@/Services/attempts';
 import { addWrappedClientKey, holdClientKeys, setRecoveryCopies } from '@/Services/clientKeys';
 import { WrongSecretError, type RecoveryInput } from '@/Services/SecretKeyService';
@@ -26,6 +26,7 @@ import {
 } from '@/Services/SecureStore';
 import { invalidateAccess } from '../_access';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
+import { assertAccountPassword } from '../_password';
 
 /**
  * The user's configured re-validation interval in seconds, or `null` when unset.
@@ -69,14 +70,6 @@ function refuseSecret(ctx: FeatureContext, scope: AttemptScope, action: string, 
     recordFailedAttempt(scope, String(ctx.userId));
     ctx.audit({ action: `${action}_failed`, level: 'warning', description: `${message} (${action})` });
     throw new FeatureError('auth_invalid', message);
-}
-
-/** Verify the account password hash; throws a clean error on mismatch. */
-async function assertAccountPassword(ctx: FeatureContext, password: string, action: string): Promise<void> {
-    const user = await ctx.db.users.findById(ctx.userId);
-    if (!user || !(await verifyAccountPassword(ctx.db.users, user, password))) {
-        refuseSecret(ctx, 'unlock', action, 'Mot de passe incorrect');
-    }
 }
 
 /**
@@ -170,6 +163,11 @@ export const secrecyUnlockFeature: FeatureDefinition<
         // clé de session, que l'appareil tirera seul au prochain déverrouillage.
         if ('password' in input) {
             await ctx.secretKeys.upgradeWrap(ctx.userId, dek, input.password, row);
+            // Un compte d'avant passe à la clé de connexion par la même occasion.
+            const user = await ctx.db.users.findById(ctx.userId);
+            if (user?.auth_scheme === 'password') {
+                await checkPasswordProof(ctx.db, ctx.secretKeys, user, { password: input.password });
+            }
             wrapModeChanged(ctx);
         }
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
@@ -187,9 +185,12 @@ export const secrecyEnableFeature: FeatureDefinition<
     mutates: true,
     access: { scope: 'account' },
     handler: async (ctx, input) => {
-        guardAttempt('unlock', String(ctx.userId));
-        await assertAccountPassword(ctx, input.password, 'secrecy.enable');
-        clearAttempts('unlock', String(ctx.userId));
+        await assertAccountPassword(
+            ctx,
+            input.proof,
+            { action: 'secrecy.enable_failed', description: 'Mot de passe incorrect (secrecy.enable)' },
+            'unlock'
+        );
         const row = await ctx.secretKeys.ensureRow(ctx.userId);
         if (ctx.secretKeys.isPasswordWrapped(row)) {
             throw new FeatureError('conflict', 'Le chiffrement par mot de passe est déjà activé');
@@ -201,9 +202,9 @@ export const secrecyEnableFeature: FeatureDefinition<
 
         // Feature currently OFF → the DEK is server-wrapped and readable here.
         const dek = ctx.secretKeys.resolveServerDek(row);
-        const state = await ctx.secretKeys.prepareWrapWithPassword(
+        const state = ctx.secretKeys.prepareWrapWithSessionKey(
             dek,
-            input.password,
+            Buffer.from(input.sessionKey, 'base64url'),
             input.recovery ? recoveryInput(input.recovery) : 'none',
             row,
             Buffer.from(input.kdfSalt, 'base64url')

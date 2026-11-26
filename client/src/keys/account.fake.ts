@@ -1,5 +1,7 @@
 import type {
+    ChangePasswordRequest,
     ClientKey,
+    PasswordProof,
     PasswordResetCompleteRequest,
     PasswordResetVerifyResponse,
     SecrecyKdf,
@@ -9,7 +11,8 @@ import { ARGON2_STANDARD, toBase64Url, utf8, type Argon2id } from '@deveye/types
 
 import { deviceKeysOf, type DeriveKeys } from '@/crypto/deviceKeys';
 import { cryptoProvider } from '@/crypto/provider';
-import type { PasswordChangeMaterial } from './account';
+import { withPasswordProof } from '@/auth/proof';
+import type { AccountProofs } from './account';
 
 /**
  * Un compte de papier pour les tests des clés du navigateur : il range ce que
@@ -38,6 +41,16 @@ export const refusal = (code: string): Error => Object.assign(new Error(code), {
 /** La clé de connexion d'un mot de passe, pour ce compte de papier : il sait la relire. */
 export const authKeyOf = (password: string): string => `cle-de:${password}`;
 
+/** La vraie preuve, sa dérivation remplacée : la clé d'abord, le mot de passe si le compte le demande. */
+export const proofs: AccountProofs = {
+    prove: (password, send) =>
+        withPasswordProof(password, send, {
+            params: async () => ({ kdf: { salt: 'sel-de-l-instance', ...COSTS }, passwordFallback: false }),
+            derive: async (secret) => authKeyOf(secret)
+        }),
+    authKeyFor: async (password) => authKeyOf(password)
+};
+
 interface StoredKey {
     kid: number;
     state: 'current' | 'retiring';
@@ -52,6 +65,8 @@ type Stored = 'legacy' | { salt: string; sessionKey: string };
 export interface FakeAccount {
     readonly userId: number;
     password: string;
+    /** `password` : un compte d'avant, que seule sa preuve en clair fait passer à la clé. */
+    authScheme: 'key' | 'password';
     /** `null` : sans chiffrement par mot de passe. */
     wrap: Stored | null;
     recovery: Stored | null;
@@ -65,7 +80,7 @@ export interface FakeAccount {
     /** Le prochain envoi de cette commande est refusé ainsi, une fois. */
     refuseNext: Map<string, string>;
     send(command: string, input: unknown): Promise<unknown>;
-    changePassword(body: { currentPassword: string; newPassword: string } & PasswordChangeMaterial): Promise<void>;
+    changePassword(body: ChangePasswordRequest): Promise<void>;
     resetOpen(): PasswordResetVerifyResponse;
     resetComplete(body: Omit<PasswordResetCompleteRequest, 'token'>): Promise<void>;
 }
@@ -86,6 +101,16 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
     const proven = (sessionKey: string): void => {
         if (account.wrap === 'legacy') throw refusal('conflict');
         if (!account.wrap || account.wrap.sessionKey !== sessionKey) throw refusal('auth_invalid');
+    };
+    /** La preuve du mot de passe du compte, refusée comme le serveur : la mauvaise forme d'abord, sans rien compter. */
+    const accountProven = (proof: PasswordProof): void => {
+        if ('authKey' in proof !== (account.authScheme === 'key')) {
+            throw Object.assign(refusal('conflict'), { details: { authScheme: account.authScheme } });
+        }
+        const right =
+            'authKey' in proof ? proof.authKey === authKeyOf(account.password) : proof.password === account.password;
+        if (!right) throw refusal('auth_invalid');
+        account.authScheme = 'key';
     };
     const schemeOf = (secret: Stored | null): SecrecyKdf | null =>
         secret === null ? null : secret === 'legacy' ? { scheme: 'legacy' } : kdfOf(secret.salt);
@@ -140,17 +165,18 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
             account.unlocked = true;
             return { status: status() };
         },
-        'secrecy.enable': async (input: {
-            password: string;
+        'secrecy.enable': (input: {
+            proof: PasswordProof;
             kdfSalt: string;
+            sessionKey: string;
             clientKey: { kid: number; wrapped: string; recoveryWrapped?: string };
             recovery?: { salt: string; sessionKey: string };
         }) => {
-            if (input.password !== account.password) throw refusal('auth_invalid');
+            accountProven(input.proof);
             if (account.wrap !== null) throw refusal('conflict');
             if (Boolean(input.recovery) !== Boolean(input.clientKey.recoveryWrapped)) throw refusal('validation');
             add(input.clientKey);
-            account.wrap = await stored(input.password, input.kdfSalt);
+            account.wrap = { salt: input.kdfSalt, sessionKey: input.sessionKey };
             account.recovery = input.recovery ?? null;
             account.unlocked = true;
             return { status: status() };
@@ -195,6 +221,7 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
     const account: FakeAccount = {
         userId,
         password,
+        authScheme: 'key',
         wrap: null,
         recovery: null,
         legacyCode: null,
@@ -221,16 +248,20 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
                 account.refuseNext.delete('change-password');
                 throw refusal(refused);
             }
-            if (body.currentPassword !== account.password) throw refusal('auth_invalid');
+            accountProven(body.current);
+            if (body.newAuthKey === authKeyOf(account.password)) throw refusal('validation');
             if (account.wrap !== null) {
-                if (!body.kdfSalt || !body.clientKeys) throw refusal('validation');
+                if (!body.sessionKey || !body.kdfSalt || !body.newSessionKey || !body.clientKeys) {
+                    throw refusal('validation');
+                }
+                proven(body.sessionKey);
                 covers(wrappedKeys(), body.clientKeys);
                 for (const sent of body.clientKeys) {
                     account.keys.find((k) => k.kid === sent.kid)!.wrapped = sent.wrapped;
                 }
-                account.wrap = await stored(body.newPassword, body.kdfSalt);
+                account.wrap = { salt: body.kdfSalt, sessionKey: body.newSessionKey };
             }
-            account.password = body.newPassword;
+            account.password = body.newAuthKey.slice(authKeyOf('').length);
         },
         resetOpen() {
             const recovery = account.wrap === null ? null : schemeOf(account.recovery);
@@ -275,6 +306,7 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
                 account.unlocked = false;
             }
             account.password = body.authKey.slice(authKeyOf('').length);
+            account.authScheme = 'key';
         }
     };
     return account;
