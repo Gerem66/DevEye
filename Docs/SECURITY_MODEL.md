@@ -19,16 +19,21 @@ n'envoie que des clés qu'il en tire (voir « Authentification », qui dit aussi
 la seule exception, un compte d'avant). L'étage
 ouvert (ce qu'une tâche de fond doit servir sans personne devant l'écran :
 relevés, identifiants d'infrastructure, CloudSync) reste lisible par un serveur
-vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Seule
-exception : un partage CloudSync **chiffré de bout en bout**, dont seuls les
-appareils ont la clé (voir la section CloudSync).
+vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Deux
+exceptions : un partage CloudSync **chiffré de bout en bout**, dont seuls les
+appareils ont la clé (voir la section CloudSync), et l'**étage navigateur**, ce
+que le navigateur scelle lui-même sous une clé que le serveur ne reçoit pas
+(le coffre de mots de passe, voir [L'étage navigateur](#létage-navigateur)).
 
-Le chiffrement par mot de passe n'est donc pas du « zero knowledge » : le mot
-promet un serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit la clé
-qui ouvre l'étage de session. Ce qu'il
-garantit se dit autrement : illisible dans la base de
-données, et tant que la session est verrouillée. Un partage CloudSync créé de
-bout en bout, lui, tient la promesse pour ses contenus : sa clé ne quitte pas
+L'étage de session n'est donc pas du « zero knowledge » : le mot promet un
+serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit la clé qui ouvre
+cet étage. Ce qu'il garantit se dit autrement : illisible dans la base de
+données, et tant que la session est verrouillée. L'étage navigateur, lui, tient
+la promesse dans un espace personnel dont le compte a activé le chiffrement par
+mot de passe, et nulle part ailleurs : dans un espace partagé, et pour un
+compte sans chiffrement par mot de passe, le serveur garde une copie de la clé.
+Un partage CloudSync créé de
+bout en bout la tient aussi pour ses contenus : sa clé ne quitte pas
 les appareils et ne dérive pas du mot de passe du compte. Le détail de ce que
 le serveur lit toujours est dans
 [Ce que le serveur peut toujours lire](#ce-que-le-serveur-peut-toujours-lire),
@@ -105,10 +110,12 @@ autre, et recopié sur la ligne d'un autre compte il ne s'ouvre pas non plus :
 une écriture partielle en base ne permet plus de substituer une clé à une autre.
 Détail et procédure de passage dans [KEY_ROTATION.md](./KEY_ROTATION.md).
 
-### Les deux étages : DEK « gardée » et DEK « ouverte »
+### Les deux étages du serveur : DEK « gardée » et DEK « ouverte »
 
 Chaque contexte expose **deux** codecs (`Cipher`), chacun adossé à une clé
-différente : c'est le choix du codec qui fait le contrôle d'accès :
+différente : c'est le choix du codec qui fait le contrôle d'accès. Un troisième
+étage ne passe par aucun codec du serveur : ce que le navigateur scelle, et que
+le serveur ne fait que ranger (voir [L'étage navigateur](#létage-navigateur)).
 
 | Étage      | Côté module (SDK)       | Contexte natif    | Clé                | Emballage                  | Lisible sans mot de passe ?                           |
 | ---------- | ----------------------- | ----------------- | ------------------ | -------------------------- | ----------------------------------------------------- |
@@ -119,8 +126,9 @@ Dans un **espace partagé**, les deux étages utilisent la clé de l'espace (WDK
 toujours emballée par la clé serveur : l'étage de session y est lisible par le
 serveur et par tout membre, feature ON ou non (`SecureStore.resolveDek`). C'est
 pourquoi une note privée, un projet confidentiel et une boîte mail protégée y
-sont refusés. Le coffre, lui, y existe : c'est le coffre de l'espace, lisible
-par le serveur, et son écran le dit.
+sont refusés. Le coffre, lui, y existe : c'est le coffre de l'espace, à l'étage
+navigateur sous une clé que le serveur garde, donc lisible par lui, et son
+écran le dit.
 
 Un module écrit par le SDK : `ctx.cipher()` et `ctx.cipher('session')` pour les
 codecs, `ctx.secrecy.isUnlocked()` pour l'état de verrou. `ctx.secure` est le
@@ -210,10 +218,9 @@ Du même calcul sort la clé qui ouvre les clés du navigateur, que l'onglet gar
 ## Les clés du navigateur
 
 Une seconde famille de clés, que le serveur range sans pouvoir s'en servir
-quand le chiffrement par mot de passe est actif. Elles scelleront ce que le
+quand le chiffrement par mot de passe est actif. Elles scellent ce que le
 navigateur chiffre lui-même (format `S1.<kid>.<…>`, `@deveye/types/crypto`) :
-aucune donnée n'est encore écrite sous elles, la hiérarchie et ses gestes sont
-en place.
+l'étage navigateur, décrit à la section suivante.
 
 ```
 masterKey   = Argon2id(mot de passe, sel du compte)      dans le navigateur
@@ -247,8 +254,9 @@ clé         = 32 octets tirés dans le navigateur, emballés par clientKek (`K1
 - **Mot de passe oublié** : le code de récupération rouvre les clés qui avaient
   leur copie sous lui, dans la page du lien, qui les remet sous le nouveau mot
   de passe et sous le code neuf. Une clé sans copie n'a plus rien qui l'ouvre :
-  elle est retirée, et ce qu'elle scellait est perdu. Sans code, un mot de
-  passe oublié perd cet étage.
+  elle est perdue, avec ce qu'elle scellait. Sa ligne reste, vidée (`lost`),
+  pour que son rang ne soit jamais redonné à une autre clé. Sans code, un mot
+  de passe oublié perd cet étage.
 - **Le code qui ne couvre pas tout** : un code tiré par le serveur, ou une clé
   sans copie sous le code, et le prochain déverrouillage par le mot de passe
   ouvre une fenêtre avec un code neuf, qui ne se ferme que par « J'ai noté mon
@@ -270,8 +278,64 @@ Limites à connaître :
   lui faire remettre ses clés : cet étage protège d'une base volée, d'une
   sauvegarde et d'un serveur honnête mais curieux, pas d'un serveur qui
   attaque activement ses utilisateurs.
-- Le mot de passe voyage encore à la connexion, à l'activation et au
-  changement de mot de passe.
+
+## L'étage navigateur
+
+Ce que le navigateur scelle sous une clé du navigateur, et que le serveur range
+sans l'ouvrir. Le coffre de mots de passe y est en entier : une entrée
+(catégorie, service, identifiant, mot de passe, statut) est une seule cellule,
+et le serveur n'en sait que le rang, l'espace et la date.
+
+- **Qui lit.** Dans un espace personnel dont le compte a activé le chiffrement
+  par mot de passe : le navigateur seul. La clé n'existe qu'emballée par une
+  clé tirée du mot de passe, que le serveur ne reçoit pas. Dans un espace
+  partagé, et pour un compte sans chiffrement par mot de passe : le serveur
+  garde une copie de la clé, donc il saurait lire. L'écran du coffre dit
+  lequel des deux cas s'applique.
+- **Une cellule** est liée à la fonctionnalité qui la possède et à ce qu'elle y
+  porte (`<module>/<nom>`, authentifié avec le contenu) : recopiée dans la
+  colonne d'un autre module, elle ne s'ouvre pas. Rien ne la lie à sa ligne.
+- **Côté module** : le client demande son chiffre à chaque geste
+  (`featureApi(manifest).clientCipher()`), scelle et ouvre ; le serveur vérifie
+  seulement qu'il reçoit une cellule scellée sous la clé courante
+  (`ctx.clientTier.assertFresh`) et la range. Le module déclare ses colonnes
+  (`FeatureServer.clientTier`), et l'hôte fait le reste d'après cette seule
+  déclaration (`src/Services/clientTier.ts`).
+- **Le verrou reste au serveur.** Le coffre ne se liste ni ne s'écrit sur une
+  session verrouillée (`locked`), et l'onglet lâche ses clés en même temps :
+  le serveur garde la porte, le navigateur garde la clé.
+- **Ce qui existait avant.** Une cellule restée sous l'étage de session passe
+  à l'étage navigateur de deux façons. Là où le serveur garde la clé, il le
+  fait seul au démarrage, une fois par colonne (`convertHeldCells`, noté dans
+  `_data_steps`) ; une clé d'espace qui ne s'ouvre pas arrête le démarrage.
+  Pour un compte chiffré par mot de passe, c'est son navigateur qui le fait,
+  au premier déverrouillage : le serveur ouvre chaque cellule une dernière fois
+  (`clientKeys.stale`), le navigateur la scelle et la renvoie
+  (`clientKeys.reseal`). Le droit de réécrire ne vaut que pour les cellules
+  d'une page lue session déverrouillée, et expire au bout de cinq minutes.
+- **Le code de récupération d'abord.** Cette conversion attend que le code de
+  récupération du compte couvre la clé du navigateur : tant qu'un code neuf
+  n'est pas noté, les données restent sous l'étage de session, que l'ancien
+  code sait encore relever.
+- **Une clé en retrait** (celle que le serveur gardait avant l'activation du
+  chiffrement par mot de passe) : le navigateur rescelle sous la clé courante
+  ce qu'elle scellait, dès qu'il reçoit ses clés, puis le serveur oublie
+  l'ancienne (`clientKeys.drop`, refusé tant qu'une cellule reste dessous).
+  L'écran ne dit « le serveur ne peut pas lire » qu'après cet oubli.
+- **Export du compte** : le serveur ouvre ce dont il garde la clé ; le reste
+  part dans un second fichier que le navigateur écrit lui-même (voir
+  [ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md)).
+
+Limites à connaître, en plus de celles des clés du navigateur :
+
+- Le serveur voit toujours combien de lignes existent, leur date et leur
+  taille.
+- Une sauvegarde de la base antérieure à l'activation du chiffrement par mot
+  de passe contient les mêmes données sous une clé que le serveur gardait.
+- Une cellule dont la clé est perdue reste en base, illisible pour tout le
+  monde : l'écran en donne le nombre.
+- Le serveur ne vérifie plus ce qu'une cellule contient : la forme d'une entrée
+  est contrôlée par le navigateur qui l'ouvre.
 
 ## La DEK prêtée à une exportation
 
@@ -285,6 +349,8 @@ sur le modèle de la DEK en attente du 2FA :
 
 - **jamais posée dans la session** : l'export ne déverrouille rien d'autre, et
   le coffre reste fermé dans l'app ;
+- elle n'ouvre que l'étage de session : ce que le navigateur scelle sous une
+  clé que le serveur n'a pas ne sort pas par elle ;
 - retirée **une seule fois**, par le téléchargement, pour ce compte seul
   (`claimExportCipher`) ; le jeton du prêt ne voyage jamais, seul celui du lien
   est dans l'URL ;
@@ -892,7 +958,7 @@ Google sans passer par DevEye. Voir [le README de Stores](../features/appstores/
 ## Projets : l'étage choisi par l'utilisateur
 
 Contrairement à Uptime (toujours ouvert) et au coffre (toujours à l'étage
-de session, donc sous la clé de l'espace dans un espace partagé), les projets
+navigateur), les projets
 laissent le choix **par projet** : `projects.security_tier` vaut `open` ou
 `guarded`, exactement comme `mail_accounts.security_tier`. Comme pour une note
 privée, la fenêtre de création ne propose le palier confidentiel qu'aux comptes
@@ -1013,8 +1079,9 @@ chiffrement par mot de passe éteint).
 
 Ce que le serveur ne peut pas déchiffrer, session verrouillée : l'étage de session
 d'un espace personnel dont le compte a activé le chiffrement par mot de passe
-(coffre, notes privées, projets confidentiels, boîtes mail protégées, secrets
-des bases protégées), et un partage CloudSync chiffré de bout en bout.
+(notes privées, projets confidentiels, boîtes mail protégées, secrets des bases
+protégées). Ce qu'il ne peut déchiffrer à aucun moment : l'étage navigateur du
+même espace (le coffre), et un partage CloudSync chiffré de bout en bout.
 
 ## Ce qui reste en clair
 
@@ -1122,6 +1189,12 @@ Au sens strict, celui où ni la clé ni le clair ne lui parviennent :
   Convertisseur, donc par le serveur. Les signatures enregistrées, elles, sont
   gardées à l'étage ouvert.
 - **Le moyen de paiement**, saisi chez le prestataire de paiement.
+- **Le coffre de mots de passe d'un espace personnel**, quand son compte a
+  activé le chiffrement par mot de passe (voir
+  [L'étage navigateur](#létage-navigateur)). Le nombre d'entrées, leur date et
+  leur taille restent lisibles. Le coffre d'un espace partagé, et celui d'un
+  compte sans chiffrement par mot de passe, n'en font pas partie : le serveur
+  garde leur clé.
 
 Rien d'autre. L'étage de session n'en fait pas partie : le serveur le déchiffre
 pendant qu'une session est déverrouillée.

@@ -16,7 +16,15 @@ const SESSION = {
     parallelism: 1
 };
 
-const ring = (uncovered: boolean): Keyring => ({ userId: 1, current: 1, keys: new Map(), held: false, uncovered });
+const ring = (uncovered: boolean): Keyring => ({
+    userId: 1,
+    current: 1,
+    keys: new Map(),
+    held: false,
+    uncovered,
+    retiring: [],
+    draining: false
+});
 
 const account = (recovery: SecrecyStatus['recovery']): AccountConnection =>
     ({ send: () => Promise.resolve({ status: { enabled: true, recovery } }) }) as unknown as AccountConnection;

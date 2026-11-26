@@ -405,6 +405,68 @@ un identifiant chez un tiers). Celle-là passe par `ref`. Une ligne dont le
 fichier ne condense plus rien fait échouer le test, comme un compte qui ne suit
 plus.
 
+### L'étage navigateur
+
+Ce qu'un module ne veut pas que le serveur lise se scelle dans le navigateur.
+Le serveur du module devient un rangement : il reçoit une cellule
+(`S1.<rang>.<…>`), la garde, la rend.
+
+```ts
+// Client : un chiffre par geste, jamais gardé.
+const cipher = await api.clientCipher();
+await api.send('password.add', { sealed: await cipher.seal(JSON.stringify(entry), 'entry') });
+const plain = await cipher.tryOpen(row.sealed, 'entry'); // null : ce navigateur ne l'ouvre pas
+
+// Serveur : la cellule telle qu'elle arrive, après une seule vérification.
+await ctx.clientTier.assertFresh(input.sealed);
+await ctx.repo.create({ content: input.sealed });
+
+// Déclaration : ce qui laisse l'hôte faire le reste.
+clientTier: {
+    cells: [{ table: 'passwords', column: 'content', label: 'entry', key: ['id'], from: 'session' }];
+}
+```
+
+- **Le chiffre** (`ClientCipher`) : `seal`, `open`, `tryOpen`, et
+  `zeroKnowledge`, vrai seulement quand le serveur ne garde aucune copie de la
+  clé (espace personnel, chiffrement par mot de passe activé, plus rien sous
+  une clé en retrait). Un écran ne dit « le serveur ne peut pas lire » que sur
+  ce booléen. `clientCipher()` ouvre l'invite du mot de passe quand l'onglet n'a
+  pas les clés, et lève `UnlockCancelledError` si elle est refermée ;
+  `peekClientCipher()` ne demande jamais rien et rend `null` à la place : pour
+  ce qui se relit sur le geste de quelqu'un d'autre. `{ scope: 'account' }`
+  prend les clés du compte quel que soit l'espace affiché, pour une commande
+  `access: { scope: 'account' }`.
+- **Le nom** (`label`) lie la cellule à ce qu'elle porte dans le module : une
+  cellule scellée sous un nom ne s'ouvre pas sous un autre, ni dans un autre
+  module.
+- **`assertFresh`** refuse ce qui n'est pas une cellule (`validation`) et une
+  cellule scellée sous une clé qui n'est plus la courante (`conflict`). Le
+  module borne lui-même la taille (`sealedCellSchema.max(...)`), et garde le
+  verrou s'il en veut un (`ctx.secrecy.isUnlocked()`).
+- **La déclaration** (`FeatureServer.clientTier.cells`) nomme la table, la
+  colonne, le nom de la cellule, la clé de la ligne, et l'étage d'où la colonne
+  vient (`from`) quand elle existait avant. L'hôte s'en sert pour amener à
+  l'étage ce qui était resté sous l'ancien (au démarrage là où il garde la clé,
+  par le navigateur du compte sinon), pour faire resceller ce qu'une clé en
+  retrait scellait, et pour l'export du compte. Le module n'écrit rien de tout
+  cela. Une table déclarée ici figure aussi dans `accountExport.tables`, sa
+  colonne parmi les `sealed`.
+- **Ce que le serveur ne fait plus** : lire, valider le contenu, chercher
+  dedans, l'agréger, le servir sans personne devant l'écran. Ce qui en a besoin
+  n'a pas sa place à cet étage.
+- **Tests** : `paperCell(plain)` et `readPaperCell(blob)` du harnais serveur
+  (`@deveye/types/sdk/testing`) fabriquent une cellule à la forme d'une vraie,
+  et `createTestContext({ clientKid })` règle la clé courante. Côté composants,
+  `fakeServer().ciphers` remplace le chiffre par un chiffre de papier
+  (`paperCell(feature, label, plain)` de `deveye-sdk-client/testing`). Un
+  parcours E2E reçoit `ctx.clientCipher()`, le chiffre que l'appareil du compte
+  d'essai tiendrait.
+
+Le coffre (`features/password`) est le module de référence ; le détail de ce
+que l'étage garantit est dans
+[SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur).
+
 ### Le magasin d'objets
 
 Capacité `'objects'` : `deps.objects(localDir)` rend le magasin de l'hôte
@@ -832,6 +894,10 @@ test('la commande affichée suit le code reçu', async () => {
 - `server.workspace('personal' | 'shared')` assoit le test dans un espace dont
   l'appelant est propriétaire ; sans cet appel, aucun espace n'est actif et
   `useActiveWorkspace()` rend `null`.
+- `server.ciphers` règle l'étage navigateur du test, qui n'a pas de vraie
+  cryptographie : `zeroKnowledge` (ce que le chiffre dit du serveur), `held`
+  (l'onglet tient-il ses clés), et `asked`, le nombre de chiffres demandés avec
+  invite.
 - Les éléments se cherchent comme une personne les trouve : par rôle et par
   nom (`getByRole('button', { name: 'Copier la commande' })`), pas par classe.
 - Jamais un élément du DOM dans `assert.equal` ou `deepEqual` : à l'échec, Node
@@ -920,7 +986,8 @@ Par requête (`SdkFeatureContext`, construit dans `_sdk/context.ts`) :
   administrateur), une qui agit sur le compte plutôt que sur un espace par
   `access: { scope: 'account' }` ; le dispatcheur applique les trois ;
 - `repo`, `store` (magasin clé-valeur chiffrable,
-  `'server' | 'session' | 'none'`), `cipher(mode)` ;
+  `'server' | 'session' | 'none'`), `cipher(mode)`, et
+  `clientTier.assertFresh(blob)` pour ce que le navigateur scelle ;
 - `deveye`, la façade gardée par `nativeCapabilities` : `notify` (`hasRoute`,
   `send`, `liveChannels`, `postLive`), `mail.listAccounts`, `members.list`,
   `devices` (`authorize`, `list`, `isOnline`), `workspaces.list`,

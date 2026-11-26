@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 630,
+  "ceiling": 629,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -483,7 +483,6 @@
     "features/notes/src/client/Notes.tsx",
     "features/notes/src/client/NotesWidget.tsx",
     "features/notes/src/client/index.tsx",
-    "features/password/src/client/Password.tsx",
     "features/password/src/client/PasswordGeneratorMenu.tsx",
     "features/password/src/client/PasswordWidget.tsx",
     "features/password/src/client/index.tsx",

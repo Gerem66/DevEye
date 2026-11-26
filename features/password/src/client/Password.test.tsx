@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { SecrecyStatus } from '@deveye/types';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { fakeServer, paperCell, readPaperCell } from 'deveye-sdk-client/testing';
+
+import { ENTRY_CELL, type PasswordPayload } from '../contracts/domain';
+import { manifest } from '../manifest';
+import Password from './Password';
+
+/**
+ * L'écran du coffre ouvre et scelle lui-même : le serveur ne lui rend que des
+ * cellules, et n'en reçoit pas d'autre. Ce que l'écran dit du serveur suit ce
+ * que le chiffre en dit.
+ */
+
+const server = fakeServer();
+const vault = server.feature(manifest);
+
+const GITHUB: PasswordPayload = {
+    category: 'Web',
+    service: 'GitHub',
+    email: 'camille@example.test',
+    password: 's3cret-du-coffre',
+    status: 'active'
+};
+
+const cell = (payload: PasswordPayload): string => paperCell('password', ENTRY_CELL, JSON.stringify(payload));
+
+const ENCRYPTED: SecrecyStatus = {
+    enabled: true,
+    unlocked: true,
+    recoveryEnabled: false,
+    kdf: { scheme: 'legacy' },
+    recovery: null,
+    reAuthInterval: null,
+    unlockedUntil: Date.now() + 60_000
+};
+
+async function mount(entries: { id: number; sealed: string | null }[], kind: 'personal' | 'shared' = 'personal') {
+    vault.on('password.list', () => ({ entries }));
+    server.workspace(kind);
+    await server.connect();
+    const closed: true[] = [];
+    render(<Password closeFeature={() => closed.push(true)} />);
+    return { closed };
+}
+
+test('ouvre les cellules pour lister, et ne montre pas le mot de passe', async () => {
+    await mount([{ id: 1, sealed: cell(GITHUB) }]);
+    await screen.findByText('GitHub');
+    assert.ok(screen.getByText('camille@example.test'));
+    assert.ok(!screen.queryByText(GITHUB.password));
+    assert.ok(screen.getByText(/1 entrée enregistrée/));
+    assert.ok(screen.getByText(/Le chiffrement par mot de passe n’est pas activé/));
+});
+
+test('révèle le mot de passe en rouvrant la cellule, sans rien redemander au serveur', async () => {
+    await mount([{ id: 1, sealed: cell(GITHUB) }]);
+    await screen.findByText('GitHub');
+    await userEvent.setup().click(screen.getByTitle('Afficher'));
+    await screen.findByText(GITHUB.password);
+    assert.equal(vault.calls('password.list').length, 1);
+    // Un chiffre par geste : la liste, puis l'affichage.
+    assert.equal(server.ciphers.asked, 2);
+});
+
+test('enregistre une entrée scellée : le serveur ne reçoit que sa cellule', async () => {
+    // Ouvrir le formulaire dit aux autres membres où l'on se trouve.
+    server.on('live.here', () => ({ peers: [] }));
+    await mount([]);
+    await screen.findByText('Aucun mot de passe trouvé');
+    vault.on('password.add', () => ({ passwordId: 4 }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Ajouter' }));
+    await user.type(await screen.findByPlaceholderText('Catégorie'), 'Web');
+    await user.type(screen.getByPlaceholderText('Service'), 'GitHub');
+    await user.type(screen.getByPlaceholderText("Nom d'utilisateur / Email"), 'camille@example.test');
+    await user.type(screen.getByPlaceholderText('Mot de passe'), 's3cret-du-coffre');
+    const [, submit] = screen.getAllByRole('button', { name: 'Ajouter' });
+    await user.click(submit);
+
+    await waitFor(() => assert.equal(vault.calls('password.add').length, 1));
+    const [sent] = vault.calls('password.add');
+    assert.deepEqual(Object.keys(sent), ['sealed']);
+    assert.deepEqual(JSON.parse(readPaperCell('password', ENTRY_CELL, sent.sealed) ?? 'null'), GITHUB);
+    await screen.findByText('GitHub');
+    assert.ok(!screen.queryByText(GITHUB.password));
+});
+
+test('dit que le serveur ne peut pas lire le coffre, là où le chiffre le dit', async () => {
+    server.on('secrecy.status', () => ({ status: ENCRYPTED }));
+    server.ciphers.zeroKnowledge = true;
+    await mount([{ id: 1, sealed: cell(GITHUB) }]);
+    await screen.findByText('Chiffré dans ce navigateur : le serveur ne peut pas lire ce coffre.');
+});
+
+test('dans un espace partagé, dit que le serveur garde de quoi lire', async () => {
+    server.on('clientKeys.workspace', () => ({ keys: [] }));
+    await mount([{ id: 1, sealed: cell(GITHUB) }], 'shared');
+    await screen.findByText(/Coffre d’un espace partagé/);
+});
+
+test('compte ce qui ne s’ouvre pas, sans le montrer', async () => {
+    await mount([
+        { id: 1, sealed: cell(GITHUB) },
+        { id: 2, sealed: paperCell('password', 'autre', 'illisible ici') },
+        { id: 3, sealed: null }
+    ]);
+    await screen.findByText('GitHub');
+    assert.ok(screen.getByText(/1 entrée enregistrée/));
+    assert.ok(screen.getByText(/1 entrée ne s’ouvre pas avec les clés de ce navigateur/));
+    assert.ok(screen.getByText(/1 entrée attend encore d’être chiffrée par ce navigateur/));
+});

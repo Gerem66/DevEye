@@ -1,6 +1,7 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { openSealed, seal } from '@deveye/types/crypto';
 
+import { ws } from '@/api/ws';
 import Button from '@/Components/Button';
 import { cryptoProvider } from '@/crypto/provider';
 import { keyAgent } from '@/keys/agent';
@@ -24,10 +25,29 @@ async function roundTrip(ring: Keyring): Promise<boolean> {
     return (await openSealed(provider, (kid) => ring.keys.get(kid) ?? null, blob, 'debug')) === 'aller-retour';
 }
 
+/** Ce qui, dans l'espace personnel du compte, n'est pas encore sous sa clé courante. */
+interface Pending {
+    legacy: number;
+    stale: number;
+}
+
+const askPending = (): Promise<Pending> => ws.send('clientKeys.pending', {});
+
+function pendingText({ legacy, stale }: Pending): string {
+    if (legacy + stale === 0) return 'Rien : tout est sous la clé courante';
+    return [
+        legacy > 0 ? `${legacy} restée${legacy > 1 ? 's' : ''} sous un étage du serveur` : null,
+        stale > 0 ? `${stale} sous une clé en retrait` : null
+    ]
+        .filter((part) => part !== null)
+        .join(', ');
+}
+
 interface Props {
     agent?: Pick<KeyAgent, 'keyring' | 'held' | 'forget' | 'subscribe'>;
     instanceId?: () => number | null;
     probe?: (ring: Keyring) => Promise<boolean>;
+    pending?: () => Promise<Pending>;
 }
 
 /**
@@ -38,7 +58,8 @@ interface Props {
 export default function ClientKeysSection({
     agent = keyAgent,
     instanceId = getActiveInstanceId,
-    probe = roundTrip
+    probe = roundTrip,
+    pending = askPending
 }: Props) {
     const held = useSyncExternalStore(agent.subscribe, () => agent.held(instanceId()));
     const [busy, setBusy] = useState(false);
@@ -67,6 +88,25 @@ export default function ClientKeysSection({
 
     const ring = held?.ring ?? null;
     const retiring = ring ? ring.keys.size - 1 : 0;
+
+    // Relu à chaque trousseau reçu : la passe de conversion part au même moment, et finit en quelques instants.
+    const [left, setLeft] = useState<Pending | null>(null);
+    useEffect(() => {
+        setLeft(null);
+        if (!ring) return;
+        let cancelled = false;
+        const read = (): void =>
+            void pending().then(
+                (counts) => !cancelled && setLeft(counts),
+                () => undefined
+            );
+        read();
+        const again = setTimeout(read, 3000);
+        return () => {
+            cancelled = true;
+            clearTimeout(again);
+        };
+    }, [ring, pending]);
 
     return (
         <section className={styles.section}>
@@ -109,6 +149,20 @@ export default function ClientKeysSection({
                                         <td>Clés en retrait</td>
                                         <td>{retiring === 0 ? 'Aucune' : retiring}</td>
                                     </tr>
+                                    {left && (
+                                        <tr>
+                                            <td>Cellules à passer sous la clé courante</td>
+                                            <td>
+                                                <span
+                                                    className={
+                                                        left.legacy + left.stale === 0 ? styles.passed : undefined
+                                                    }
+                                                >
+                                                    {pendingText(left)}
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    )}
                                     {!ring.held && (
                                         <tr>
                                             <td>Copie sous le code de récupération</td>

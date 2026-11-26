@@ -1,36 +1,36 @@
+import { sealedCellSchema } from '@deveye/types';
 import { z } from 'zod';
 
 export const passwordStatusSchema = z.enum(['active', 'inactive', 'none']);
 export type PasswordStatus = z.infer<typeof passwordStatusSchema>;
 
-export const passwordEntrySchema = z.object({
-    id: z.number().int().nonnegative(),
+/**
+ * Ce qu'une entrée contient. Le navigateur la scelle en entier dans une seule
+ * cellule de l'étage navigateur : le serveur range cette cellule sans l'ouvrir,
+ * et ne sait d'une entrée que son rang, son espace et sa date.
+ */
+export const passwordPayloadSchema = z.object({
     category: z.string(),
     service: z.string(),
     email: z.string(),
     password: z.string(),
     status: passwordStatusSchema
 });
+export type PasswordPayload = z.infer<typeof passwordPayloadSchema>;
 
-export type PasswordEntry = z.infer<typeof passwordEntrySchema>;
+/** Une entrée ouverte, telle que l'écran la tient. */
+export type PasswordEntry = PasswordPayload & { id: number };
 
-/**
- * Variant without the secret payload, used when listing entries before unlock.
- * `hasPassword` tells the UI whether a (still hidden) secret actually exists, so
- * a genuinely empty password renders as a blank cell instead of fake dots with
- * reveal/copy controls that would yield nothing.
- */
-export const passwordEntryMaskedSchema = passwordEntrySchema.extend({
-    password: z.literal(''),
-    hasPassword: z.boolean()
-});
+/** Le nom de la cellule d'une entrée : ce que le client passe à `cipher.seal` et `cipher.open`. */
+export const ENTRY_CELL = 'entry';
 
-export type PasswordEntryMasked = z.infer<typeof passwordEntryMaskedSchema>;
+/** Une entrée scellée. La colonne qui la range est un `TEXT`. */
+export const sealedEntrySchema = sealedCellSchema.max(60_000);
 
 export interface PasswordRow {
     id: number;
     user_id: number;
-    workspace_id: number | null;
+    workspace_id: number;
     content: string;
     date: number;
 }

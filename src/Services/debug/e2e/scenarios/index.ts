@@ -1,4 +1,5 @@
 import { accountLifecycle } from './account';
+import { clientTier, clientTierPages } from './clientTier';
 import { legacyAccount } from './legacyAccount';
 import { loginEmail } from './loginEmail';
 import { passwordReset } from './passwordReset';
@@ -12,5 +13,7 @@ export const CORE_SCENARIOS = [
     sharedWorkspace,
     twoFactor,
     loginEmail,
-    passwordReset
+    passwordReset,
+    clientTier,
+    clientTierPages
 ] as const;

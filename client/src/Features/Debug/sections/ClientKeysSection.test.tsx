@@ -19,6 +19,8 @@ const ring = (over: Partial<Keyring> = {}): Keyring => ({
     ]),
     held: false,
     uncovered: false,
+    retiring: [1],
+    draining: false,
     ...over
 });
 
@@ -47,10 +49,18 @@ function agent(opened: Keyring | Error, source: KeySource = 'password') {
 
 const cell = (label: string): string => screen.getByText(label).closest('tr')?.lastElementChild?.textContent ?? '';
 const instanceId = (): null => null;
+const settled = (): Promise<{ legacy: number; stale: number }> => Promise.resolve({ legacy: 0, stale: 0 });
 
 test('fermé, puis ouvert : d’où viennent les clés, et ce que le serveur en sait', async () => {
     const user = userEvent.setup();
-    render(<ClientKeysSection agent={agent(ring())} instanceId={instanceId} probe={() => Promise.resolve(true)} />);
+    render(
+        <ClientKeysSection
+            agent={agent(ring())}
+            instanceId={instanceId}
+            probe={() => Promise.resolve(true)}
+            pending={() => Promise.resolve({ legacy: 2, stale: 1 })}
+        />
+    );
     assert.equal(cell('Trousseau'), 'Fermé dans cet onglet');
     assert.ok(!screen.queryByRole('button', { name: 'Oublier' }));
 
@@ -61,13 +71,22 @@ test('fermé, puis ouvert : d’où viennent les clés, et ce que le serveur en 
     assert.equal(cell('Clé courante'), 'n° 2, hors de portée du serveur');
     assert.equal(cell('Clés en retrait'), '1');
     assert.equal(cell('Copie sous le code de récupération'), 'Chaque clé a la sienne');
+    assert.equal(
+        cell('Cellules à passer sous la clé courante'),
+        '2 restées sous un étage du serveur, 1 sous une clé en retrait'
+    );
 });
 
 test('des clés gardées par le serveur le disent, sans parler de code de récupération', async () => {
     const user = userEvent.setup();
     const held = ring({ current: 1, keys: new Map([[1, KEY]]), held: true });
     render(
-        <ClientKeysSection agent={agent(held, 'server')} instanceId={instanceId} probe={() => Promise.resolve(true)} />
+        <ClientKeysSection
+            agent={agent(held, 'server')}
+            instanceId={instanceId}
+            probe={() => Promise.resolve(true)}
+            pending={settled}
+        />
     );
 
     await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
@@ -76,6 +95,7 @@ test('des clés gardées par le serveur le disent, sans parler de code de récup
     assert.equal(cell('Clé courante'), 'n° 1, gardée par le serveur');
     assert.equal(cell('Clés en retrait'), 'Aucune');
     assert.ok(!screen.queryByText('Copie sous le code de récupération'));
+    assert.equal(cell('Cellules à passer sous la clé courante'), 'Rien : tout est sous la clé courante');
 });
 
 test('une clé sans copie sous le code, et une clé qui ne rouvre pas ce qu’elle scelle, se voient', async () => {
@@ -85,6 +105,7 @@ test('une clé sans copie sous le code, et une clé qui ne rouvre pas ce qu’el
             agent={agent(ring({ uncovered: true }), 'tab')}
             instanceId={instanceId}
             probe={() => Promise.resolve(false)}
+            pending={settled}
         />
     );
 
@@ -108,13 +129,21 @@ test('« Oublier » referme le trousseau de l’onglet', async () => {
 test('une invite annulée et une panne se disent, le trousseau reste fermé', async () => {
     const user = userEvent.setup();
     const cancelled = Object.assign(new Error('cancelled'), { code: 'locked' });
-    const { unmount } = render(<ClientKeysSection agent={agent(cancelled)} instanceId={instanceId} />);
+    const { unmount } = render(
+        <ClientKeysSection agent={agent(cancelled)} instanceId={instanceId} pending={settled} />
+    );
     await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
     assert.ok(await screen.findByText('Mot de passe non saisi : le trousseau reste fermé.'));
     assert.equal(cell('Trousseau'), 'Fermé dans cet onglet');
     unmount();
 
-    render(<ClientKeysSection agent={agent(new Error('Cette instance est déconnectée.'))} instanceId={instanceId} />);
+    render(
+        <ClientKeysSection
+            agent={agent(new Error('Cette instance est déconnectée.'))}
+            instanceId={instanceId}
+            pending={settled}
+        />
+    );
     await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
     assert.ok(await screen.findByText('Cette instance est déconnectée.'));
 });

@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { cellCipher, type AesKey } from '@deveye/types/crypto';
+
+import { cryptoProvider } from '@/crypto/provider';
+import { enablePasswordEncryption, type AccountConnection } from './account';
+import { derive, fakeAccount, proofs, type FakeAccount } from './account.fake';
+import { createCipherSource, type CipherSource } from './cipher';
+import { loadKeyring, type KeyConnection, type Keyring, type WorkspaceKeyring } from './ring';
+import type { SettleConnection } from './settle';
+
+const provider = await cryptoProvider();
+
+const conn = (account: FakeAccount): AccountConnection & KeyConnection & SettleConnection =>
+    account as unknown as AccountConnection & KeyConnection & SettleConnection;
+
+interface Bench {
+    source: CipherSource;
+    /** Le trousseau que l'onglet rendra à la prochaine demande ; `null` : il faudrait le mot de passe. */
+    ring: Keyring | null;
+    refreshed: number;
+    /** Le code de récupération du compte ne couvre pas encore ses clés. */
+    recoveryLags: boolean;
+}
+
+/** Une source de chiffres sur un compte de papier, dans un espace personnel ou partagé. */
+function bench(
+    account: FakeAccount,
+    workspace: { id: number; kind: 'personal' | 'shared' },
+    shared?: WorkspaceKeyring
+) {
+    const state: Bench = {
+        ring: null,
+        refreshed: 0,
+        recoveryLags: false,
+        source: createCipherSource({
+            provider: cryptoProvider,
+            agent: {
+                keyring: async () => {
+                    if (!state.ring) throw new Error('mot de passe demandé');
+                    return state.ring;
+                },
+                peek: async () => state.ring,
+                workspaceKeyring: async () => {
+                    if (!shared) throw new Error('pas un espace partagé');
+                    return shared;
+                },
+                refresh: async () => void (state.refreshed += 1),
+                held: () => (state.ring ? { ring: state.ring, source: 'password' } : null)
+            },
+            activeInstance: () => null,
+            activeWorkspace: () => workspace,
+            connectionFor: () => conn(account),
+            recoveryLags: async () => state.recoveryLags
+        })
+    };
+    return state;
+}
+
+const PERSONAL = { id: 1, kind: 'personal' } as const;
+
+describe('le chiffre remis à un module', () => {
+    it('scelle sous les clés du compte, pour cette fonctionnalité et ce nom seulement', async () => {
+        const account = fakeAccount();
+        const b = bench(account, PERSONAL);
+        b.ring = await loadKeyring(provider, conn(account), null);
+
+        const vault = await b.source.cipher('password', 'workspace');
+        const sealed = await vault.seal('secret', 'entry');
+        assert.equal(await vault.open(sealed, 'entry'), 'secret');
+        assert.equal(await vault.tryOpen(sealed, 'autre'), null);
+        assert.equal(await (await b.source.cipher('pdf', 'workspace')).tryOpen(sealed, 'entry'), null);
+        assert.equal(await vault.tryOpen('pas une cellule', 'entry'), null);
+        await assert.rejects(vault.open('pas une cellule', 'entry'));
+    });
+
+    it('ne dit pas zero knowledge quand le serveur garde la clé', async () => {
+        const account = fakeAccount();
+        const b = bench(account, PERSONAL);
+        b.ring = await loadKeyring(provider, conn(account), null);
+        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, false);
+    });
+
+    it('le dit pour un compte chiffré par mot de passe, une fois plus rien sous l’ancienne clé', async () => {
+        const account = fakeAccount();
+        const before = await loadKeyring(provider, conn(account), null);
+        assert.ok(before);
+        account.cells.push({
+            ref: 'a',
+            feature: 'password',
+            label: 'entry',
+            legacy: null,
+            sealed: await cellCipher(provider, 'password', before).seal('ancienne', 'entry')
+        });
+        const { keys } = await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
+        const b = bench(account, PERSONAL);
+        b.ring = await loadKeyring(provider, conn(account), keys.kek);
+
+        const cipher = await b.source.cipher('password', 'workspace');
+        assert.equal(cipher.zeroKnowledge, true);
+        assert.equal(await cipher.open(account.cells[0].sealed ?? '', 'entry'), 'ancienne');
+        assert.equal(account.keys.length, 1);
+        assert.equal(b.refreshed, 1);
+    });
+
+    it('ne le dit pas tant que la conversion n’a pas pu finir, et la retente à la demande suivante', async () => {
+        const account = fakeAccount();
+        const { keys } = await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
+        account.cells.push({ ref: 'a', feature: 'password', label: 'entry', legacy: 'd’avant', sealed: null });
+        const b = bench(account, PERSONAL);
+        b.ring = await loadKeyring(provider, conn(account), keys.kek);
+
+        account.unlocked = false;
+        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, false);
+        account.unlocked = true;
+        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, true);
+        assert.equal(account.cells[0].legacy, null);
+    });
+
+    it('n’amène rien sous une clé que le code de récupération ne couvre pas encore', async () => {
+        const account = fakeAccount();
+        const { keys } = await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
+        account.cells.push({ ref: 'a', feature: 'password', label: 'entry', legacy: 'd’avant', sealed: null });
+        const b = bench(account, PERSONAL);
+        b.ring = await loadKeyring(provider, conn(account), keys.kek);
+        account.sent.length = 0;
+
+        b.recoveryLags = true;
+        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, false);
+        assert.equal(account.cells[0].legacy, 'd’avant');
+        assert.deepEqual(account.sent, []);
+
+        // Le code est noté : la passe suivante convertit.
+        b.recoveryLags = false;
+        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, true);
+        assert.equal(account.cells[0].legacy, null);
+    });
+
+    it('prend les clés de l’espace partagé actif, que le serveur garde, sauf pour ce qui est au compte', async () => {
+        const account = fakeAccount();
+        const key = await provider.importAesKey(provider.randomBytes(32));
+        const shared: WorkspaceKeyring = { current: 4, keys: new Map<number, AesKey>([[4, key]]) };
+        const b = bench(account, { id: 9, kind: 'shared' }, shared);
+        b.ring = await loadKeyring(provider, conn(account), null);
+        account.sent.length = 0;
+
+        const inSpace = await b.source.cipher('password', 'workspace');
+        const sealed = await inSpace.seal('du coffre partagé', 'entry');
+        assert.match(sealed, /^S1\.4\./);
+        assert.equal(inSpace.zeroKnowledge, false);
+        assert.deepEqual(account.sent, []);
+
+        const mine = await b.source.cipher('pdf', 'account');
+        assert.match(await mine.seal('une signature', 'signature'), /^S1\.1\./);
+    });
+
+    it('convertit dès que l’onglet reçoit ses clés, sans attendre un module', async () => {
+        const account = fakeAccount();
+        const before = await loadKeyring(provider, conn(account), null);
+        assert.ok(before);
+        account.cells.push({
+            ref: 'a',
+            feature: 'password',
+            label: 'entry',
+            legacy: null,
+            sealed: await cellCipher(provider, 'password', before).seal('ancienne', 'entry')
+        });
+        const { keys } = await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
+        const b = bench(account, PERSONAL);
+
+        b.source.warm();
+        assert.equal(account.keys.length, 2);
+        b.ring = await loadKeyring(provider, conn(account), keys.kek);
+        b.source.warm();
+        // La même passe que celle d'un module qui demanderait son chiffre : il l'attend, sans la refaire.
+        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, true);
+        assert.equal(account.keys.length, 1);
+        assert.equal(account.sent.filter(([command]) => command === 'clientKeys.stale').length, 1);
+    });
+
+    it('sans invite, ne rend rien à un onglet qui n’a pas les clés', async () => {
+        const account = fakeAccount();
+        const b = bench(account, PERSONAL);
+        assert.equal(await b.source.peek('password', 'workspace'), null);
+        await assert.rejects(b.source.cipher('password', 'workspace'), /mot de passe demandé/);
+
+        b.ring = await loadKeyring(provider, conn(account), null);
+        const cipher = await b.source.peek('password', 'workspace');
+        assert.ok(cipher);
+        assert.equal(await cipher.open(await cipher.seal('x', 'entry'), 'entry'), 'x');
+    });
+});

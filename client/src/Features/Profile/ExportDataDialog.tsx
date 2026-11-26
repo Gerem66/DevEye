@@ -5,6 +5,9 @@ import { errorNote } from '@/api/useResource';
 import { ws, WsError } from '@/api/ws';
 import { withPasswordProof } from '@/auth/proof';
 import { deviceKeysFor } from '@/crypto/deviceKeys';
+import { cryptoProvider } from '@/crypto/provider';
+import { loadKeyring, StaleKekError } from '@/keys/ring';
+import { useCurrentUser } from '@/stores/currentUser';
 import { TextInput } from '@/Components';
 import Button from '@/Components/Button';
 import ErrorNote, { type ErrorNoteInput } from '@/Components/ErrorNote';
@@ -13,6 +16,7 @@ import { Dialog } from '@/Components/Dialog';
 import Switch from '@/Components/Switch';
 import { formatBytesFr } from '@/format';
 
+import { buildExportCompanion, companionFileName } from './exportCompanion';
 import styles from './style.module.css';
 
 interface ExportDataDialogProps {
@@ -28,10 +32,23 @@ function humanize(err: unknown): ErrorNoteInput {
     return errorNote(err, 'L’export n’a pas pu être préparé.');
 }
 
+function save(name: string, content: string): void {
+    const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 /**
  * L'export de toutes les données du compte. Le mot de passe est redemandé :
  * l'archive porte en clair ce qu'il protège. Elle s'écrit pendant son
  * téléchargement et n'existe nulle part ailleurs ; le lien ne sert qu'une fois.
+ * Ce que le serveur ne sait pas lire, ce navigateur l'ouvre et l'enregistre
+ * lui-même dans un second fichier.
  */
 export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
     const [parts, setParts] = useState<UserExportPart[] | null>(null);
@@ -42,6 +59,9 @@ export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
     const [error, setError] = useState<ErrorNoteInput | null>(null);
     const [loading, setLoading] = useState(false);
     const [started, setStarted] = useState(false);
+    /** Le second fichier, écrit par ce navigateur : `null` tant qu'il n'y en a pas eu besoin. */
+    const [companion, setCompanion] = useState<'written' | 'failed' | null>(null);
+    const username = useCurrentUser()?.username ?? 'compte';
     // Le compte de cette instance, même quand un espace distant est affiché : le lien s'ouvre avec son cookie.
     const local = ws.connectionFor(null);
 
@@ -53,6 +73,7 @@ export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
         setPassword('');
         setError(null);
         setStarted(false);
+        setCompanion(null);
         local
             .send('user.exportPreview', {})
             .then((preview) => {
@@ -103,6 +124,23 @@ export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
             link.remove();
             setPassword('');
             setStarted(true);
+            if (keys) {
+                // L'archive est partie : un second fichier qui échoue se dit, sans la retenir.
+                try {
+                    const provider = await cryptoProvider();
+                    const written = await buildExportCompanion(provider, local, async () => {
+                        const ring = await loadKeyring(provider, local, keys.kek);
+                        if (!ring) throw new StaleKekError();
+                        return ring;
+                    });
+                    if (written) {
+                        save(companionFileName(username), `${JSON.stringify(written, null, 2)}\n`);
+                        setCompanion('written');
+                    }
+                } catch {
+                    setCompanion('failed');
+                }
+            }
         } catch (err) {
             setError(humanize(err));
         } finally {
@@ -133,10 +171,25 @@ export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
         >
             <div className={styles.form}>
                 {started ? (
-                    <p className={styles.formSuccess}>
-                        Le téléchargement a commencé. Le lien ne sert qu’une fois et expire au bout de cinq minutes : si
-                        rien ne vient, recommencez.
-                    </p>
+                    <>
+                        <p className={styles.formSuccess}>
+                            Le téléchargement a commencé. Le lien ne sert qu’une fois et expire au bout de cinq minutes
+                            : si rien ne vient, recommencez.
+                        </p>
+                        {companion === 'written' && (
+                            <p className={styles.hint}>
+                                Un second fichier vient d’être enregistré à côté de l’archive : ce que le serveur ne
+                                sait pas lire, parce que votre navigateur le chiffre (votre coffre de mots de passe).
+                                Votre navigateur l’a ouvert et écrit lui-même, en clair. Gardez les deux ensemble.
+                            </p>
+                        )}
+                        {companion === 'failed' && (
+                            <p className={styles.exportWarning}>
+                                Le second fichier n’a pas pu être écrit : l’archive ne contient pas ce que votre
+                                navigateur chiffre (votre coffre de mots de passe). Relancez l’export pour l’obtenir.
+                            </p>
+                        )}
+                    </>
                 ) : (
                     <>
                         <p className={styles.hint}>
@@ -181,8 +234,8 @@ export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
                             </p>
                         )}
                         <p className={styles.exportWarning}>
-                            Cette archive contient en clair les mots de passe du coffre et vos notes privées. Gardez-la
-                            en lieu sûr, et supprimez-la quand vous n’en avez plus besoin.
+                            Ce que vous téléchargez contient en clair les mots de passe du coffre et vos notes privées.
+                            Gardez-le en lieu sûr, et supprimez-le quand vous n’en avez plus besoin.
                         </p>
                         <label className={styles.field}>
                             <span className={styles.fieldLabel}>Votre mot de passe, pour confirmer</span>

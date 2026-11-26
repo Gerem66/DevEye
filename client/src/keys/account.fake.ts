@@ -7,7 +7,7 @@ import type {
     SecrecyKdf,
     SecrecyStatus
 } from '@deveye/types';
-import { ARGON2_STANDARD, toBase64Url, utf8, type Argon2id } from '@deveye/types/crypto';
+import { ARGON2_STANDARD, sealedKid, toBase64Url, utf8, type Argon2id } from '@deveye/types/crypto';
 
 import { deviceKeysOf, type DeriveKeys } from '@/crypto/deviceKeys';
 import { cryptoProvider } from '@/crypto/provider';
@@ -38,6 +38,8 @@ const randomB64 = (bytes: number): string => toBase64Url(crypto.getRandomValues(
 
 export const refusal = (code: string): Error => Object.assign(new Error(code), { code });
 
+const TICKET = 'ticket-de-papier';
+
 /** La clé de connexion d'un mot de passe, pour ce compte de papier : il sait la relire. */
 export const authKeyOf = (password: string): string => `cle-de:${password}`;
 
@@ -59,6 +61,15 @@ interface StoredKey {
     recoveryWrapped: string | null;
 }
 
+/** Une cellule de l'espace personnel : restée sous un étage du serveur (`legacy`, ce qu'il en lit), ou scellée. */
+export interface FakeCell {
+    ref: string;
+    feature: string;
+    label: string;
+    legacy: string | null;
+    sealed: string | null;
+}
+
 /** Un secret tel que le serveur le connaît : `legacy`, ou le sel et la clé de session qui en sort. */
 type Stored = 'legacy' | { salt: string; sessionKey: string };
 
@@ -75,6 +86,7 @@ export interface FakeAccount {
     reAuthInterval: number | null;
     unlocked: boolean;
     keys: StoredKey[];
+    cells: FakeCell[];
     /** Ce que la socket a reçu, dans l'ordre. */
     sent: [string, unknown][];
     /** Le prochain envoi de cette commande est refusé ainsi, une fois. */
@@ -140,6 +152,12 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
                 recoveryCopy: recoveryWrapped !== null
             }))
         };
+    };
+    const currentKid = (): number | null => account.keys.find((k) => k.state === 'current')?.kid ?? null;
+    /** Scellée sous une clé du compte qui n'est plus la courante. */
+    const stale = (cell: FakeCell): boolean => {
+        const kid = cell.sealed === null ? null : sealedKid(cell.sealed);
+        return cell.legacy === null && kid !== null && kid !== currentKid() && account.keys.some((k) => k.kid === kid);
     };
     const add = (key: { kid: number; wrapped: string; recoveryWrapped?: string }): void => {
         if (key.kid !== nextKid()) throw refusal('conflict');
@@ -210,6 +228,47 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
             return { status: status() };
         },
         'clientKeys.mine': () => mine(),
+        'clientKeys.pending': () => ({
+            legacy: account.cells.filter((c) => c.legacy !== null).length,
+            stale: account.cells.filter(stale).length
+        }),
+        'clientKeys.stale': () => {
+            if (account.wrap !== null && !account.unlocked) throw refusal('locked');
+            return {
+                ticket: TICKET,
+                next: null,
+                cells: account.cells
+                    .filter((c) => c.legacy !== null || stale(c))
+                    .map((c) => ({
+                        ref: c.ref,
+                        feature: c.feature,
+                        label: c.label,
+                        plain: c.legacy,
+                        sealed: c.legacy === null ? c.sealed : null
+                    }))
+            };
+        },
+        'clientKeys.reseal': (input: { ticket: string; cells: { ref: string; sealed: string }[] }) => {
+            if (input.ticket !== TICKET) throw refusal('conflict');
+            let written = 0;
+            for (const sent of input.cells) {
+                const cell = account.cells.find((c) => c.ref === sent.ref);
+                if (!cell) throw refusal('forbidden');
+                if (sealedKid(sent.sealed) !== currentKid()) throw refusal('conflict');
+                cell.sealed = sent.sealed;
+                cell.legacy = null;
+                written += 1;
+            }
+            return { written };
+        },
+        'clientKeys.drop': (input: { kid: number }) => {
+            const key = account.keys.find((k) => k.kid === input.kid);
+            if (!key) return { keys: mine().keys };
+            const used = account.cells.some((c) => c.sealed !== null && sealedKid(c.sealed) === input.kid);
+            if (key.state !== 'retiring' || used) throw refusal('conflict');
+            account.keys = account.keys.filter((k) => k !== key);
+            return { keys: mine().keys };
+        },
         'clientKeys.create': (input: { kid: number; wrapped: string; recoveryWrapped?: string }) => {
             if (account.wrap === null) throw refusal('conflict');
             if (!account.unlocked) throw refusal('locked');
@@ -228,6 +287,7 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
         reAuthInterval: null,
         unlocked: false,
         keys: [],
+        cells: [],
         sent: [],
         refuseNext: new Map(),
         async send(command, input) {

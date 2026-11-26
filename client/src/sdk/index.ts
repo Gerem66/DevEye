@@ -7,6 +7,7 @@
 import { useEffect, useRef, type ChangeEvent } from 'react';
 
 import { ws, type SendOptions } from '@/api/ws';
+import { clientCiphers } from '@/keys/ciphers';
 import { useLiveSegment } from '@/live/useLiveSegment';
 import { startTeleport, type LiveSegmentKind } from '@/stores/live';
 import { putHandedFile } from '@/stores/handoff';
@@ -19,6 +20,7 @@ export type { LiveSegmentKind };
 /** The change event of a text input, for handlers typed by hand. */
 export type InputChange = ChangeEvent<HTMLInputElement>;
 import type { FeatureManifest, ManifestCommand } from '@deveye/types/sdk';
+import type { ClientCipher } from '@deveye/types/sdk/client';
 import type { z, ZodType } from 'zod';
 
 // ── Le kit d'interface ─────────────────────────────────────────────────────
@@ -285,7 +287,6 @@ export function featureApi<const M extends FeatureManifest>(manifest: M) {
     // `manifest.commands` élargirait le type au contrat générique et perdrait le
     // nom de chaque commande.
     type Commands = M['commands'][number];
-    void manifest;
     return {
         send<N extends Commands['command']>(
             name: N,
@@ -293,6 +294,24 @@ export function featureApi<const M extends FeatureManifest>(manifest: M) {
             opts?: SendOptions
         ): Promise<z.output<Extract<Commands, { command: N }>['output'] & ZodType>> {
             return ws.send(name as never, input as never, opts) as never;
+        },
+        /**
+         * L'étage navigateur de l'espace actif, ou du compte (`scope: 'account'`,
+         * pour une commande `access: { scope: 'account' }`) : ce que le module
+         * scelle et ouvre ici, et que le serveur ne fait que ranger. Ouvre
+         * l'invite du mot de passe quand l'onglet n'a pas les clés. À demander
+         * à chaque geste, sans rien garder : un compte qui redemande son mot de
+         * passe à chaque action le redonne ici.
+         */
+        clientCipher(opts?: { scope?: 'workspace' | 'account' }): Promise<ClientCipher> {
+            return clientCiphers.cipher(manifest.id, opts?.scope ?? 'workspace');
+        },
+        /**
+         * Le même, sans jamais rien demander : `null` quand il faudrait le mot
+         * de passe. Pour ce qui se relit sur le geste de quelqu'un d'autre.
+         */
+        peekClientCipher(opts?: { scope?: 'workspace' | 'account' }): Promise<ClientCipher | null> {
+            return clientCiphers.peek(manifest.id, opts?.scope ?? 'workspace');
         },
         /**
          * La même commande, vers un espace précis d'une instance du compte :

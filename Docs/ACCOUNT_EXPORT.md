@@ -3,7 +3,9 @@
 Profil → « Vos données » → « Exporter mes données » : tout ce que le compte
 possède sur ce serveur, dans un `.zip` (portabilité et droit d'accès du RGPD).
 La même carte porte la suppression du compte, dont la popup propose d'exporter
-d'abord.
+d'abord. Un compte chiffré par mot de passe reçoit deux fichiers : l'archive,
+écrite par le serveur, et un fichier compagnon que son navigateur écrit
+lui-même, pour ce que le serveur ne sait pas lire.
 
 ## Deux temps, rien sur disque
 
@@ -32,8 +34,8 @@ pendant 10 minutes arrête l'export ; un compte supprimé ou une session révoqu
 aussi, entre deux fonctionnalités.
 
 À la fin : l'audit `user.exportDone` (ou `user.exportAborted`) et un e-mail au
-compte, « vos données ont été exportées » : l'archive porte le coffre, son
-titulaire doit savoir qu'elle existe.
+compte, « vos données ont été exportées » : l'archive porte ce que le mot de
+passe protège, son titulaire doit savoir qu'elle existe.
 
 La clé prêtée est décrite dans [SECURITY_MODEL.md](./SECURITY_MODEL.md#la-dek-prêtée-à-une-exportation).
 
@@ -56,17 +58,56 @@ JSON en UTF-8, dates ISO 8601, une longue table en tableau écrit ligne à ligne
 Le courrier hébergé est en `.eml`, les fichiers (CloudSync, sauvegardes
 « sur le serveur », images) tels quels, relus du magasin d'objets de l'hôte, son
 disque ou son bucket S3 (`deps.objects`). **Tout est en clair**, étage de session compris : le
-titulaire a donné son mot de passe pour ça, et la popup le prévient. Seule
-exception : un partage CloudSync chiffré de bout en bout, dont le serveur n'a
-pas la clé, ne laisse dans l'archive qu'un `LISEZMOI.txt` à la place de ses
-fichiers.
+titulaire a donné son mot de passe pour ça, et la popup le prévient. Deux
+exceptions, que le serveur ne sait pas ouvrir : un partage CloudSync chiffré de
+bout en bout ne laisse dans l'archive qu'un `LISEZMOI.txt` à la place de ses
+fichiers, et l'étage navigateur d'un compte chiffré par mot de passe y est
+laissé vide, puis écrit dans le fichier compagnon.
+
+## Le fichier compagnon
+
+L'étage navigateur ([SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur))
+tient ce que le navigateur scelle lui-même : le coffre de mots de passe.
+
+- Là où le serveur garde la clé (un espace partagé, un compte sans chiffrement
+  par mot de passe), il ouvre ces cellules comme les autres : tout est dans
+  l'archive, et il n'y a pas de second fichier.
+- Pour un compte chiffré par mot de passe, il ne le peut pas. La cellule est
+  écrite `null` dans l'archive, comptée (`browserOnly` dans `export.json`, une
+  ligne dans `LISEZMOI.txt`), et le navigateur prend le relais : il demande ces
+  cellules (`clientKeys.export`), les ouvre avec les clés tirées du mot de
+  passe qui vient d'être saisi, et enregistre
+  `deveye-<pseudo>-<jour>-navigateur.json` à côté de l'archive
+  (`client/src/Features/Profile/exportCompanion.ts`). Le serveur ne voit jamais
+  ce fichier.
+
+```
+{
+  "format": "deveye-account-export-companion/1",
+  "generatedAt": "2026-11-26T21:17:02.000Z",
+  "aLire": "…",
+  "fichiers": {
+    "Espaces/<Nom>/Mots de passe/mots-de-passe.json": [
+      { "id": 12, "content": { "service": "…", "password": "…" } }
+    ]
+  },
+  "illisibles": 0
+}
+```
+
+Chaque entrée de `fichiers` porte le chemin d'un fichier de l'archive, et les
+lignes de ce fichier dont une valeur y est vide : la clé de la ligne, puis la
+valeur ouverte. `illisibles` compte ce que le navigateur n'a pas su ouvrir (une
+clé perdue avec un mot de passe oublié). Si l'écriture échoue, la popup le dit
+et l'archive reste valable pour tout le reste.
 
 Portée : l'espace personnel et les espaces partagés que le compte **possède**.
 Ceux dont il n'est que membre sont nommés dans `compte.json`, pas exportés :
 leurs données sont à leur propriétaire.
 
 Une fonctionnalité qui échoue est notée dans le rapport et les autres
-continuent ; une cellule qu'aucune clé n'ouvre est laissée vide et comptée.
+continuent ; une cellule qu'aucune clé n'ouvre est laissée vide et comptée, à
+part de celles qui attendent le fichier compagnon.
 Seuls une erreur d'écriture, un téléchargement interrompu ou une clé retirée
 arrêtent tout.
 
@@ -91,7 +132,10 @@ porte sa raison, lue par le titulaire dans `LISEZMOI.txt`.
   du template).
   Écrite par l'hôte (`where`, clé de pagination, colonnes `sealed`, `json`,
   `dates`, `omit`), par les crochets du module (`'custom'`), ou tue
-  (`{ skip: raison }`).
+  (`{ skip: raison }`). Une colonne de l'étage navigateur se liste dans
+  `sealed` comme une autre, et se déclare en plus dans
+  `server.clientTier.cells` : c'est ce qui dit à l'hôte sous quel nom l'ouvrir,
+  ou la confier au navigateur.
 
 **Au boot**, après les migrations, `assertExportCoverage` confronte les
 déclarations au schéma réel. Une table ou une colonne inconnue, une table

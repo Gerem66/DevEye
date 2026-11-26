@@ -8,12 +8,33 @@ import {
     type CryptoProvider
 } from '@deveye/types/crypto';
 
-/** Ce qu'il faut d'une socket pour tenir les clés du navigateur d'un compte. */
+/** Ce qu'il faut d'une socket pour tenir les clés du navigateur d'un compte, et celles d'un espace partagé. */
 export interface KeyConnection {
-    send<N extends 'clientKeys.mine' | 'clientKeys.create'>(
+    send<N extends 'clientKeys.mine' | 'clientKeys.create' | 'clientKeys.workspace'>(
         command: N,
-        input: CommandInput<N>
+        input: CommandInput<N>,
+        opts?: { workspaceId?: number }
     ): Promise<CommandOutput<N>>;
+}
+
+/** Les clés d'un espace partagé, que le serveur garde pour ses membres. */
+export interface WorkspaceKeyring {
+    current: number;
+    keys: ReadonlyMap<number, AesKey>;
+}
+
+/** Les clés de l'étage navigateur d'un espace partagé ; `null` pour un espace personnel, qui est sous celles de son compte. */
+export async function loadWorkspaceKeyring(
+    provider: CryptoProvider,
+    conn: KeyConnection,
+    workspaceId: number
+): Promise<WorkspaceKeyring | null> {
+    const { keys } = await conn.send('clientKeys.workspace', {}, { workspaceId });
+    const current = keys.find((k) => k.state === 'current');
+    if (!current) return null;
+    const open = new Map<number, AesKey>();
+    for (const key of keys) open.set(key.kid, await importHeldKey(provider, key.held));
+    return { current: current.kid, keys: open };
 }
 
 /** Les clés du navigateur d'un compte, ouvertes dans cet onglet. */
@@ -27,6 +48,10 @@ export interface Keyring {
     held: boolean;
     /** Une clé emballée n'a pas de copie sous le code de récupération : un mot de passe oublié la perdrait. */
     uncovered: boolean;
+    /** Les clés en retrait : ce qu'elles scellent attend d'être rescellé sous la courante. */
+    retiring: readonly number[];
+    /** Le serveur garde une copie d'une clé en retrait : ce qu'elle scelle encore lui reste lisible. */
+    draining: boolean;
 }
 
 /** La clé tirée du mot de passe n'ouvre pas les clés du compte : il a changé depuis, ou ce n'est pas le sien. */
@@ -82,12 +107,15 @@ export async function loadKeyring(
         }
         const current = keys.find((k) => k.state === 'current');
         if (current) {
+            const retiring = keys.filter((k) => k.state === 'retiring');
             return {
                 userId,
                 current: current.kid,
                 keys: open,
                 held: current.held !== null,
-                uncovered: wrapped.some((k) => !k.recoveryCopy)
+                uncovered: wrapped.some((k) => !k.recoveryCopy),
+                retiring: retiring.map((k) => k.kid),
+                draining: retiring.some((k) => k.held !== null)
             };
         }
         if (!kek) return null;

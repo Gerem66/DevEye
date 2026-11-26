@@ -1,7 +1,28 @@
-import { clientKeysCreate, clientKeysMine, clientKeysWorkspace } from '@deveye/types';
+import {
+    clientKeysCreate,
+    clientKeysDrop,
+    clientKeysExport,
+    clientKeysMine,
+    clientKeysPending,
+    clientKeysReseal,
+    clientKeysStale,
+    clientKeysWorkspace
+} from '@deveye/types';
 
+import { NameBook, safeSegment } from '@/Services/accountExport/names';
 import { addWrappedClientKey, listClientKeys, listWorkspaceClientKeys } from '@/Services/clientKeys';
+import {
+    issueResealTicket,
+    pendingCells,
+    redeemResealTicket,
+    remainingUnder,
+    resealCells,
+    stalePage,
+    tierKeysOf,
+    unheldPage
+} from '@/Services/clientTier';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
+import { clientCellExportPath, moduleClientCells } from '../_sdk/register';
 
 /**
  * Les clés du navigateur : ce que l'appareil du compte tire, emballe et garde
@@ -68,9 +89,155 @@ export const clientKeysWorkspaceFeature: FeatureDefinition<
     }
 });
 
+/**
+ * Ce qui suit regarde l'étage navigateur de l'espace personnel de l'appelant,
+ * le seul que ses propres clés scellent : celui d'un espace partagé est sous
+ * une clé que le serveur garde, et qu'il convertit lui-même au démarrage.
+ */
+const tierOf = (ctx: FeatureContext) => tierKeysOf(ctx.db, ctx.crypt, ctx.workspace);
+
+export const clientKeysPendingFeature: FeatureDefinition<
+    typeof clientKeysPending.command,
+    typeof clientKeysPending.input,
+    typeof clientKeysPending.output
+> = defineFeature({
+    ...clientKeysPending,
+    access: { scope: 'account' },
+    handler: async (ctx) => pendingCells(ctx.db.queryable, moduleClientCells(), ctx.workspaceId, await tierOf(ctx))
+});
+
+export const clientKeysStaleFeature: FeatureDefinition<
+    typeof clientKeysStale.command,
+    typeof clientKeysStale.input,
+    typeof clientKeysStale.output
+> = defineFeature({
+    ...clientKeysStale,
+    access: { scope: 'account' },
+    handler: async (ctx, input) => {
+        // Même pour des cellules déjà scellées : la page donne le droit de les réécrire.
+        if (!(await ctx.secure.isUnlocked())) {
+            throw new FeatureError('locked', 'Password encryption is locked; unlock with your password');
+        }
+        const page = await stalePage(
+            ctx.db.queryable,
+            moduleClientCells(),
+            ctx.workspaceId,
+            await tierOf(ctx),
+            (from) => (from === 'session' ? ctx.secure : ctx.secure.open),
+            input.after
+        );
+        const ticket = issueResealTicket(
+            ctx.userId,
+            ctx.sessionId,
+            page.cells.map((cell) => cell.ref)
+        );
+        return { ticket, ...page };
+    }
+});
+
+export const clientKeysResealFeature: FeatureDefinition<
+    typeof clientKeysReseal.command,
+    typeof clientKeysReseal.input,
+    typeof clientKeysReseal.output
+> = defineFeature({
+    ...clientKeysReseal,
+    access: { scope: 'account' },
+    handler: async (ctx, input) => {
+        redeemResealTicket(
+            input.ticket,
+            ctx.userId,
+            ctx.sessionId,
+            input.cells.map((cell) => cell.ref)
+        );
+        const written = await resealCells(
+            ctx.db.queryable,
+            moduleClientCells(),
+            ctx.workspaceId,
+            await tierOf(ctx),
+            input.cells
+        );
+        if (written > 0) {
+            ctx.audit({
+                action: 'clientKeys.reseal',
+                description: 'Données rescellées par le navigateur sous sa clé courante',
+                metadata: { cells: written }
+            });
+        }
+        return { written };
+    }
+});
+
+export const clientKeysDropFeature: FeatureDefinition<
+    typeof clientKeysDrop.command,
+    typeof clientKeysDrop.input,
+    typeof clientKeysDrop.output
+> = defineFeature({
+    ...clientKeysDrop,
+    mutates: true,
+    access: { scope: 'account' },
+    handler: async (ctx, input) => {
+        const key = (await ctx.db.userClientKeys.list(ctx.userId)).find((row) => row.kid === input.kid);
+        if (!key || key.state === 'lost') return { keys: await mine(ctx) };
+        if (key.state !== 'retiring') {
+            throw new FeatureError('conflict', 'Cette clé de chiffrement sert encore');
+        }
+        const remaining = await remainingUnder(ctx.db.queryable, moduleClientCells(), ctx.workspaceId, input.kid);
+        if (remaining > 0) {
+            throw new FeatureError('conflict', 'Des données sont encore scellées sous cette clé', { remaining });
+        }
+        await ctx.db.userClientKeys.remove(ctx.userId, input.kid);
+        ctx.audit({
+            action: 'clientKeys.drop',
+            description: 'Clé de chiffrement du navigateur retirée : plus rien n’est scellé dessous',
+            metadata: { kid: input.kid, wasHeld: key.escrow !== null }
+        });
+        return { keys: await mine(ctx) };
+    }
+});
+
+export const clientKeysExportFeature: FeatureDefinition<
+    typeof clientKeysExport.command,
+    typeof clientKeysExport.input,
+    typeof clientKeysExport.output
+> = defineFeature({
+    ...clientKeysExport,
+    access: { scope: 'account' },
+    handler: async (ctx, input) => {
+        const page = await unheldPage(
+            ctx.db.queryable,
+            moduleClientCells(),
+            ctx.workspaceId,
+            await tierOf(ctx),
+            input.after
+        );
+        // Le dossier que l'archive donne à cet espace : le premier qu'elle nomme.
+        const folder = new NameBook().take(`Espaces/${ctx.workspace.name}`);
+        return {
+            next: page.next,
+            cells: page.cells.map(({ cell, key, sealed }) => {
+                const place = clientCellExportPath(cell);
+                return {
+                    path: `${folder}/${safeSegment(place.folder)}/${place.file}`,
+                    key: Object.fromEntries(cell.key.map((column, i) => [column, key[i]])),
+                    column: cell.column,
+                    json: place.json,
+                    feature: cell.feature,
+                    label: cell.label,
+                    sealed
+                };
+            })
+        };
+    }
+});
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const clientKeysFeatures: FeatureDefinition<string, any, any>[] = [
     clientKeysMineFeature,
     clientKeysCreateFeature,
-    clientKeysWorkspaceFeature
+    clientKeysWorkspaceFeature,
+    clientKeysPendingFeature,
+    clientKeysStaleFeature,
+    clientKeysResealFeature,
+    clientKeysDropFeature,
+    clientKeysExportFeature
 ];

@@ -19,6 +19,15 @@ celle qui existe au lieu d'en écrire une.
   `client/src/keys/agent.ts`). C'est aussi cette invite qui s'ouvre, session
   déjà déverrouillée, pour un onglet à qui ces clés manquent
   (`promptPassword()` du store, appelé par l'agent).
+- L'étage navigateur passe par la même invite, sans commande à lui : un module
+  demande son chiffre avant chaque geste (`featureApi(manifest).clientCipher()`,
+  `client/src/keys/cipher.ts`), et c'est cette demande qui ouvre l'invite quand
+  l'onglet n'a pas les clés. Le coffre l'appelle pour lister, puis de nouveau
+  pour afficher un mot de passe, le copier, ouvrir une entrée et l'enregistrer :
+  aucune de ces lectures ne repasse par le serveur, et un compte réglé « à
+  chaque action » redonne son mot de passe à chacune. Ce qui se relit sur le
+  geste de quelqu'un d'autre prend `peekClientCipher()`, qui ne demande jamais
+  rien.
 - Rôle : déverrouille la **DEK gardée** de la session quand « Chiffrement par
   mot de passe » est actif (le `SecureStore` est verrouillé).
 - Portée : la session (DEK en cache côté serveur, fenêtre de grâce glissante ;
@@ -96,7 +105,10 @@ serveur, une seule garde : `assertAccountPassword`
   la clé de session que la fenêtre tire du mot de passe (`deviceKeysFor`,
   `client/src/crypto/deviceKeys.ts`), et en fait une DEK prêtée à lui seul
   (voir [SECURITY_MODEL.md](./SECURITY_MODEL.md#la-dek-prêtée-à-une-exportation)),
-  la session reste verrouillée.
+  la session reste verrouillée. Du même mot de passe, la fenêtre tire les clés
+  du navigateur pour écrire le fichier compagnon
+  ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#le-fichier-compagnon)), sans les
+  garder.
 
 ## 1 ter bis. Les gestes sur le chiffrement du compte
 

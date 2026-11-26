@@ -10,7 +10,10 @@ import {
     type SdkServerKeys
 } from '@deveye/types/sdk/server';
 
+import { sealedKid } from '@deveye/types/crypto';
+
 import type { Database } from '@/db';
+import { isHeld, openHeld, tierKeysOf, type ClientCell, type TierKeys } from '@/Services/clientTier';
 import type Encryption from '@/Services/Encryption';
 import { cipherOfTier, createOpenCipher, type Cipher } from '@/Services/SecureStore';
 import { phoneContext } from '@/Services/sealContexts';
@@ -32,6 +35,8 @@ export interface ExportHost {
     crypt: Encryption;
     q: SdkQueryable;
     modules: readonly ExportModule[];
+    /** Les cellules de l'étage navigateur que les modules déclarent. */
+    clientCells: readonly ClientCell[];
     /** L'adresse de ce DevEye, dite dans le rapport. */
     instance: string;
     logger: SdkLogger;
@@ -56,6 +61,8 @@ interface FeatureReport {
     status: FeatureStatus;
     skipped: { table: string; reason: string }[];
     unreadable: number;
+    /** Les valeurs que seul le navigateur du titulaire ouvre : laissées vides ici, écrites par lui dans le fichier compagnon. */
+    browserOnly: number;
     errors: string[];
     /** Les fichiers écrits sous ses dossiers. */
     files: number;
@@ -286,6 +293,7 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
                 status: m.entry ? 'ok' : 'notCovered',
                 skipped: [],
                 unreadable: 0,
+                browserOnly: 0,
                 errors: [],
                 files: 0
             }
@@ -313,6 +321,17 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
         workspaceId === personal?.id ? req.guarded : openCipher(workspaceId);
     const opener = (workspaceId: number) => async (blob: string) =>
         (await openCipher(workspaceId).tryDecrypt(blob)) ?? (await guardedOf(workspaceId).tryDecrypt(blob));
+    const tiers = new Map<number, Promise<TierKeys>>();
+    /** Les clés de l'étage navigateur d'un espace du titulaire, lues une fois. */
+    const tierOf = (workspaceId: number): Promise<TierKeys> => {
+        let tier = tiers.get(workspaceId);
+        if (!tier) {
+            const kind = owned.find((w) => w.id === workspaceId)?.kind ?? 'personal';
+            tier = tierKeysOf(db, host.crypt, { id: workspaceId, kind, ownerUserId: req.userId });
+            tiers.set(workspaceId, tier);
+        }
+        return tier;
+    };
 
     /** Ce qu'une fonctionnalité écrit, sous son dossier ; une table d'une autre portée que celle du contexte est refusée. */
     const writerFor = (
@@ -343,12 +362,28 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
         const wanted = spec.scope ?? 'workspace';
         if (wanted !== scope.kind) throw new Error(`table « ${table} » de portée ${wanted} hors de son contexte`);
         const id = scope.kind === 'workspace' ? scope.id : req.userId;
-        const open = scope.kind === 'workspace' ? opener(scope.id) : opener(personal?.id ?? 0);
+        const workspaceId = scope.kind === 'workspace' ? scope.id : (personal?.id ?? 0);
+        const base = opener(workspaceId);
+        // Une cellule de l'étage navigateur s'ouvre par la clé que le serveur en garde, s'il en garde une.
+        const cells = host.clientCells.filter((c) => c.feature === report.id && c.table === table);
+        const tier = cells.length > 0 ? await tierOf(workspaceId) : null;
         await rows(
             `${root}/${spec.file}`,
-            exportTableRows(q, table, spec, id, open, () => {
-                report.unreadable++;
-            })
+            exportTableRows(
+                q,
+                table,
+                spec,
+                id,
+                (blob, column) => {
+                    const cell = tier && sealedKid(blob) !== null ? cells.find((c) => c.column === column) : undefined;
+                    return cell && tier ? openHeld(tier, cell, blob) : base(blob);
+                },
+                (blob) => {
+                    const kid = sealedKid(blob);
+                    if (tier && kid !== null && tier.kids.has(kid) && !isHeld(tier, blob)) report.browserOnly++;
+                    else report.unreadable++;
+                }
+            )
         );
     };
 
@@ -576,6 +611,7 @@ function readme(report: ExportReport, foreign: number): string {
     const notCovered = report.features.filter((f) => f.status === 'notCovered').map((f) => f.label);
     const failed = report.features.filter((f) => f.errors.length > 0).map((f) => `- ${f.label} : ${f.errors[0]}`);
     const unreadable = report.features.reduce((n, f) => n + f.unreadable, 0);
+    const browserOnly = report.features.reduce((n, f) => n + f.browserOnly, 0);
     return [
         `Export des données du compte « ${report.account.username} », depuis ${report.instance}, le ${new Date(report.generatedAt).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' })}.`,
         '',
@@ -602,6 +638,12 @@ function readme(report: ExportReport, foreign: number): string {
             ? ['', `Ces fonctionnalités n’exportent que leurs préférences : ${notCovered.join(', ')}.`]
             : []),
         ...(failed.length > 0 ? ['', 'Erreurs', ...failed] : []),
+        ...(browserOnly > 0
+            ? [
+                  '',
+                  `${browserOnly} valeur(s) que le serveur ne sait pas lire, laissée(s) vide(s) ici : elles sont chiffrées par votre navigateur, qui les a écrites en clair dans le fichier compagnon téléchargé avec cette archive.`
+              ]
+            : []),
         ...(unreadable > 0 ? ['', `${unreadable} valeur(s) chiffrée(s) illisible(s), laissée(s) vide(s).`] : []),
         ''
     ].join('\n');

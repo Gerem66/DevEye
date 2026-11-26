@@ -4,12 +4,19 @@ type Q = Queryable;
 
 export type ClientKeyState = 'current' | 'retiring';
 
-/** Une ligne porte `wrapped` (illisible ici) ou `escrow` (scellée par la clé serveur), jamais les deux. */
+/**
+ * `lost` : une clé que plus rien n'ouvre (un mot de passe oublié, sans copie
+ * sous le code de récupération). Sa ligne reste, vidée, pour que son rang ne
+ * soit jamais redonné : ce qu'elle scellait porte encore ce rang.
+ */
+export type StoredKeyState = ClientKeyState | 'lost';
+
+/** Une ligne porte `wrapped` (illisible ici) ou `escrow` (scellée par la clé serveur), jamais les deux ; aucune des deux une fois perdue. */
 export interface UserClientKeyRow {
     id: number;
     user_id: number;
     kid: number;
-    state: ClientKeyState;
+    state: StoredKeyState;
     wrapped: string | null;
     recovery_wrapped: string | null;
     escrow: string | null;
@@ -26,18 +33,21 @@ export interface WorkspaceClientKeyRow {
 const USER_COLUMNS = 'id, user_id, kid, state, wrapped, recovery_wrapped, escrow';
 
 export interface UserClientKeysRepo {
-    /** Les clés du compte, de la plus ancienne à la plus récente. */
+    /** Les clés du compte, perdues comprises, de la plus ancienne à la plus récente. */
     list(userId: number): Promise<UserClientKeyRow[]>;
     /** Une clé emballée par l'appareil. Faux quand ce `kid` est déjà pris. */
     insertWrapped(userId: number, kid: number, wrapped: string, recoveryWrapped: string | null): Promise<boolean>;
     /** Une clé que le serveur garde : `seal` reçoit l'identifiant de la ligne, auquel le sceau se lie. Faux quand ce `kid` est déjà pris. */
     insertHeld(userId: number, kid: number, seal: (rowId: number) => string): Promise<boolean>;
-    /** Toutes les clés du compte sauf celle-ci passent en retrait. */
+    /** Toutes les clés encore utiles du compte, sauf celle-ci, passent en retrait. */
     retireOthers(userId: number, kid: number): Promise<void>;
     setWrapped(userId: number, kid: number, wrapped: string): Promise<void>;
     setRecoveryCopy(userId: number, kid: number, recoveryWrapped: string | null): Promise<void>;
     /** La clé passe sous la garde du serveur : ses emballages s'effacent. */
     hold(userId: number, kid: number, escrow: string): Promise<void>;
+    /** La clé est perdue : sa ligne reste, sans rien qui l'ouvre. */
+    lose(userId: number, kid: number): Promise<void>;
+    /** Une clé en retrait qui ne scelle plus rien : son rang reste sous celui de la courante. */
     remove(userId: number, kid: number): Promise<void>;
 }
 
@@ -71,10 +81,10 @@ export function userClientKeysRepo(pool: Q): UserClientKeysRepo {
             return true;
         },
         async retireOthers(userId, kid) {
-            await pool.query("UPDATE user_client_keys SET state = 'retiring' WHERE user_id = ? AND kid <> ?", [
-                userId,
-                kid
-            ]);
+            await pool.query(
+                "UPDATE user_client_keys SET state = 'retiring' WHERE user_id = ? AND kid <> ? AND state <> 'lost'",
+                [userId, kid]
+            );
         },
         async setWrapped(userId, kid, wrapped) {
             await pool.query('UPDATE user_client_keys SET wrapped = ? WHERE user_id = ? AND kid = ?', [
@@ -95,6 +105,13 @@ export function userClientKeysRepo(pool: Q): UserClientKeysRepo {
                 `UPDATE user_client_keys SET escrow = ?, wrapped = NULL, recovery_wrapped = NULL
                   WHERE user_id = ? AND kid = ?`,
                 [escrow, userId, kid]
+            );
+        },
+        async lose(userId, kid) {
+            await pool.query(
+                `UPDATE user_client_keys SET state = 'lost', wrapped = NULL, recovery_wrapped = NULL, escrow = NULL
+                  WHERE user_id = ? AND kid = ?`,
+                [userId, kid]
             );
         },
         async remove(userId, kid) {

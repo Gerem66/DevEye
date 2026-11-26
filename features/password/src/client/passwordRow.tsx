@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import styles from './style.module.css';
 
 import { copyText, useLiveOutline } from 'deveye-sdk-client';
-import type { PasswordEntry, PasswordEntryMasked } from '../contracts/domain';
 
-type RowPassword = PasswordEntry | PasswordEntryMasked;
+import type { RowPassword } from './entries';
 
 interface PasswordRowProps {
     password: RowPassword | null;
@@ -170,4 +169,3 @@ function PasswordRow({
 }
 
 export default PasswordRow;
-export type { RowPassword };

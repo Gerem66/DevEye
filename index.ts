@@ -10,6 +10,7 @@ import { describeError, systemAlerts } from '@/Services/systemAlerts';
 import { appVersion } from '@/version';
 import { createDatabase } from '@/db';
 import { runDataSteps } from '@/db/dataSteps';
+import { convertHeldCells } from '@/Services/clientTier';
 import { runMigrations } from '@/db/migrate';
 import { loadAuthSalt } from '@/auth/authKey';
 import { loadRefKeys, setRefKeys } from '@/Services/refKeys';
@@ -18,6 +19,7 @@ import { createDbPool, getQueryable, testConnection } from '@/db/pool';
 import { seedDevAccount } from '@/db/seedDev';
 import {
     installedSealTargets,
+    moduleClientCells,
     moduleDataSteps,
     moduleExportDeclarations,
     moduleListeners,
@@ -101,6 +103,7 @@ async function main() {
         setRefKeys(await loadRefKeys(db.serverRefKey, crypt));
         // Avant `buildApp` : aucun service ni aucune requête ne doit voir des lignes à moitié reprises.
         await runDataSteps(db, moduleDataSteps(crypt));
+        await convertHeldCells(db, crypt, moduleClientCells());
     } catch (e) {
         logger.fatal((e as Error).message);
         process.exit(1);

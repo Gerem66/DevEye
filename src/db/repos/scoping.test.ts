@@ -420,6 +420,7 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             setWrapped: { args: [1, 1, 'K1'] },
             setRecoveryCopy: { args: [1, 1, null] },
             hold: { args: [1, 1, 'scellé'] },
+            lose: { args: [1, 1] },
             remove: { args: [1, 1] }
         }
     },
@@ -563,7 +564,8 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             purgeLogsOf: { args: [[1]] },
             purgeOrphanLogsNaming: { args: ['p', 0] },
             purgeSignupsLike: { args: ['%x%'] },
-            ageTestAccount: { args: [1, 'h'] }
+            ageTestAccount: { args: [1, 'h'] },
+            plantTestVaultEntry: { args: [1, 2, 'c'] }
         }
     }
 };

@@ -1,5 +1,17 @@
-import type { AuthParamsResponse } from '@deveye/types';
-import { authKey, newKdf, secretKeys, webCryptoProvider, type Argon2id } from '@deveye/types/crypto';
+import type { AuthParamsResponse, ClientKey, SecrecyStatus, WorkspaceClientKey } from '@deveye/types';
+import {
+    authKey,
+    cellCipher,
+    importHeldKey,
+    newClientKey,
+    newKdf,
+    openClientKey,
+    secretKeys,
+    webCryptoProvider,
+    type AesKey,
+    type Argon2id,
+    type CellCipher
+} from '@deveye/types/crypto';
 import type { KdfSpec, SecretKeys } from '@deveye/types/crypto';
 import argon2 from 'argon2';
 
@@ -50,3 +62,47 @@ export function deviceAuthKey(client: { api<T>(path: string): Promise<T> }, pass
 
 /** Une dérivation neuve, pour un secret qu'on s'apprête à poser. */
 export const freshKdf = (): KdfSpec => newKdf(deviceCrypto);
+
+type Send = <T>(command: string, input: unknown, opts?: { workspaceId?: number }) => Promise<T>;
+
+/**
+ * Le chiffre de l'étage navigateur d'une fonctionnalité, tel que l'appareil du
+ * compte le tient : sous les clés de l'espace partagé nommé, sinon sous celles
+ * du compte. Un compte chiffré par mot de passe ouvre les siennes par la clé
+ * qu'il en tire, et tire la première s'il n'en a pas.
+ */
+export async function deviceCellCipher(
+    send: Send,
+    password: string,
+    feature: string,
+    workspaceId?: number
+): Promise<CellCipher> {
+    const keys = new Map<number, AesKey>();
+    if (workspaceId !== undefined) {
+        const shared = await send<{ keys: WorkspaceClientKey[] }>('clientKeys.workspace', {}, { workspaceId });
+        for (const key of shared.keys) keys.set(key.kid, await importHeldKey(deviceCrypto, key.held));
+        const current = shared.keys.find((k) => k.state === 'current');
+        if (current) return cellCipher(deviceCrypto, feature, { current: current.kid, keys });
+    }
+    const mine = await send<{ userId: number; keys: ClientKey[] }>('clientKeys.mine', {});
+    const { status } = await send<{ status: SecrecyStatus }>('secrecy.status', {});
+    const kek = status.kdf?.scheme === 'session' ? (await deviceKeys(password, status.kdf)).kek : null;
+    for (const key of mine.keys) {
+        if (key.held !== null) keys.set(key.kid, await importHeldKey(deviceCrypto, key.held));
+        else if (key.wrapped !== null && kek) {
+            keys.set(
+                key.kid,
+                await openClientKey(deviceCrypto, { userId: mine.userId, kid: key.kid }, kek, key.wrapped)
+            );
+        }
+    }
+    let current = mine.keys.find((k) => k.state === 'current')?.kid;
+    if (current === undefined) {
+        if (!kek) throw new Error('Ce compte n’a pas de clé du navigateur, et rien pour en tirer une');
+        current = mine.keys.reduce((max, k) => Math.max(max, k.kid), 0) + 1;
+        const made = await newClientKey(deviceCrypto, { userId: mine.userId, kid: current }, kek);
+        await send('clientKeys.create', { kid: current, wrapped: made.wrapped });
+        keys.set(current, made.key);
+    }
+    return cellCipher(deviceCrypto, feature, { current, keys });
+}

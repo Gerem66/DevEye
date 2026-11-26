@@ -16,7 +16,9 @@ import type { FeatureManifest } from '@deveye/types/sdk';
 import type { z, ZodType } from 'zod';
 
 import { ws } from '@/api/ws';
+import { replaceCipherSource } from '@/keys/ciphers';
 import { resetWorkspace, syncWorkspacesFromServer } from '@/stores/workspace';
+import { paperCipherSource, type PaperCiphers } from './paperCipher';
 
 /**
  * Le serveur des tests de composants. Il ne remplace que la socket du
@@ -66,6 +68,12 @@ export interface FakeServer {
      * session le livre à la connexion. Sans cet appel, aucun espace n'est actif.
      */
     workspace(kind: WorkspaceKind): void;
+    /**
+     * L'étage navigateur du test : des cellules de papier (`paperCell`), que
+     * `clientCipher()` scelle et ouvre sans cryptographie. À régler avant le
+     * rendu : ce que le chiffre dit du serveur, et si l'onglet tient ses clés.
+     */
+    ciphers: PaperCiphers;
 }
 
 type Listener = (event: { data?: string; code?: number }) => void;
@@ -172,16 +180,22 @@ class FakeSocket {
  * commande est partie sans réponse ou si une réponse ne suivait pas son schéma.
  */
 export function fakeServer(): FakeServer {
+    const ciphers: PaperCiphers = { zeroKnowledge: false, held: true, asked: 0 };
+    let restoreCiphers = (): void => undefined;
+
     beforeEach(() => {
         answers = new Map(AT_OPENING);
         received = [];
         problems = [];
         resetWorkspace();
+        Object.assign(ciphers, { zeroKnowledge: false, held: true, asked: 0 });
+        restoreCiphers = replaceCipherSource(paperCipherSource(ciphers));
         globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
     });
 
     afterEach(() => {
         ws.close();
+        restoreCiphers();
         FakeSocket.open = null;
         assert.deepEqual(problems, [], 'le serveur des tests a relevé des imprévus');
     });
@@ -193,6 +207,7 @@ export function fakeServer(): FakeServer {
     return {
         on,
         calls,
+        ciphers,
         feature: (manifest) => {
             registerFeatureCommands(manifest.commands);
             return { on, calls };

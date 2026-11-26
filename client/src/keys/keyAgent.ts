@@ -1,6 +1,13 @@
 import { toHex, type AesKey, type CryptoProvider } from '@deveye/types/crypto';
 
-import { loadKeyring, StaleKekError, type KeyConnection, type Keyring } from './ring';
+import {
+    loadKeyring,
+    loadWorkspaceKeyring,
+    StaleKekError,
+    type KeyConnection,
+    type Keyring,
+    type WorkspaceKeyring
+} from './ring';
 
 /** D'où l'onglet tient ses clés : du mot de passe saisi ici, d'un autre onglet, ou du serveur qui les garde. */
 export type KeySource = 'password' | 'tab' | 'server';
@@ -34,6 +41,13 @@ export interface KeyAgent {
      * passe, ou l'invite redemande le mot de passe (et lève son annulation).
      */
     keyring(): Promise<Keyring>;
+    /**
+     * Les mêmes, sans jamais rien demander : `null` quand il faudrait le mot de
+     * passe. Pour ce qui se relit sur le geste de quelqu'un d'autre.
+     */
+    peek(): Promise<Keyring | null>;
+    /** Les clés d'un espace partagé de l'instance active, que le serveur garde : rien à demander. */
+    workspaceKeyring(workspaceId: number): Promise<WorkspaceKeyring>;
     /**
      * Relit les clés du compte avec ce que l'onglet tient déjà : après un geste
      * qui les a changées sur le serveur (un code de récupération posé, une clé
@@ -81,6 +95,7 @@ const HAND_OFF_WAIT_MS = 250;
  */
 export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
     const slots = new Map<number | null, Slot>();
+    const shared = new Map<string, Promise<WorkspaceKeyring>>();
     const listeners = new Set<() => void>();
     const asking = new Map<string, (kek: AesKey) => void>();
     /** « À chaque action » : les clés qu'une saisie vient d'ouvrir, pour la seule demande qui l'attendait. */
@@ -185,6 +200,31 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
             opening = { instanceId, task };
             return task;
         },
+        async peek() {
+            const instanceId = deps.activeInstance();
+            const slot = slots.get(instanceId);
+            if (slot) return slot.held.ring;
+            const held = await loadKeyring(await deps.provider(), connection(instanceId), null);
+            if (!held) return null;
+            slots.set(instanceId, { held: { ring: held, source: 'server' }, kek: null });
+            emit();
+            return held;
+        },
+        workspaceKeyring(workspaceId) {
+            const instanceId = deps.activeInstance();
+            const id = `${instanceId}:${workspaceId}`;
+            let task = shared.get(id);
+            if (!task) {
+                task = (async () => {
+                    const ring = await loadWorkspaceKeyring(await deps.provider(), connection(instanceId), workspaceId);
+                    if (!ring) throw new Error('Cet espace n’a pas de clés à lui.');
+                    return ring;
+                })();
+                shared.set(id, task);
+                task.catch(() => shared.delete(id));
+            }
+            return task;
+        },
         async refresh(instanceId) {
             const slot = slots.get(instanceId);
             if (!slot) return;
@@ -201,8 +241,10 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
             emit();
         },
         forget(instanceId) {
-            if (instanceId === undefined) slots.clear();
-            else slots.delete(instanceId);
+            if (instanceId === undefined) {
+                slots.clear();
+                shared.clear();
+            } else slots.delete(instanceId);
             passing = null;
             emit();
         },

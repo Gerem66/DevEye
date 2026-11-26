@@ -48,7 +48,9 @@ export function memoryClientKeys(): {
             return true;
         },
         async retireOthers(userId, kid) {
-            for (const row of users) if (row.user_id === userId && row.kid !== kid) row.state = 'retiring';
+            for (const row of users) {
+                if (row.user_id === userId && row.kid !== kid && row.state !== 'lost') row.state = 'retiring';
+            }
         },
         async setWrapped(userId, kid, wrapped) {
             const row = mine(userId, kid);
@@ -61,6 +63,10 @@ export function memoryClientKeys(): {
         async hold(userId, kid, escrow) {
             const row = mine(userId, kid);
             if (row) Object.assign(row, { escrow, wrapped: null, recovery_wrapped: null });
+        },
+        async lose(userId, kid) {
+            const row = mine(userId, kid);
+            if (row) Object.assign(row, { state: 'lost', wrapped: null, recovery_wrapped: null, escrow: null });
         },
         async remove(userId, kid) {
             const at = users.findIndex((r) => r.user_id === userId && r.kid === kid);

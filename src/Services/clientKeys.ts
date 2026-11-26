@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import type { ClientKey, WorkspaceClientKey } from '@deveye/types';
 
 import type { Database } from '@/db';
-import type { UserClientKeyRow } from '@/db/repos/clientKeys';
+import type { ClientKeyState, UserClientKeyRow } from '@/db/repos/clientKeys';
 import { FeatureError } from '@/features/_define';
 import type Encryption from './Encryption';
 import { userClientKeyContext, workspaceClientKeyContext } from './sealContexts';
@@ -36,7 +36,11 @@ function covers(expected: readonly UserClientKeyRow[], sent: readonly { kid: num
 
 const nextKid = (rows: readonly { kid: number }[]): number => rows.reduce((max, r) => Math.max(max, r.kid), 0) + 1;
 
-function toClientKey(crypt: Encryption, row: UserClientKeyRow): ClientKey {
+/** Les clés qui servent encore : une clé perdue ne se remet à personne. */
+const usable = (rows: readonly UserClientKeyRow[]): (UserClientKeyRow & { state: ClientKeyState })[] =>
+    rows.filter((r): r is UserClientKeyRow & { state: ClientKeyState } => r.state !== 'lost');
+
+function toClientKey(crypt: Encryption, row: UserClientKeyRow & { state: ClientKeyState }): ClientKey {
     let held: string | null = null;
     if (row.escrow !== null) {
         const key = crypt.openFor('client-key', row.escrow, userClientKeyContext(row.id));
@@ -75,7 +79,7 @@ export async function listClientKeys(
         raw.fill(0);
         rows = await db.userClientKeys.list(userId);
     }
-    return rows.map((row) => toClientKey(crypt, row));
+    return usable(rows).map((row) => toClientKey(crypt, row));
 }
 
 /** Une clé neuve que l'appareil vient de tirer : elle devient la courante, les autres passent en retrait. */
@@ -133,7 +137,7 @@ export async function holdClientKeys(
  * Le mot de passe est perdu, le code de récupération a servi. Une clé qui
  * avait sa copie sous ce code revient sous le nouveau mot de passe et le
  * nouveau code. Une clé sans copie n'a plus rien qui l'ouvre : elle est
- * retirée, et ce qu'elle scellait est perdu.
+ * perdue, avec ce qu'elle scellait, et son rang ne sera pas redonné.
  */
 export async function restoreClientKeys(
     db: Database,
@@ -148,7 +152,7 @@ export async function restoreClientKeys(
         await db.userClientKeys.setRecoveryCopy(userId, key.kid, key.recoveryWrapped);
     }
     const lost = rows.filter((r) => r.recovery_wrapped === null);
-    for (const row of lost) await db.userClientKeys.remove(userId, row.kid);
+    for (const row of lost) await db.userClientKeys.lose(userId, row.kid);
     return { lost: lost.length };
 }
 

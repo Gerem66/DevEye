@@ -153,9 +153,9 @@ function harness(options: {
                 const row = clientKeys.find((k) => k.user_id === userId && k.kid === kid);
                 if (row) row.recovery_wrapped = copy;
             },
-            remove: async (userId: number, kid: number) => {
-                const at = clientKeys.findIndex((k) => k.user_id === userId && k.kid === kid);
-                if (at >= 0) clientKeys.splice(at, 1);
+            lose: async (userId: number, kid: number) => {
+                const row = clientKeys.find((k) => k.user_id === userId && k.kid === kid);
+                if (row) Object.assign(row, { state: 'lost', wrapped: null, recovery_wrapped: null, escrow: null });
             }
         },
         passwordResets: {
@@ -383,10 +383,13 @@ describe('la réinitialisation du mot de passe', () => {
             keys.unwrapWithRecoverySessionKey(rewrapped, Buffer.from(device.recovery.sessionKey, 'base64url'))
         );
 
-        // La clé qui avait sa copie s'ouvre sous le nouveau mot de passe : c'est la même. L'autre est perdue.
+        // La clé qui avait sa copie s'ouvre sous le nouveau mot de passe : c'est la même. L'autre est perdue, son rang gardé.
         assert.deepEqual(
-            h.clientKeys.map((k) => k.kid),
-            [1]
+            h.clientKeys.map((k) => [k.kid, k.state, k.wrapped !== null]),
+            [
+                [1, 'retiring', true],
+                [2, 'lost', false]
+            ]
         );
         const restored = await openClientKey(
             deviceCrypto,
@@ -482,7 +485,10 @@ describe('la réinitialisation du mot de passe', () => {
         assert.deepEqual(keys.unwrapWithSessionKey(rewrapped, Buffer.from(next.sessionKey, 'base64url')), dek);
         // Le compte repart sous un code que son appareil a tiré.
         assert.equal(keys.recoveryKdfOf(rewrapped)?.scheme, 'session');
-        assert.deepEqual(h.clientKeys, []);
+        assert.deepEqual(
+            h.clientKeys.map((k) => [k.state, k.wrapped, k.recovery_wrapped]),
+            [['lost', null, null]]
+        );
     });
 
     it('prévient un compte chiffré sans code qu’il ne peut pas être réinitialisé', async () => {

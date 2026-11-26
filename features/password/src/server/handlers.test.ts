@@ -2,25 +2,19 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { z, ZodType } from 'zod';
 
-import {
-    passwordAdd,
-    passwordCount,
-    passwordDelete,
-    passwordEdit,
-    passwordGet,
-    passwordList
-} from '../contracts/commands';
+import { passwordAdd, passwordCount, passwordDelete, passwordEdit, passwordList } from '../contracts/commands';
 import type { PasswordRow } from '../contracts/domain';
 import { FeatureError, type SdkFeatureContext } from '@deveye/types/sdk/server';
-import { createTestContext } from '@deveye/types/sdk/testing';
+import { createTestContext, paperCell, readPaperCell } from '@deveye/types/sdk/testing';
 
 import { passwordHandlers } from './handlers';
 import type { PasswordRepo } from './repo';
 
 /**
- * Ce qui se vérifie ici ne lève nulle part ailleurs : la liste ne rend jamais un
- * mot de passe, seule `password.get` le rend et seulement déverrouillée, et le
- * compte de la carte d'accueil répond même verrouillé.
+ * Ce qui se vérifie ici ne lève nulle part ailleurs : le serveur range la
+ * cellule que le navigateur a scellée et n'en accepte aucune autre forme, une
+ * session scellée ne liste ni n'écrit, et le compte de la carte d'accueil
+ * répond même verrouillé.
  */
 
 /** Le handler d'un contrat, typé par ce contrat (le registre est hétérogène). */
@@ -78,51 +72,73 @@ function fakeRepo(): FakeRepo {
     };
 }
 
-const ENTRY = {
+const ENTRY = JSON.stringify({
     category: 'Web',
     service: 'GitHub',
     email: 'gerem@example.com',
     password: 's3cret',
-    status: 'active' as const
-};
+    status: 'active'
+});
 
-/** Le refus attendu d'une session scellée : `locked`, et rien d'autre. */
-function isLocked(e: unknown): boolean {
-    return e instanceof FeatureError && e.code === 'locked';
-}
+const refused = (code: string) => (e: unknown) => e instanceof FeatureError && e.code === code;
 
-describe('password.list', () => {
-    it('rend les entrées masquées, jamais le mot de passe', async () => {
+describe('password.add / password.list', () => {
+    it('range la cellule telle qu’elle arrive, et la rend telle quelle', async () => {
         const repo = fakeRepo();
         const ctx = createTestContext({ repo });
-        await handlerFor(passwordAdd)(ctx, { entry: ENTRY });
-        await handlerFor(passwordAdd)(ctx, { entry: { ...ENTRY, service: 'Sans secret', password: '' } });
+        const sealed = paperCell(ENTRY);
+
+        const added = await handlerFor(passwordAdd)(ctx, { sealed });
+        assert.equal(added.passwordId, 1);
+        assert.equal(repo.rows[0].content, sealed);
+        assert.equal(ctx.recorded.audits[0].action, 'password.create');
 
         const listed = await handlerFor(passwordList)(ctx, {});
-        assert.equal(listed.entries.length, 2);
-        assert.equal(listed.entries[0].service, 'GitHub');
-        assert.equal(listed.entries[0].password, '');
-        // Le masque dit qu'un secret existe, sans le montrer ; une entrée
-        // vraiment vide se distingue d'une entrée masquée.
-        assert.equal(listed.entries[0].hasPassword, true);
-        assert.equal(listed.entries[1].hasPassword, false);
-        assert.ok(!JSON.stringify(listed).includes('s3cret'));
+        assert.deepEqual(listed.entries, [{ id: 1, sealed }]);
+        assert.equal(readPaperCell(listed.entries[0].sealed ?? ''), ENTRY);
+    });
+
+    it('refuse ce qui n’est pas une cellule, et une cellule d’une clé qui n’est plus la courante', async () => {
+        const repo = fakeRepo();
+        const ctx = createTestContext({ repo, clientKid: 2 });
+
+        await assert.rejects(handlerFor(passwordAdd)(ctx, { sealed: ENTRY }), refused('validation'));
+        await assert.rejects(handlerFor(passwordAdd)(ctx, { sealed: paperCell(ENTRY, 1) }), refused('conflict'));
+        assert.equal(repo.rows.length, 0);
+
+        await handlerFor(passwordAdd)(ctx, { sealed: paperCell(ENTRY, 2) });
+        assert.equal(repo.rows.length, 1);
+    });
+
+    it('rend sans contenu une entrée restée sous l’étage de session, que l’hôte n’a pas encore convertie', async () => {
+        const repo = fakeRepo();
+        const ctx = createTestContext({ repo });
+        await repo.create({ userId: 1, workspaceId: ctx.workspaceId, content: 'blob-de-l-etage-de-session' });
+
+        const listed = await handlerFor(passwordList)(ctx, {});
+        assert.deepEqual(listed.entries, [{ id: 1, sealed: null }]);
     });
 });
 
 describe('le verrou', () => {
-    it("refuse la liste et la lecture sur une session scellée, avec le code que l'invite attend", async () => {
+    it('refuse la liste et les écritures sur une session scellée, avec le code que l’invite attend', async () => {
         const repo = fakeRepo();
-        const added = await handlerFor(passwordAdd)(createTestContext({ repo }), { entry: ENTRY });
+        const added = await handlerFor(passwordAdd)(createTestContext({ repo }), { sealed: paperCell(ENTRY) });
 
         const locked = createTestContext({ repo, unlocked: false });
-        await assert.rejects(handlerFor(passwordList)(locked, {}), isLocked);
-        await assert.rejects(handlerFor(passwordGet)(locked, { passwordId: added.entry.id }), isLocked);
+        await assert.rejects(handlerFor(passwordList)(locked, {}), refused('locked'));
+        await assert.rejects(handlerFor(passwordAdd)(locked, { sealed: paperCell(ENTRY) }), refused('locked'));
+        await assert.rejects(
+            handlerFor(passwordEdit)(locked, { passwordId: added.passwordId, sealed: paperCell('autre') }),
+            refused('locked')
+        );
+        assert.equal(repo.rows.length, 1);
+        assert.equal(readPaperCell(repo.rows[0].content), ENTRY);
     });
 
     it('compte quand même : la carte d’accueil ne dépend pas du mot de passe', async () => {
         const repo = fakeRepo();
-        await handlerFor(passwordAdd)(createTestContext({ repo }), { entry: ENTRY });
+        await handlerFor(passwordAdd)(createTestContext({ repo }), { sealed: paperCell(ENTRY) });
 
         const locked = createTestContext({ repo, unlocked: false });
         assert.deepEqual(await handlerFor(passwordCount)(locked, {}), { count: 1 });
@@ -133,43 +149,27 @@ describe('le verrou', () => {
     });
 });
 
-describe('password.add / password.get', () => {
-    it("chiffre la charge par le cipher gardé et rend l'entrée en clair", async () => {
-        const repo = fakeRepo();
-        const ctx = createTestContext({ repo });
-
-        const added = await handlerFor(passwordAdd)(ctx, { entry: ENTRY });
-        assert.equal(added.entry.id, 1);
-        assert.equal(added.entry.password, 's3cret');
-        // Le harnais chiffre à l'identité : la charge doit être passée par le
-        // cipher, en JSON, jamais posée en clair dans une colonne à part.
-        assert.deepEqual(JSON.parse(repo.rows[0].content), ENTRY);
-        assert.equal(ctx.recorded.audits.length, 1);
-        assert.equal(ctx.recorded.audits[0].action, 'password.create');
-
-        const read = await handlerFor(passwordGet)(ctx, { passwordId: added.entry.id });
-        assert.deepEqual(read.entry, { id: 1, ...ENTRY });
-        await assert.rejects(handlerFor(passwordGet)(ctx, { passwordId: 99 }), /not found/i);
-    });
-});
-
 describe('password.edit', () => {
-    it("remplace la charge, et la relecture la rend telle qu'écrite", async () => {
+    it('remplace la cellule, dans son espace seulement', async () => {
         const repo = fakeRepo();
         const ctx = createTestContext({ repo });
-        const added = await handlerFor(passwordAdd)(ctx, { entry: ENTRY });
+        const added = await handlerFor(passwordAdd)(ctx, { sealed: paperCell(ENTRY) });
 
-        const edited = await handlerFor(passwordEdit)(ctx, {
-            entry: { ...ENTRY, id: added.entry.id, password: 'n3w', status: 'inactive' }
-        });
-        assert.equal(edited.entry.password, 'n3w');
-        assert.equal(edited.entry.status, 'inactive');
-
-        const read = await handlerFor(passwordGet)(ctx, { passwordId: added.entry.id });
-        assert.equal(read.entry.password, 'n3w');
+        const next = paperCell('{"password":"n3w"}');
+        const edited = await handlerFor(passwordEdit)(ctx, { passwordId: added.passwordId, sealed: next });
+        assert.equal(edited.passwordId, added.passwordId);
+        assert.equal(repo.rows[0].content, next);
         assert.equal(ctx.recorded.audits.at(-1)?.action, 'password.edit');
 
-        await assert.rejects(handlerFor(passwordEdit)(ctx, { entry: { ...ENTRY, id: 99 } }), /not found/i);
+        await assert.rejects(handlerFor(passwordEdit)(ctx, { passwordId: 99, sealed: next }), /not found/i);
+        await assert.rejects(
+            handlerFor(passwordEdit)(createTestContext({ repo, workspaceId: 7 }), {
+                passwordId: added.passwordId,
+                sealed: paperCell('ailleurs')
+            }),
+            /not found/i
+        );
+        assert.equal(repo.rows[0].content, next);
     });
 });
 
@@ -177,14 +177,14 @@ describe('password.delete', () => {
     it("retire la ligne, et le compte suit ; une seconde suppression n'a plus rien à retirer", async () => {
         const repo = fakeRepo();
         const ctx = createTestContext({ repo });
-        const added = await handlerFor(passwordAdd)(ctx, { entry: ENTRY });
+        const added = await handlerFor(passwordAdd)(ctx, { sealed: paperCell(ENTRY) });
 
-        const removed = await handlerFor(passwordDelete)(ctx, { passwordId: added.entry.id });
-        assert.equal(removed.passwordId, added.entry.id);
+        const removed = await handlerFor(passwordDelete)(ctx, { passwordId: added.passwordId });
+        assert.equal(removed.passwordId, added.passwordId);
         assert.equal(repo.rows.length, 0);
         assert.deepEqual(await handlerFor(passwordCount)(ctx, {}), { count: 0 });
         assert.equal(ctx.recorded.audits.at(-1)?.action, 'password.delete');
 
-        await assert.rejects(handlerFor(passwordDelete)(ctx, { passwordId: added.entry.id }), /not found/i);
+        await assert.rejects(handlerFor(passwordDelete)(ctx, { passwordId: added.passwordId }), /not found/i);
     });
 });

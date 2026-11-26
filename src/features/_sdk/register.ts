@@ -31,6 +31,7 @@ import {
     normaliseDomainHost,
     readModuleEnv,
     sealedColumnsProblem,
+    clientCellsProblem,
     type ItemTier,
     type ItemTreeRows,
     type ModuleEnvSpec,
@@ -67,6 +68,7 @@ import type Encryption from '@/Services/Encryption';
 import { createOpenCipher } from '@/Services/SecureStore';
 import type { CoverageModule } from '@/Services/accountExport/coverage';
 import { sealTargets, type SealTarget } from '@/Services/sealTargets';
+import type { ClientCell } from '@/Services/clientTier';
 import type { ExportModule } from '@/Services/accountExport/run';
 import { moduleRefKeys, serverKeysOf } from './host';
 import { createSdkContext, ORIGINS } from './context';
@@ -192,6 +194,8 @@ export function registerModules(installed: readonly InstalledFeatureModule[]): v
         // serait ré-emballée sous l'étiquette de ce module.
         const sealedProblem = sealedColumnsProblem(mod.server);
         if (sealedProblem) throw new Error(`Module « ${manifest.id} » : ${sealedProblem}`);
+        const cellsProblem = clientCellsProblem(mod.server);
+        if (cellsProblem) throw new Error(`Module « ${manifest.id} » : ${cellsProblem}`);
         const debugProblem = debugEntriesProblem(mod);
         if (debugProblem) throw new Error(`Module « ${manifest.id} » : ${debugProblem}`);
         if (manifest.accountEntry?.signupHint) {
@@ -549,7 +553,28 @@ export function moduleAccountExports(db: Database, crypt: Encryption): ExportMod
     }));
 }
 
-/** La déclaration d'export de chaque module, pour le contrôle du boot. */
+/** Les cellules de l'étage navigateur que les modules déclarent, dans l'ordre d'installation. */
+export function moduleClientCells(): ClientCell[] {
+    return MODULES.flatMap((mod) =>
+        (mod.server.clientTier?.cells ?? []).map((cell) => ({ ...cell, feature: mod.manifest.id }))
+    );
+}
+
+/**
+ * Où l'archive d'un export range la table d'une cellule, sous le dossier de
+ * son espace : ce que le fichier compagnon reprend pour s'y retrouver.
+ */
+export function clientCellExportPath(cell: ClientCell): { folder: string; file: string; json: boolean } {
+    const mod = BY_ID.get(cell.feature);
+    const fate = mod?.server.accountExport?.tables[cell.table];
+    const table = typeof fate === 'object' && !('skip' in fate) ? fate : null;
+    return {
+        folder: mod?.manifest.label ?? cell.feature,
+        file: table?.file ?? `${cell.table}.json`,
+        json: table?.json?.includes(cell.column) ?? false
+    };
+}
+
 /** Les colonnes scellées du socle et des modules enregistrés : ce que le contrôle au boot relit. */
 export function installedSealTargets(): SealTarget[] {
     return sealTargets(MODULES);

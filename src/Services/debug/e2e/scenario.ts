@@ -7,6 +7,7 @@ import { maintenance } from '@/Services/maintenance';
 import type { Mailer } from '@/Services/mailer';
 import type { TestSession } from './accounts';
 import type { TestClient } from './client';
+import { deviceCellCipher } from './device';
 import type { TestIdentity } from './identity';
 import type { Ledger } from './ledger';
 import type { Mailbox } from './mailbox';
@@ -98,7 +99,7 @@ export async function waitFor<T>(
 const moduleContexts = new WeakMap<E2eContext, SdkE2eContext>();
 
 /** Ce qu'une étape de module reçoit : le contexte du SDK, bâti sur celui de l'essai et stable d'une étape à l'autre. */
-function sdkContextOf(ctx: E2eContext, repo: unknown): SdkE2eContext {
+function sdkContextOf(ctx: E2eContext, featureId: string, repo: unknown): SdkE2eContext {
     let sdk = moduleContexts.get(ctx);
     if (sdk) return sdk;
     const [account] = ctx.accounts;
@@ -119,6 +120,13 @@ function sdkContextOf(ctx: E2eContext, repo: unknown): SdkE2eContext {
         waitFor: (probe, opts) => waitFor(probe, ctx.signal, opts),
         defer: (label, undo) => ctx.ledger.defer(label, undo),
         state: ctx.state,
+        clientCipher: (opts) =>
+            deviceCellCipher(
+                (command, input, o) => account.client.send(command, input, o),
+                account.password,
+                featureId,
+                opts?.workspaceId
+            ),
         repo,
         origins: ctx.deps.origins,
         signal: ctx.signal
@@ -143,7 +151,7 @@ export function fromModule(featureId: string, label: string, scenario: SdkE2eSce
         steps: scenario.steps.map((step) => ({
             label: step.label,
             timeoutMs: step.timeoutMs,
-            run: (ctx) => step.run(sdkContextOf(ctx, repo))
+            run: (ctx) => step.run(sdkContextOf(ctx, featureId, repo))
         }))
     };
 }

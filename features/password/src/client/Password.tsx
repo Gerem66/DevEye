@@ -17,15 +17,26 @@ import {
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import type { FeatureViewProps } from '@deveye/types/sdk/client';
-import type { PasswordEntry, PasswordEntryMasked } from '../contracts/domain';
+import type { PasswordEntry } from '../contracts/domain';
 
 import { api } from './api';
+import { maskEntry, openEntry, openVault, sealEntry, type RowPassword } from './entries';
 import LoadingTable from './loadingTable';
-import PasswordRow, { type RowPassword } from './passwordRow';
+import PasswordRow from './passwordRow';
 import { PasswordPopupAdd, type PopupResult } from './popups-add-password';
 import styles from './style.module.css';
 
 const COPY_FAILED = 'Impossible de copier le mot de passe.';
+const OPEN_FAILED = 'Cette entrée ne s’ouvre pas avec les clés de ce navigateur.';
+
+/** Ce que la liste n'a pas pu montrer, et ce que le serveur sait lire du coffre. */
+interface VaultState {
+    unreadable: number;
+    waiting: number;
+    zeroKnowledge: boolean;
+}
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n > 1 ? many : one}`;
 
 function Password({ closeFeature }: FeatureViewProps) {
     // L'espace borne le coffre ; son changement recharge la liste.
@@ -34,6 +45,9 @@ function Password({ closeFeature }: FeatureViewProps) {
     const [loaded, setLoaded] = useState(false);
     const [search, setSearch] = useState('');
     const [allPasswords, setAllPasswords] = useState<RowPassword[]>([]);
+    const [vault, setVault] = useState<VaultState | null>(null);
+    /** La cellule de chaque entrée listée : ce qu'un geste rouvre pour en tirer le mot de passe. */
+    const cells = useRef(new Map<number, string>());
     const [actionError, setActionError] = useState<ErrorNoteInput | null>(null);
     const [loadError, setLoadError] = useState<ErrorNoteInput | null>(null);
     /** L'entrée ouverte dans le formulaire : le niveau profond du coffre. */
@@ -49,8 +63,17 @@ function Password({ closeFeature }: FeatureViewProps) {
         if (reloadRef.current) return reloadRef.current;
         const task = (async () => {
             try {
+                // Le chiffre d'abord : c'est lui qui demande le mot de passe à un onglet sans clés.
+                const cipher = await api.clientCipher();
                 const res = await withSecrecy(() => api.send('password.list', {}));
-                setAllPasswords(res.entries);
+                const opened = await openVault(cipher, res.entries);
+                cells.current = opened.sealed;
+                setAllPasswords(opened.entries);
+                setVault({
+                    unreadable: opened.unreadable,
+                    waiting: opened.waiting,
+                    zeroKnowledge: cipher.zeroKnowledge
+                });
                 setLoadError(null);
             } catch (e) {
                 // L'invite refermée sans mot de passe (`UnlockCancelledError`) :
@@ -72,6 +95,8 @@ function Password({ closeFeature }: FeatureViewProps) {
     useEffect(() => {
         setLoaded(false);
         setAllPasswords([]);
+        cells.current = new Map();
+        setVault(null);
         setActionError(null);
         setLoadError(null);
         void reload();
@@ -96,30 +121,34 @@ function Password({ closeFeature }: FeatureViewProps) {
         if (!unlocked) {
             setLoaded(false);
             setAllPasswords([]);
+            cells.current = new Map();
             setActionError(null);
         }
         void reload();
     }, [enabled, unlocked, reload]);
 
     /**
-     * Sans `withSecrecy`, délibérément : relire la liste sur une session
-     * reverrouillée renverrait `locked`, et une invite déclenchée par le geste
-     * de quelqu'un d'autre n'a pas de sens. On garde ce qui est à l'écran, et
-     * seule une vraie panne se dit.
+     * Sans invite, délibérément : relire la liste sur une session reverrouillée
+     * renverrait `locked`, et une invite déclenchée par le geste de quelqu'un
+     * d'autre n'a pas de sens. Sans les clés en main, on garde ce qui est à
+     * l'écran, et seule une vraie panne se dit.
      */
     const listVersion = useResourceVersion('password.list');
     useEffect(() => {
         if (listVersion === 0) return;
         let cancelled = false;
-        void api
-            .send('password.list', {})
-            .then((res) => {
-                if (!cancelled) setAllPasswords(res.entries);
-            })
-            .catch((e: unknown) => {
-                const note = errorNote(e, 'Les mots de passe n’ont pas pu être relus.');
-                if (!cancelled && note.code !== 'locked') setLoadError(note);
-            });
+        void (async () => {
+            const cipher = await api.peekClientCipher();
+            if (!cipher) return;
+            const opened = await openVault(cipher, (await api.send('password.list', {})).entries);
+            if (cancelled) return;
+            cells.current = opened.sealed;
+            setAllPasswords(opened.entries);
+            setVault({ unreadable: opened.unreadable, waiting: opened.waiting, zeroKnowledge: cipher.zeroKnowledge });
+        })().catch((e: unknown) => {
+            const note = errorNote(e, 'Les mots de passe n’ont pas pu être relus.');
+            if (!cancelled && note.code !== 'locked') setLoadError(note);
+        });
         return () => {
             cancelled = true;
         };
@@ -135,7 +164,7 @@ function Password({ closeFeature }: FeatureViewProps) {
      * freshly saved password is never left in clear in the table.
      */
     const upsertMasked = useCallback((entry: PasswordEntry) => {
-        const masked: PasswordEntryMasked = { ...entry, password: '', hasPassword: entry.password !== '' };
+        const masked = maskEntry(entry);
         setAllPasswords((prev) => {
             const exists = prev.some((p) => p.id === masked.id);
             return exists ? prev.map((p) => (p.id === masked.id ? masked : p)) : [...prev, masked];
@@ -143,36 +172,46 @@ function Password({ closeFeature }: FeatureViewProps) {
     }, []);
 
     /** Mask a revealed entry back to its masked form. */
-    const maskEntry = useCallback((id: number) => {
+    const hideEntry = useCallback((id: number) => {
         setAllPasswords((prev) =>
             prev.map((p) => (p.id === id ? { ...p, password: '', hasPassword: p.password !== '' } : p))
         );
+    }, []);
+
+    /**
+     * Rouvre la cellule d'une entrée listée, avec un chiffre demandé pour ce
+     * geste : un compte qui redonne son mot de passe à chaque action le redonne
+     * ici. Lève quand la cellule ne s'ouvre pas.
+     */
+    const reopen = useCallback(async (id: number): Promise<PasswordEntry> => {
+        const sealed = cells.current.get(id);
+        const entry = sealed === undefined ? null : await openEntry(await api.clientCipher(), id, sealed);
+        if (!entry) throw new Error(OPEN_FAILED);
+        return entry;
     }, []);
 
     const getPassword = useCallback(
         async (id: number) => {
             setActionError(null);
             try {
-                const res = await withSecrecy(() => api.send('password.get', { passwordId: id }));
-                replaceEntry(res.entry);
+                replaceEntry(await reopen(id));
             } catch (e) {
                 setActionError(errorNote(e, 'Impossible de récupérer le mot de passe.'));
             }
         },
-        [workspaceId, replaceEntry]
+        [workspaceId, replaceEntry, reopen]
     );
 
     /**
-     * Fetch the clear password and copy it to the clipboard WITHOUT revealing it
-     * in the table. Same unlock/grace logic as a reveal. Returns true on success
-     * so the row can show its "copied" feedback.
+     * Open the entry and copy its password to the clipboard WITHOUT revealing it
+     * in the table. Same prompt logic as a reveal. Returns true on success so the
+     * row can show its "copied" feedback.
      */
     const copyPassword = useCallback(
         async (id: number): Promise<boolean> => {
             setActionError(null);
             try {
-                const res = await withSecrecy(() => api.send('password.get', { passwordId: id }));
-                if (await copyText(res.entry.password)) return true;
+                if (await copyText((await reopen(id)).password)) return true;
                 // Le presse-papiers refusé par le navigateur.
                 setActionError({ message: COPY_FAILED, code: 'forbidden' });
             } catch (e) {
@@ -180,7 +219,7 @@ function Password({ closeFeature }: FeatureViewProps) {
             }
             return false;
         },
-        [workspaceId]
+        [workspaceId, reopen]
     );
 
     const openEditPopup = useCallback(
@@ -191,10 +230,9 @@ function Password({ closeFeature }: FeatureViewProps) {
             if (id !== null) {
                 // Need the real entry (clear password) before editing.
                 try {
-                    const res = await withSecrecy(() => api.send('password.get', { passwordId: id }));
                     // Hand the clear entry to the edit popup ONLY, never write it
                     // into `allPasswords`, or the table would reveal the password.
-                    initial = res.entry;
+                    initial = await reopen(id);
                 } catch (e) {
                     setActionError(errorNote(e, 'Impossible de récupérer le mot de passe.'));
                     return;
@@ -209,6 +247,7 @@ function Password({ closeFeature }: FeatureViewProps) {
             if (result === 'delete' && id !== null) {
                 try {
                     await api.send('password.delete', { passwordId: id });
+                    cells.current.delete(id);
                     setAllPasswords((prev) => prev.filter((p) => p.id !== id));
                     invalidate('password.count');
                 } catch (e) {
@@ -219,22 +258,25 @@ function Password({ closeFeature }: FeatureViewProps) {
 
             if (typeof result === 'object') {
                 try {
+                    const { id: _omit, ...payload } = result;
+                    void _omit;
+                    const sealed = await sealEntry(await api.clientCipher(), payload);
                     if (id === null || result.id === 0) {
-                        const { id: _omit, ...entry } = result;
-                        void _omit;
-                        const res = await withSecrecy(() => api.send('password.add', { entry }));
-                        upsertMasked(res.entry);
+                        const res = await withSecrecy(() => api.send('password.add', { sealed }));
+                        cells.current.set(res.passwordId, sealed);
+                        upsertMasked({ id: res.passwordId, ...payload });
                         invalidate('password.count');
                     } else {
-                        const res = await withSecrecy(() => api.send('password.edit', { entry: result }));
-                        upsertMasked(res.entry);
+                        await withSecrecy(() => api.send('password.edit', { passwordId: id, sealed }));
+                        cells.current.set(id, sealed);
+                        upsertMasked({ id, ...payload });
                     }
                 } catch (e) {
                     setActionError(errorNote(e, 'Enregistrement impossible.'));
                 }
             }
         },
-        [workspaceId, upsertMasked]
+        [workspaceId, upsertMasked, reopen]
     );
 
     /** Categories grouped + filtered by search. */
@@ -258,14 +300,26 @@ function Password({ closeFeature }: FeatureViewProps) {
 
     const visibleCategories = Object.keys(categories).filter((c) => categories[c].length > 0);
 
-    // Le coffre n'est verrouillé par le mot de passe que dans un espace
-    // personnel dont le compte a activé le chiffrement par mot de passe.
-    const serverReadable =
+    // Le serveur ne garde aucune clé du coffre que dans un espace personnel
+    // dont le compte a activé le chiffrement par mot de passe.
+    const whoReads =
         workspace?.kind === 'shared'
             ? 'Coffre d’un espace partagé : ses membres y accèdent, et le serveur garde de quoi le lire.'
-            : enabled
-              ? null
-              : 'Le chiffrement par mot de passe n’est pas activé (Sécurité) : le serveur garde de quoi lire ce coffre.';
+            : !enabled
+              ? 'Le chiffrement par mot de passe n’est pas activé (Sécurité) : le serveur garde de quoi lire ce coffre.'
+              : vault === null
+                ? null
+                : vault.zeroKnowledge
+                  ? 'Chiffré dans ce navigateur : le serveur ne peut pas lire ce coffre.'
+                  : 'Ce coffre finit de passer sous la clé de ce navigateur : d’ici là, le serveur garde de quoi en lire une partie.';
+    const hidden = [
+        vault && vault.unreadable > 0
+            ? `${plural(vault.unreadable, 'entrée ne s’ouvre pas', 'entrées ne s’ouvrent pas')} avec les clés de ce navigateur : leur clé s’est perdue avec un mot de passe oublié.`
+            : null,
+        vault && vault.waiting > 0
+            ? `${plural(vault.waiting, 'entrée attend', 'entrées attendent')} encore d’être chiffrée${vault.waiting > 1 ? 's' : ''} par ce navigateur : reconnectez-vous, puis rouvrez le coffre.`
+            : null
+    ].filter((line): line is string => line !== null);
 
     return (
         <div className={styles.container}>
@@ -277,7 +331,12 @@ function Password({ closeFeature }: FeatureViewProps) {
                             {allPasswords.length} entrée{allPasswords.length !== 1 ? 's' : ''} enregistrée
                             {allPasswords.length !== 1 ? 's' : ''}
                         </p>
-                        {serverReadable && <p className={styles.subtitle}>{serverReadable}</p>}
+                        {whoReads && <p className={styles.subtitle}>{whoReads}</p>}
+                        {hidden.map((line) => (
+                            <p key={line} className={styles.subtitle}>
+                                {line}
+                            </p>
+                        ))}
                     </div>
                     <Button icon='plus' onClick={() => void openEditPopup(null)}>
                         Ajouter
@@ -324,7 +383,7 @@ function Password({ closeFeature }: FeatureViewProps) {
                                             password={password}
                                             onEdit={(id) => void openEditPopup(id)}
                                             onReveal={(id) => void getPassword(id)}
-                                            onMask={maskEntry}
+                                            onMask={hideEntry}
                                             onCopyPassword={copyPassword}
                                         />
                                     ))}

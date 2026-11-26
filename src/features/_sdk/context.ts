@@ -29,6 +29,7 @@ import { accountChanged } from './live';
 import { adminPending } from '@/Services/adminPending';
 import { safeFetch } from '@/Services/netFetch';
 import { cipherOfTier } from '@/Services/SecureStore';
+import { assertFresh, tierKeysOf } from '@/Services/clientTier';
 import { createQuota, quotaCounter } from './quota';
 import { createFeatureStore } from './store';
 
@@ -79,6 +80,9 @@ export function createSdkContext(
             guarded: ctx.secure
         }),
         cipher: (mode) => cipherOfTier(mode, { server: ctx.secure.open, session: ctx.secure }),
+        clientTier: {
+            assertFresh: async (blob) => assertFresh(await tierKeysOf(ctx.db, ctx.crypt, ctx.workspace), blob)
+        },
         deveye: createFacade({
             db: ctx.db,
             cipher: ctx.secure.open,

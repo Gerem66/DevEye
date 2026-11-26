@@ -628,6 +628,24 @@ export function cipherOfTier<C>(mode: string | undefined, ciphers: { server: C; 
 }
 
 /**
+ * L'étage de session d'un espace, sans session derrière, là où le serveur
+ * l'ouvre seul : un espace partagé, ou l'espace personnel d'un compte sans
+ * chiffrement par mot de passe. `null` quand seul le mot de passe l'ouvre.
+ */
+export async function createUngatedSessionCipher(
+    db: Database,
+    crypt: Encryption,
+    scope: WorkspaceKeyScope
+): Promise<Cipher | null> {
+    if (scope.kind === 'shared') return createOpenCipher(db, crypt, scope.id);
+    const keys = new SecretKeyService(db, crypt);
+    const row = await keys.ensureRow(scope.owner_user_id);
+    if (keys.isPasswordWrapped(row)) return null;
+    const dek = keys.resolveServerDek(row);
+    return new DekCipher(() => Promise.resolve(dek));
+}
+
+/**
  * L'étage ouvert d'un espace, sans session derrière : pour les tâches de fond
  * et pour servir un élément projeté depuis son espace d'origine. Seul cet étage
  * est atteignable ainsi : celui de session exige un déverrouillage.

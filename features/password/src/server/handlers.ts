@@ -1,76 +1,32 @@
-import {
-    passwordAdd,
-    passwordCount,
-    passwordDelete,
-    passwordEdit,
-    passwordGet,
-    passwordList
-} from '../contracts/commands';
+import { sealedKid } from '@deveye/types/crypto';
 import { defineSdkFeature, FeatureError } from '@deveye/types/sdk/server';
 
-import {
-    assertUnlocked,
-    encryptPayload,
-    toEntry,
-    toMaskedEntry,
-    tryDecryptPayload,
-    vaultCipher,
-    WRITE,
-    type Ctx
-} from './_shared';
+import { passwordAdd, passwordCount, passwordDelete, passwordEdit, passwordList } from '../contracts/commands';
+import { assertUnlocked, WRITE, type Ctx } from './_shared';
 
 /**
  * Coffre de mots de passe, scopé à l'espace actif : l'appartenance est déjà
  * vérifiée par le dispatcheur, les handlers filtrent sur `ctx.workspaceId`.
+ * Chaque entrée est une cellule que le navigateur a scellée : rien ici ne
+ * l'ouvre.
  */
 export const passwordHandlers = [
     defineSdkFeature({
         ...passwordList,
         handler: async (ctx: Ctx) => {
-            // When password-based encryption is on, listing needs the DEK. Surface a
-            // `locked` error (don't silently skip every row) so the client prompts.
             await assertUnlocked(ctx);
-            const cipher = vaultCipher(ctx);
             const rows = await ctx.repo.listByWorkspace(ctx.workspaceId);
-            // A single undecryptable row (a corrupt blob) must not break
-            // the whole list: skip it with a warning instead of failing the feature.
-            let skipped = 0;
-            const entries = (
-                await Promise.all(
-                    rows.map(async (r) => {
-                        const payload = await tryDecryptPayload(cipher, r.content);
-                        if (!payload) {
-                            skipped += 1;
-                            return null;
-                        }
-                        return toMaskedEntry(r.id, payload);
-                    })
-                )
-            ).filter((e): e is NonNullable<typeof e> => e !== null);
-            if (skipped > 0) {
-                ctx.logger.warn({ skipped, total: rows.length }, 'password.list: skipped undecryptable rows');
-            }
-            return { entries };
+            return {
+                entries: rows.map((row) => ({
+                    id: row.id,
+                    sealed: sealedKid(row.content) === null ? null : row.content
+                }))
+            };
         }
     }),
     defineSdkFeature({
         ...passwordCount,
-        handler: async (ctx: Ctx) => {
-            // Pure row count from clear metadata: no DEK, no unlock gate. This lets
-            // the dashboard widget show a number even when the store is locked.
-            return { count: await ctx.repo.countByWorkspace(ctx.workspaceId) };
-        }
-    }),
-    defineSdkFeature({
-        ...passwordGet,
-        handler: async (ctx: Ctx, input) => {
-            await assertUnlocked(ctx);
-            const row = await ctx.repo.findById(input.passwordId, ctx.workspaceId);
-            if (!row) throw new FeatureError('not_found', 'Password not found');
-            const payload = await tryDecryptPayload(vaultCipher(ctx), row.content);
-            if (!payload) throw new FeatureError('internal', 'Failed to decrypt password content');
-            return { entry: toEntry(row.id, payload) };
-        }
+        handler: async (ctx: Ctx) => ({ count: await ctx.repo.countByWorkspace(ctx.workspaceId) })
     }),
     defineSdkFeature({
         ...passwordAdd,
@@ -78,18 +34,18 @@ export const passwordHandlers = [
         access: WRITE,
         handler: async (ctx: Ctx, input) => {
             await assertUnlocked(ctx);
-            const content = await encryptPayload(vaultCipher(ctx), input.entry);
+            await ctx.clientTier.assertFresh(input.sealed);
             const row = await ctx.repo.create({
                 userId: ctx.userId,
                 workspaceId: ctx.workspaceId,
-                content
+                content: input.sealed
             });
             ctx.audit({
                 action: 'password.create',
                 description: 'Mot de passe enregistré',
                 metadata: { passwordId: row.id }
             });
-            return { entry: toEntry(row.id, input.entry) };
+            return { passwordId: row.id };
         }
     }),
     defineSdkFeature({
@@ -98,15 +54,15 @@ export const passwordHandlers = [
         access: WRITE,
         handler: async (ctx: Ctx, input) => {
             await assertUnlocked(ctx);
-            const content = await encryptPayload(vaultCipher(ctx), input.entry);
-            const updated = await ctx.repo.update(input.entry.id, ctx.workspaceId, content);
+            await ctx.clientTier.assertFresh(input.sealed);
+            const updated = await ctx.repo.update(input.passwordId, ctx.workspaceId, input.sealed);
             if (!updated) throw new FeatureError('not_found', 'Password not found');
             ctx.audit({
                 action: 'password.edit',
                 description: 'Mot de passe modifié',
-                metadata: { passwordId: input.entry.id }
+                metadata: { passwordId: input.passwordId }
             });
-            return { entry: toEntry(updated.id, input.entry) };
+            return { passwordId: input.passwordId };
         }
     }),
     defineSdkFeature({

@@ -7,7 +7,7 @@ import { authTransport, readAccessToken } from '@/auth/federation';
 import { verifyAccessToken } from '@/auth/jwt';
 import type { Database } from '@/db';
 import { ORIGINS } from '@/features/_sdk/context';
-import { moduleAccountExports, sdkQueryable } from '@/features/_sdk/register';
+import { moduleAccountExports, moduleClientCells, sdkQueryable } from '@/features/_sdk/register';
 import { logger } from '@/logger';
 import { accountExportedMail } from '@/Services/accountMails';
 import type { AuditLog } from '@/Services/AuditLog';
@@ -135,6 +135,7 @@ export async function accountExportRoutes(app: FastifyInstance, { db, crypt, aud
                             crypt,
                             q: exportQueryable(sdkQueryable(db.queryable)),
                             modules: moduleAccountExports(db, crypt),
+                            clientCells: moduleClientCells(),
                             instance: ORIGINS.app,
                             logger
                         },

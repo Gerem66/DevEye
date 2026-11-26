@@ -156,7 +156,7 @@ describe('les clés d’un compte au chiffrement par mot de passe', () => {
         await holdClientKeys(db, crypt, 7, []);
     });
 
-    it('après un oubli, une clé revient par sa copie, et celle qui n’en avait pas est retirée', async () => {
+    it('après un oubli, une clé revient par sa copie, et celle qui n’en avait pas est perdue sans rendre son rang', async () => {
         const { db } = setup();
         await listClientKeys(db, crypt, 7, false);
         await addWrappedClientKey(db, 7, { kid: 2, wrapped: K1('a'), recoveryWrapped: K1('r') });
@@ -172,6 +172,18 @@ describe('les clés d’un compte au chiffrement par mot de passe', () => {
             { ...(await listClientKeys(db, crypt, 7, true))[0], kid: 1, state: 'retiring', wrapped: null },
             { kid: 2, state: 'retiring', wrapped: K1('x'), held: null, recoveryCopy: true }
         ]);
+        // Ce que la clé 3 scellait porte encore son rang : la suivante ne le reprend pas.
+        await assert.rejects(addWrappedClientKey(db, 7, { kid: 3, wrapped: K1('c') }), stale);
+        await addWrappedClientKey(db, 7, { kid: 4, wrapped: K1('c') });
+        assert.deepEqual(
+            (await db.userClientKeys.list(7)).map((r) => [r.kid, r.state, r.wrapped !== null]),
+            [
+                [1, 'retiring', false],
+                [2, 'retiring', true],
+                [3, 'lost', false],
+                [4, 'current', true]
+            ]
+        );
     });
 });
 

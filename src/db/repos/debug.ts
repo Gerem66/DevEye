@@ -57,6 +57,12 @@ export interface DebugRepo {
      * le compte d'une personne.
      */
     ageTestAccount(userId: number, passwordHash: string): Promise<void>;
+    /**
+     * Pose dans le coffre d'un compte d'essai une entrée telle qu'un serveur
+     * d'avant l'étage navigateur l'écrivait, et rend son rang. Sans effet sur
+     * le compte d'une personne : 0.
+     */
+    plantTestVaultEntry(userId: number, workspaceId: number, content: string): Promise<number>;
 }
 
 /** La ligne d'un essai, jointe au compte qui l'a lancé. */
@@ -170,6 +176,15 @@ export function debugRepo(pool: Queryable): DebugRepo {
                 "UPDATE users SET password_hash = ?, auth_scheme = 'password' WHERE id = ? AND e2e_run IS NOT NULL",
                 [passwordHash, userId]
             );
+        },
+        async plantTestVaultEntry(userId, workspaceId, content) {
+            const r = await pool.query(
+                `INSERT INTO passwords (user_id, workspace_id, content)
+                 SELECT u.id, w.id, ? FROM users u JOIN workspaces w ON w.owner_user_id = u.id
+                  WHERE u.id = ? AND w.id = ? AND u.e2e_run IS NOT NULL`,
+                [content, userId, workspaceId]
+            );
+            return r.rowCount === 1 ? r.insertId : 0;
         }
     };
 }

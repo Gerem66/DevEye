@@ -11,6 +11,7 @@ import {
 import { listenerPortForHost } from '@/features/_sdk/register';
 import { maintenance } from '@/Services/maintenance';
 import type { TestSession } from './accounts';
+import { deviceCellCipher } from './device';
 import { check, waitFor, type E2eContext, type E2eScenario } from './scenario';
 
 /**
@@ -159,6 +160,14 @@ export function isolationScenario(
                         waitFor: (probe, opts) => waitFor(probe, ctx.signal, opts),
                         defer: (what, undo) => ctx.ledger.defer(what, undo),
                         state: ctx.state,
+                        // Les cellules d'une graine sont celles de l'espace partagé qu'elle remplit.
+                        clientCipher: (opts) =>
+                            deviceCellCipher(
+                                (command, input, o) => victim.client.send(command, input, o),
+                                victim.password,
+                                featureId,
+                                opts?.workspaceId ?? workspace.id
+                            ),
                         repo,
                         origins: ctx.deps.origins,
                         signal: ctx.signal,
