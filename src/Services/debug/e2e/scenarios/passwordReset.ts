@@ -22,7 +22,7 @@ import {
 } from '@deveye/types/crypto';
 
 import type { TestSession } from '../accounts';
-import { deviceCrypto, deviceKeys, freshKdf } from '../device';
+import { deviceAuthKey, deviceCrypto, deviceKeys, freshKdf } from '../device';
 import { check, expectRefusal, type E2eContext, type E2eScenario } from '../scenario';
 
 const RESET_SUBJECT = passwordResetMail('', '', false).subject;
@@ -82,7 +82,10 @@ async function mailedToken(ctx: E2eContext, account: TestSession): Promise<{ tok
 
 async function logIn(account: TestSession, password: string): Promise<LoginReply> {
     account.client.close();
-    return account.client.api<LoginReply>('/api/auth/login', { username: account.username, password });
+    return account.client.api<LoginReply>('/api/auth/login', {
+        username: account.username,
+        authKey: await deviceAuthKey(account.client, password)
+    });
 }
 
 /**
@@ -120,9 +123,15 @@ export const passwordReset: E2eScenario = {
                 const [account] = ctx.accounts;
                 const token = ctx.state.get('token') as string;
                 const password = newPassword();
-                await account.client.api('/api/auth/password-reset/complete', { token, password });
+                await account.client.api('/api/auth/password-reset/complete', {
+                    token,
+                    authKey: await deviceAuthKey(account.client, password)
+                });
                 await expectRefusal(
-                    account.client.api('/api/auth/password-reset/complete', { token, password: newPassword() }),
+                    account.client.api('/api/auth/password-reset/complete', {
+                        token,
+                        authKey: await deviceAuthKey(account.client, newPassword())
+                    }),
                     'not_found'
                 );
                 ctx.state.set('old', account.password);
@@ -253,7 +262,10 @@ export const passwordReset: E2eScenario = {
                     'Le lien ne rend pas la copie de la clé du navigateur'
                 );
                 await expectRefusal(
-                    account.client.api('/api/auth/password-reset/complete', { token, password: newPassword() }),
+                    account.client.api('/api/auth/password-reset/complete', {
+                        token,
+                        authKey: await deviceAuthKey(account.client, newPassword())
+                    }),
                     'validation'
                 );
                 if (who.recovery?.scheme !== 'session') return;
@@ -262,9 +274,10 @@ export const passwordReset: E2eScenario = {
                 await expectRefusal(
                     account.client.api('/api/auth/password-reset/complete', {
                         token,
-                        password: newPassword(),
+                        authKey: await deviceAuthKey(account.client, newPassword()),
                         recoverySessionKey: wrong.sessionKey,
                         kdfSalt: next.kdf.salt,
+                        sessionKey: next.keys.sessionKey,
                         newRecovery: { salt: next.kdf.salt, sessionKey: next.keys.sessionKey },
                         clientKeys: []
                     }),
@@ -290,9 +303,10 @@ export const passwordReset: E2eScenario = {
                 const nextRecovery = await fresh(normalizeRecoveryCode(code));
                 await account.client.api('/api/auth/password-reset/complete', {
                     token: ctx.state.get('token') as string,
-                    password,
+                    authKey: await deviceAuthKey(account.client, password),
                     recoverySessionKey: recovery.sessionKey,
                     kdfSalt: next.kdf.salt,
+                    sessionKey: next.keys.sessionKey,
                     newRecovery: { salt: nextRecovery.kdf.salt, sessionKey: nextRecovery.keys.sessionKey },
                     clientKeys: [
                         {
@@ -389,9 +403,10 @@ export const passwordReset: E2eScenario = {
                 await expectRefusal(
                     account.client.api('/api/auth/password-reset/complete', {
                         token,
-                        password: newPassword(),
+                        authKey: await deviceAuthKey(account.client, newPassword()),
                         recoverySessionKey: replaced.sessionKey,
                         kdfSalt: next.kdf.salt,
+                        sessionKey: next.keys.sessionKey,
                         newRecovery: { salt: next.kdf.salt, sessionKey: next.keys.sessionKey },
                         clientKeys: []
                     }),

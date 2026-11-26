@@ -23,8 +23,3 @@ export async function verifyPassword(hash: string, plain: string): Promise<boole
         return false;
     }
 }
-
-/** True when the stored hash is not argon2id and should be upgraded after a successful login. */
-export function needsRehash(hash: string): boolean {
-    return !hash.startsWith('$argon2');
-}

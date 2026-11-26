@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import type { RecoveryMaterial, SecrecyKdf } from '@deveye/types';
 import type { FeatureService, SdkAccountMailMessage } from '@deveye/types/sdk/server';
 
-import { hashPassword } from '@/auth/argon';
+import { hashAuthKey } from '@/auth/authKey';
 import type { Database } from '@/db';
 import { assertAttemptAllowed, clearAttempts, recordFailedAttempt } from '@/Services/attempts';
 import { recoveryCopies, restoreClientKeys } from '@/Services/clientKeys';
@@ -51,7 +51,9 @@ export interface PasswordResetOpened {
 /** Ce que la page du lien envoie avec le nouveau mot de passe d'un compte chiffré. */
 export interface PasswordResetCompleteInput {
     token: string;
-    password: string;
+    /** La clé de connexion du nouveau mot de passe, et sa clé de session pour un compte chiffré. */
+    authKey: string;
+    sessionKey?: string;
     recoverySessionKey?: string;
     recoveryCode?: string;
     kdfSalt?: string;
@@ -145,17 +147,26 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
             };
         },
 
-        async complete({ token, password, recoveryCode, recoverySessionKey, kdfSalt, newRecovery, clientKeys }) {
+        async complete({
+            token,
+            authKey,
+            sessionKey,
+            recoveryCode,
+            recoverySessionKey,
+            kdfSalt,
+            newRecovery,
+            clientKeys
+        }) {
             const row = await db.passwordResets.findLive(sha256hex(token), now());
             const user = row ? await db.users.findById(row.user_id) : null;
             if (!row || !user) return { ok: false, reason: 'not_found' };
             const keyRow = await db.userSecretKeys.get(user.id);
 
             if (keyRow === null || !secretKeys.isPasswordWrapped(keyRow)) {
-                const passwordHash = await hashPassword(password);
+                const authKeyHash = await hashAuthKey(authKey);
                 const done = await db.transaction(async (tx) => {
                     if (!(await tx.passwordResets.consume(row.id, now()))) return false;
-                    await tx.users.updatePasswordHash(user.id, passwordHash);
+                    await tx.users.setAuthKeyHash(user.id, authKeyHash);
                     return true;
                 });
                 return done
@@ -169,7 +180,7 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
             // La preuve du code, dans la forme que sa dérivation demande ; et de quoi
             // refaire les emballages : le sel du nouveau mot de passe, et le code neuf.
             const proof = scheme === 'session' ? recoverySessionKey : recoveryCode;
-            if (!proof || !kdfSalt || !newRecovery) return { ok: false, reason: 'recovery_required' };
+            if (!proof || !kdfSalt || !sessionKey || !newRecovery) return { ok: false, reason: 'recovery_required' };
             const attemptKey = String(user.id);
             assertAttemptAllowed('recover', attemptKey);
             let dek: Buffer;
@@ -187,11 +198,11 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
 
             // Le code qui vient de servir est remplacé : un code tapé quelque part
             // a pu être vu.
-            let state: Awaited<ReturnType<SecretKeyService['prepareWrapWithPassword']>>;
+            let state: ReturnType<SecretKeyService['prepareWrapWithSessionKey']>;
             try {
-                state = await secretKeys.prepareWrapWithPassword(
+                state = secretKeys.prepareWrapWithSessionKey(
                     dek,
-                    password,
+                    Buffer.from(sessionKey, 'base64url'),
                     {
                         salt: Buffer.from(newRecovery.salt, 'base64url'),
                         sessionKey: Buffer.from(newRecovery.sessionKey, 'base64url')
@@ -202,13 +213,13 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
             } finally {
                 dek.fill(0);
             }
-            const passwordHash = await hashPassword(password);
+            const authKeyHash = await hashAuthKey(authKey);
             let lost = 0;
             try {
                 const done = await db.transaction(async (tx) => {
                     if (!(await tx.passwordResets.consume(row.id, now()))) return false;
                     await tx.userSecretKeys.setWrap(user.id, state);
-                    await tx.users.updatePasswordHash(user.id, passwordHash);
+                    await tx.users.setAuthKeyHash(user.id, authKeyHash);
                     lost = (await restoreClientKeys(tx, user.id, clientKeys ?? [])).lost;
                     return true;
                 });

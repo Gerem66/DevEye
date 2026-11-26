@@ -1,5 +1,6 @@
 import { totpCode } from '@/Services/Totp';
 import type { TestSession } from '../accounts';
+import { deviceAuthKey } from '../device';
 import { check, type E2eContext, type E2eScenario } from '../scenario';
 
 const STEP_MS = 30_000;
@@ -83,7 +84,7 @@ export const twoFactor: E2eScenario = {
                 await account.client.api('/api/auth/logout', {});
                 const login = await account.client.api<{ status: string; step?: string }>('/api/auth/login', {
                     username: account.username,
-                    password: account.password
+                    authKey: await deviceAuthKey(account.client, account.password)
                 });
                 check(
                     login.status === 'pending' && login.step === 'totp',

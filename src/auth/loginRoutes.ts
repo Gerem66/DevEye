@@ -1,4 +1,5 @@
 import {
+    authParamsResponseSchema,
     err,
     loginChallengeRequestSchema,
     loginRequestSchema,
@@ -18,6 +19,7 @@ import { loginCodeMail } from '@/Services/accountMails';
 import type { AuditLog } from '@/Services/AuditLog';
 import { clearAttempts, recordFailedAttempt, type AttemptScope } from '@/Services/attempts';
 import type Encryption from '@/Services/Encryption';
+import { SecretKeyService } from '@/Services/SecretKeyService';
 import { maintenance, MaintenanceError } from '@/Services/maintenance';
 import { refKeys } from '@/Services/refKeys';
 import { phoneContext } from '@/Services/sealContexts';
@@ -26,7 +28,7 @@ import { sms, SmsQuotaError } from '@/Services/sms';
 import { totpContext } from '@/Services/sealContexts';
 import { hashBackupCode, verifyTotp } from '@/Services/Totp';
 import { sha256hex } from '@/Utils/hash';
-import { hashPassword, needsRehash, verifyPassword } from './argon';
+import { authKdf } from './authKey';
 import { browserLabel } from './browserLabel';
 import {
     clearLoginChallengeCookie,
@@ -53,6 +55,7 @@ import {
     type LoginChallenge
 } from './loginChallenge';
 import { maskEmail, maskPhone } from './mask';
+import { leavePasswordScheme, verifyLoginProof } from './passwordScheme';
 import { issueSession } from './session';
 
 interface LoginDeps {
@@ -69,13 +72,6 @@ const STEP_LABELS: Record<LoginStep, string> = {
     totp: 'code de l’application',
     sms: 'code par SMS'
 };
-
-/**
- * Un hachage Argon2id de même profil que les vrais, vérifié quand l'identifiant
- * n'existe pas : sans lui, un compte connu coûte une vérification Argon2 et un
- * inconnu rien, et le temps de réponse dit qui existe.
- */
-const dummyHash: Promise<string> = hashPassword(randomBytes(32).toString('hex'));
 
 /** L'origine fédérée d'une connexion, pour que l'audit dise d'où elle a été ouverte. */
 function federatedMetadata(req: FastifyRequest): { federatedOrigin: string } | Record<string, never> {
@@ -368,59 +364,83 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
         return backup !== null && (await db.twoFactor.markBackupCodeUsed(backup.id));
     };
 
+    /**
+     * Ce qu'un appareil lit avant de se connecter : comment étirer le mot de
+     * passe, et s'il doit le renvoyer tel quel après un refus de sa clé. Rien
+     * ici ne dépend d'un compte.
+     */
+    app.get('/api/auth/params', { logLevel: 'silent' }, async () =>
+        ok(authParamsResponseSchema.parse({ kdf: authKdf(), passwordFallback: await db.users.anyOnPasswordScheme() }))
+    );
+
     app.post('/api/auth/login', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
         const parsed = loginRequestSchema.safeParse(req.body);
         if (!parsed.success) {
             return reply.code(400).send(err('validation', 'Invalid login payload', parsed.error.flatten()));
         }
-        const { username, password } = parsed.data;
+        const { username } = parsed.data;
+        const byKey = 'authKey' in parsed.data;
+        const proof = 'authKey' in parsed.data ? parsed.data.authKey : parsed.data.password;
         // Verrouillé par identifiant, connu ou non : la réponse reste la même.
         // Le pseudo et l'adresse d'un compte ont chacun leur compteur, sans quoi
-        // le verrou posé sur l'un trahirait à qui appartient l'autre.
+        // le verrou posé sur l'un trahirait à qui appartient l'autre. La clé et
+        // le mot de passe ont aussi chacun le leur : la seconde forme suit un
+        // refus de la première, et une faute de frappe compterait double.
+        const scope: AttemptScope = byKey ? 'login' : 'loginpassword';
         const attemptKey = username.trim().toLowerCase();
-        const locked = lockedOut(reply, 'login', attemptKey);
+        const locked = lockedOut(reply, scope, attemptKey);
         if (locked) return locked;
+        const refused = (): FastifyReply => {
+            // Compté quel que soit le compte : un compteur qui ne monterait que
+            // pour certains dirait lesquels existent, et sous quelle forme.
+            recordFailedAttempt(scope, attemptKey);
+            return reply.code(401).send(err('auth_invalid', 'Invalid credentials'));
+        };
 
         const row = await db.users.findByLogin(username);
+        const { valid, tried } = await verifyLoginProof(row, byKey ? 'key' : 'password', proof);
         if (!row) {
-            await verifyPassword(await dummyHash, password);
-            recordFailedAttempt('login', attemptKey);
-            // L'identifiant saisi n'est pas gardé tel quel : on y tape souvent
-            // son mot de passe par erreur, et l'audit se lit par tout administrateur.
-            audit.record({
-                source: 'web',
-                category: 'auth',
-                action: 'login.failed',
-                level: 'warning',
-                uid: 0,
-                ip: req.ip,
-                description: 'Échec de connexion : identifiant inconnu',
-                metadata: {
-                    usernameRef: refKeys().ref('core', 'login-identifier', '', attemptKey),
-                    usernameLength: username.length,
-                    reason: 'unknown_user'
-                }
-            });
-            return reply.code(401).send(err('auth_invalid', 'Invalid credentials'));
+            // Le mot de passe qui suit le refus d'une clé est la même tentative.
+            if (byKey) {
+                // L'identifiant saisi n'est pas gardé tel quel : on y tape souvent
+                // son mot de passe par erreur, et l'audit se lit par tout administrateur.
+                audit.record({
+                    source: 'web',
+                    category: 'auth',
+                    action: 'login.failed',
+                    level: 'warning',
+                    uid: 0,
+                    ip: req.ip,
+                    description: 'Échec de connexion : identifiant inconnu',
+                    metadata: {
+                        usernameRef: refKeys().ref('core', 'login-identifier', '', attemptKey),
+                        usernameLength: username.length,
+                        reason: 'unknown_user'
+                    }
+                });
+            }
+            return refused();
         }
-
-        const valid = row.password_hash ? await verifyPassword(row.password_hash, password) : false;
         if (!valid) {
-            recordFailedAttempt('login', attemptKey);
-            audit.record({
-                source: 'web',
-                category: 'auth',
-                action: 'login.failed',
-                level: 'warning',
-                uid: row.id,
-                ip: req.ip,
-                description: `Échec de connexion : mot de passe incorrect pour « ${row.username} »`,
-                metadata: { username: row.username, reason: 'bad_password' }
-            });
-            return reply.code(401).send(err('auth_invalid', 'Invalid credentials'));
+            // Seule une preuve réellement vérifiée s'inscrit comme un mot de
+            // passe faux : l'autre forme n'a rien éprouvé.
+            if (tried) {
+                audit.record({
+                    source: 'web',
+                    category: 'auth',
+                    action: 'login.failed',
+                    level: 'warning',
+                    uid: row.id,
+                    ip: req.ip,
+                    description: `Échec de connexion : mot de passe incorrect pour « ${row.username} »`,
+                    metadata: { username: row.username, reason: 'bad_password' }
+                });
+            }
+            return refused();
         }
 
         clearAttempts('login', attemptKey);
+        clearAttempts('loginpassword', attemptKey);
 
         // Le compte est suspendu : identifiants corrects, mais pas d'accès. On le
         // vérifie APRÈS le mot de passe, pour ne pas révéler l'existence d'un
@@ -442,12 +462,12 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
         // Avant les codes : pendant la maintenance du site, un code saisi pour rien.
         if (maintenance.siteDown() && row.role !== 'admin') throw new MaintenanceError(maintenance.message());
 
-        // Transparently upgrade legacy (bcrypt) hashes to argon2 after a successful login.
-        if (row.password_hash && needsRehash(row.password_hash)) {
+        if (!byKey) {
             try {
-                await db.users.updatePasswordHash(row.id, await hashPassword(password));
+                await leavePasswordScheme(db, new SecretKeyService(db, crypt), row.id, proof);
             } catch (e) {
-                req.log.warn({ err: (e as Error).message, userId: row.id }, 'Password rehash failed');
+                // Le compte reste à son schéma : sa prochaine connexion recommencera.
+                req.log.error({ err: (e as Error).message, userId: row.id }, 'Compte non passé à la clé de connexion');
             }
         }
 

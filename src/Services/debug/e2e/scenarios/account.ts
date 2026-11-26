@@ -2,6 +2,7 @@ import { accountDeletedMail } from '@/Services/accountMails';
 import { maintenance } from '@/Services/maintenance';
 import { verificationMail } from '@/Services/signup/mails';
 import type { TestClient } from '../client';
+import { deviceAuthKey } from '../device';
 import { e2eRunOf, type TestIdentity } from '../identity';
 import { check, type E2eContext, type E2eScenario } from '../scenario';
 
@@ -78,7 +79,7 @@ export const accountLifecycle: E2eScenario = {
                 const identity = identityOf(ctx);
                 const bundle = await clientOf(ctx).api<{ user: { id: number } }>('/api/auth/signup/complete', {
                     token: ctx.state.get('token'),
-                    password: identity.password
+                    authKey: await deviceAuthKey(clientOf(ctx), identity.password)
                 });
                 ctx.state.set('userId', bundle.user.id);
                 const row = await ctx.deps.db.users.findById(bundle.user.id);
@@ -93,7 +94,10 @@ export const accountLifecycle: E2eScenario = {
                 const identity = identityOf(ctx);
                 await client.api('/api/auth/logout', {});
                 check((await client.http('/api/auth/me')).status === 401, 'La session survit à la déconnexion');
-                await client.api('/api/auth/login', { username: identity.username, password: identity.password });
+                await client.api('/api/auth/login', {
+                    username: identity.username,
+                    authKey: await deviceAuthKey(client, identity.password)
+                });
                 check((await client.http('/api/auth/me')).status === 200, 'La reconnexion n’ouvre pas de session');
             }
         },
@@ -106,7 +110,7 @@ export const accountLifecycle: E2eScenario = {
                 // En capitales : l'adresse se reconnaît quelle que soit sa casse.
                 await client.api('/api/auth/login', {
                     username: identity.email.toUpperCase(),
-                    password: identity.password
+                    authKey: await deviceAuthKey(client, identity.password)
                 });
                 check((await client.http('/api/auth/me')).status === 200, 'L’adresse mail n’ouvre pas de session');
             }

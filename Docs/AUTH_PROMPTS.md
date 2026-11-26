@@ -49,10 +49,14 @@ le chiffrement par mot de passe. Un espace partagé se lit sans invite.
 
 - Fichier : `client/src/Components/RemoteLogin/index.tsx`, monté une fois par
   l'accueil.
-- Appels : `POST /api/auth/login` puis, pour chaque étape demandée (code par
-  mail, application, SMS), `POST /api/auth/login/verify` sur l'**instance
-  distante**, en transport porteur (`client/src/stores/remoteInstances.ts`,
-  `loginRemote` / `submitRemoteCode`). Le serveur d'ici ne voit rien. La
+- Appels : `GET /api/auth/params`, `POST /api/auth/login` puis, pour chaque
+  étape demandée (code par mail, application, SMS),
+  `POST /api/auth/login/verify` sur l'**instance distante**, en transport
+  porteur (`client/src/stores/remoteInstances.ts`, `loginRemote` /
+  `submitRemoteCode`). Le mot de passe ne part pas : le navigateur en tire la
+  clé de connexion sous le sel de cette instance-là, par le même
+  `signInWith` (`client/src/auth/signIn.ts`) que la page de connexion d'ici.
+  Le serveur d'ici ne voit rien. La
   confiance accordée à ce navigateur là-bas se garde dans le même coffre du
   navigateur que le jeton de rafraîchissement.
 - Rôle : ouvrir la session du compte qu'on a là-bas. Ce n'est ni le mot de
@@ -114,6 +118,9 @@ le chiffrement par mot de passe. Un espace partagé se lit sans invite.
   page de connexion, hors maintenance.
 - Appels : `POST /api/auth/password-reset`, `/verify` puis `/complete`, sans
   session. Voir [SECURITY_MODEL.md](./SECURITY_MODEL.md#authentification).
+- Le nouveau mot de passe reste dans la page : elle en tire la clé de
+  connexion (`deviceAuthKey`), et pour un compte chiffré la clé de session,
+  et n'envoie qu'elles.
 - Un compte chiffré y donne son code de récupération (`XXXX-XXXX-XXXX-XXXX`) en
   plus du nouveau mot de passe. Le code reste dans la page, qui en tire la
   preuve envoyée au serveur, rouvre les clés du navigateur et tire le code qui

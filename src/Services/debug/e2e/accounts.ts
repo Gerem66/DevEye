@@ -1,12 +1,12 @@
 import type { SecrecyStatus } from '@deveye/types';
 
-import { hashPassword } from '@/auth/argon';
+import { authKeyOfPassword, hashAuthKey } from '@/auth/authKey';
 import type { Database } from '@/db';
 import { deleteUserEverywhere } from '@/features/_users';
 import type { LiveHub } from '@/live/hub';
 import { openAccount } from '@/Services/accounts';
 import type { TestClient } from './client';
-import { deviceKeys } from './device';
+import { deviceAuthKey, deviceKeys } from './device';
 import type { TestIdentity } from './identity';
 
 export interface TestSession extends TestIdentity {
@@ -28,22 +28,22 @@ export async function removerOf(db: Database, launcher: { id: number }): Promise
 }
 
 /**
- * Un compte jetable, créé par le même chemin qu'une inscription. `passwordHash`
- * : le hachage du mot de passe de l'identité, quand plusieurs comptes le
- * partagent (un hachage Argon2 par compte pèserait sur la mesure). `moderator`
- * : le compte naît modérateur de l'instance.
+ * Un compte jetable, créé par le même chemin qu'une inscription. `authKeyHash`
+ * : le hachage de la clé de connexion de l'identité, quand plusieurs comptes
+ * partagent leur mot de passe (deux Argon2 par compte pèseraient sur la
+ * mesure). `moderator` : le compte naît modérateur de l'instance.
  */
 export async function openTestAccount(
     db: Database,
     identity: TestIdentity,
-    { passwordHash, moderator = false }: { passwordHash?: string; moderator?: boolean } = {}
+    { authKeyHash, moderator = false }: { authKeyHash?: string; moderator?: boolean } = {}
 ): Promise<{ userId: number; workspaceId: number }> {
-    const hash = passwordHash ?? (await hashPassword(identity.password));
+    const hash = authKeyHash ?? (await hashAuthKey(await authKeyOfPassword(identity.password)));
     const { user, personalWorkspaceId } = await db.transaction((tx) =>
         openAccount(tx, {
             email: identity.email,
             username: identity.username,
-            passwordHash: hash,
+            authKeyHash: hash,
             role: moderator ? 'moderator' : 'user',
             termsAcceptedAt: null
         })
@@ -53,7 +53,10 @@ export async function openTestAccount(
 
 /** Se connecter comme une page : la route de connexion, puis la socket. */
 export async function signIn(client: TestClient, identity: TestIdentity): Promise<void> {
-    await client.api('/api/auth/login', { username: identity.username, password: identity.password });
+    await client.api('/api/auth/login', {
+        username: identity.username,
+        authKey: await deviceAuthKey(client, identity.password)
+    });
     await client.connect();
 }
 

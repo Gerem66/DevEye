@@ -48,7 +48,7 @@ export interface UsersRepo {
     create(input: {
         email: string;
         username: string;
-        passwordHash: string;
+        authKeyHash: string;
         role?: UserRole;
         /** Secondes : quand les conditions du site ont été acceptées ; `null` sans site. */
         termsAcceptedAt?: number | null;
@@ -62,7 +62,10 @@ export interface UsersRepo {
     setPersonalWorkspace(id: number, workspaceId: number): Promise<void>;
     /** Espace « favori » chargé en premier ; `null` → l'espace personnel. */
     setDefaultWorkspace(id: number, workspaceId: number | null): Promise<void>;
-    updatePasswordHash(id: number, passwordHash: string): Promise<void>;
+    /** Le hachage de la clé de connexion du compte : le compte quitte du même geste le schéma d'avant. */
+    setAuthKeyHash(id: number, authKeyHash: string): Promise<void>;
+    /** Reste-t-il un compte que seul son mot de passe ouvre ? */
+    anyOnPasswordScheme(): Promise<boolean>;
     updateAvatar(id: number, avatar: string): Promise<void>;
     /** Pseudo du compte : ce avec quoi il se connecte, unique sur tout le site. */
     updateUsername(id: number, username: string): Promise<void>;
@@ -151,14 +154,14 @@ export function usersRepo(pool: Q): UsersRepo {
             );
             return r.rows;
         },
-        async create({ email, username, passwordHash, role = 'user', termsAcceptedAt = null, e2eRun = null }) {
+        async create({ email, username, authKeyHash, role = 'user', termsAcceptedAt = null, e2eRun = null }) {
             // `personal_workspace_id` est NOT NULL mais l'espace ne peut pas
             // exister avant le compte (FK propriétaire) : 0 le temps de créer
             // l'espace, puis `setPersonalWorkspace` referme le cycle.
             const res = await pool.query(
-                `INSERT INTO users (email, username, password_hash, role, settings, personal_workspace_id, terms_accepted_at, e2e_run)
-                 VALUES (?, ?, ?, ?, CAST('[]' AS JSON), 0, ?, ?)`,
-                [email, username, passwordHash, role, termsAcceptedAt, e2eRun]
+                `INSERT INTO users (email, username, password_hash, auth_scheme, role, settings, personal_workspace_id, terms_accepted_at, e2e_run)
+                 VALUES (?, ?, ?, 'key', ?, CAST('[]' AS JSON), 0, ?, ?)`,
+                [email, username, authKeyHash, role, termsAcceptedAt, e2eRun]
             );
             // La colonne a un défaut vide : un compte neuf prend sa teinte ici.
             await pool.query('UPDATE users SET color = ? WHERE id = ?', [
@@ -180,8 +183,15 @@ export function usersRepo(pool: Q): UsersRepo {
         async setDefaultWorkspace(id, workspaceId) {
             await pool.query('UPDATE users SET default_workspace_id = ? WHERE id = ?', [workspaceId, id]);
         },
-        async updatePasswordHash(id, passwordHash) {
-            await pool.query('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, id]);
+        async setAuthKeyHash(id, authKeyHash) {
+            await pool.query("UPDATE users SET password_hash = ?, auth_scheme = 'key' WHERE id = ?", [authKeyHash, id]);
+        },
+        async anyOnPasswordScheme() {
+            const r = await pool.query<{ found: number }>(
+                "SELECT 1 AS found FROM users WHERE auth_scheme = 'password' LIMIT 1",
+                []
+            );
+            return r.rows.length > 0;
         },
         async updateAvatar(id, avatar) {
             await pool.query('UPDATE users SET avatar = ? WHERE id = ?', [avatar, id]);

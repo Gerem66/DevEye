@@ -49,6 +49,10 @@
       "class": "account",
       "columns": ["user_id"]
     },
+    "server_auth_salt": {
+      "class": "instance",
+      "reason": "Le sel de connexion, une ligne pour toute l'instance."
+    },
     "server_ref_key": {
       "class": "instance",
       "reason": "La racine des condensés à clé, une ligne pour toute l'instance."
@@ -308,6 +312,10 @@
     "src/db/repos/users.ts#all": {
       "kind": "instance",
       "reason": "La page Utilisateurs et les relevés d'administration lisent tous les comptes."
+    },
+    "src/db/repos/users.ts#anyOnPasswordScheme": {
+      "kind": "instance",
+      "reason": "Avant toute connexion : reste-t-il, dans l'instance, un compte que seul son mot de passe ouvre ?"
     },
     "src/db/repos/users.ts#count": {
       "kind": "instance",

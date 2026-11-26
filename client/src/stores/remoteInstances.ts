@@ -1,4 +1,5 @@
 import {
+    authParamsResponseSchema,
     loginResponseSchema,
     refreshResponseSchema,
     resultSchema,
@@ -26,6 +27,7 @@ import {
     writeRemoteTrust
 } from '@/api/remoteVault';
 import { ws, wsUrlOf, WsUnauthorizedError } from '@/api/ws';
+import { signInWith } from '@/auth/signIn';
 import { unlockAtLogin } from '@/crypto/deviceKeys';
 import { keepDeviceKeys, keyAgent } from '@/keys/agent';
 import { getLocalUser, setActingUser } from './currentUser';
@@ -402,11 +404,20 @@ export async function loginRemote(
     const trustToken = me ? await readRemoteTrust(me.id, instanceId) : null;
     loginPasswords.set(instanceId, credentials.password);
     try {
-        const res = await requestAt(
-            anonymous(instanceId),
-            '/api/auth/login',
-            { method: 'POST', body: JSON.stringify({ ...credentials, ...(trustToken ? { trustToken } : {}) }) },
-            loginResponseSchema
+        // La clé se tire sous le sel de l'instance visée, pas sous celui d'ici.
+        const there = anonymous(instanceId);
+        const res = await signInWith(
+            {
+                params: () => requestAt(there, '/api/auth/params', { method: 'GET' }, authParamsResponseSchema),
+                login: (body) =>
+                    requestAt(
+                        there,
+                        '/api/auth/login',
+                        { method: 'POST', body: JSON.stringify(body) },
+                        loginResponseSchema
+                    )
+            },
+            { ...credentials, ...(trustToken ? { trustToken } : {}) }
         );
         return await settleRemote(instanceId, res, remember);
     } catch (e) {

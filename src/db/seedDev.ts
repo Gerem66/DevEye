@@ -1,4 +1,4 @@
-import { hashPassword } from '@/auth/argon';
+import { authKeyOfPassword, hashAuthKey } from '@/auth/authKey';
 import { logger } from '@/logger';
 import { openAccount } from '@/Services/accounts';
 
@@ -30,7 +30,7 @@ export async function seedDevAccount(pool: DbPool): Promise<void> {
     const { user, personalWorkspaceId } = await openAccount(db, {
         email: DEV_EMAIL,
         username: DEV_USERNAME,
-        passwordHash: await hashPassword(DEV_PASSWORD),
+        authKeyHash: await hashAuthKey(await authKeyOfPassword(DEV_PASSWORD)),
         role: 'admin',
         termsAcceptedAt: null
     });

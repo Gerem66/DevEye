@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { DebugLoadReport } from '@deveye/types';
 import type { SdkOrigins } from '@deveye/types/sdk/server';
 
-import { hashPassword } from '@/auth/argon';
+import { authKeyOfPassword, hashAuthKey } from '@/auth/authKey';
 import type { AuditLog } from '@/Services/AuditLog';
 import { env } from '@/Utils/Env';
 import { assertRunnable } from '../e2e';
@@ -75,7 +75,7 @@ export function createLoad(deps: LoadDeps) {
                     await sweepTestResidue(deps, by);
                     // Un seul hachage pour tous : un par compte pèserait sur la mesure sans rien représenter.
                     const password = randomBytes(24).toString('base64url');
-                    const passwordHash = await hashPassword(password);
+                    const authKeyHash = await hashAuthKey(await authKeyOfPassword(password));
                     // Le relevé part avec la montée : la préparation n'est pas de la charge.
                     meter = createMeter({ wsSockets: deps.wsSockets, agentsOnline: deps.agentsOnline });
                     const userEnv: UserEnv = {
@@ -83,7 +83,7 @@ export function createLoad(deps: LoadDeps) {
                         base,
                         host,
                         runToken,
-                        passwordHash,
+                        authKeyHash,
                         actions,
                         meter,
                         signal: leave.signal

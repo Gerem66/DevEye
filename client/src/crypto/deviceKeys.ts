@@ -1,5 +1,5 @@
 import type { CommandInput, CommandOutput } from '@deveye/types';
-import { secretKeys, type Argon2id, type KdfSpec, type SecretKeys } from '@deveye/types/crypto';
+import { authKey, secretKeys, type Argon2id, type KdfSpec, type SecretKeys } from '@deveye/types/crypto';
 
 import { cryptoProvider } from './provider';
 
@@ -17,6 +17,15 @@ export async function deviceKeysOf(secret: string, kdf: KdfSpec, argon: Argon2id
 }
 
 export type DeriveKeys = (secret: string, kdf: KdfSpec) => Promise<SecretKeys>;
+
+/**
+ * La clé de connexion que ce navigateur tire d'un mot de passe, sous ce que
+ * l'instance annonce (`GET /api/auth/params`). C'est elle qui prouve le mot de
+ * passe au serveur : lui ne part pas.
+ */
+export async function deviceAuthKey(password: string, kdf: KdfSpec, argon: Argon2id = inWorker): Promise<string> {
+    return authKey(await cryptoProvider(), argon, password, kdf);
+}
 
 /** Ce qu'il faut d'une socket pour déverrouiller : celle de l'instance active, ou d'une autre. */
 export interface UnlockConnection {

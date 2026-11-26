@@ -10,10 +10,13 @@ le serveur détient de quoi déballer cette clé : il lit. Quand l'utilisateur
 active le **chiffrement par mot de passe**, l'étage de session de son espace
 personnel ne s'ouvre plus qu'avec son mot de passe : la base de données et la
 clé du serveur ne suffisent plus, et un serveur dont la session est verrouillée
-ne lit pas. Un serveur en marche reçoit pourtant ce mot de passe à chaque
-connexion, et à chaque déverrouillage la clé de session que le navigateur en
-tire : il ouvre avec elle la clé des données et la garde en mémoire tant que
-la session est déverrouillée. Pendant ce temps-là, il lit. L'étage
+ne lit pas. Un serveur en marche reçoit pourtant, à chaque déverrouillage, la
+clé de session que le navigateur tire de ce mot de passe : il ouvre avec elle
+la clé des données et la garde en mémoire tant que la session est
+déverrouillée. Pendant ce temps-là, il lit. Le mot de passe lui-même ne part
+plus à la connexion (voir « Authentification »), mais il part encore pour
+quelques gestes faits dans la session : le changer, activer ce chiffrement, et
+confirmer un geste sensible. L'étage
 ouvert (ce qu'une tâche de fond doit servir sans personne devant l'écran :
 relevés, identifiants d'infrastructure, CloudSync) reste lisible par un serveur
 vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Seule
@@ -21,8 +24,8 @@ exception : un partage CloudSync **chiffré de bout en bout**, dont seuls les
 appareils ont la clé (voir la section CloudSync).
 
 Le chiffrement par mot de passe n'est donc pas du « zero knowledge » : le mot
-promet un serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit le mot
-de passe à la connexion, puis la clé qui ouvre l'étage de session. Ce qu'il
+promet un serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit la clé
+qui ouvre l'étage de session. Ce qu'il
 garantit se dit autrement : illisible dans la base de
 données, et tant que la session est verrouillée. Un partage CloudSync créé de
 bout en bout, lui, tient la promesse pour ses contenus : sa clé ne quitte pas
@@ -53,13 +56,16 @@ décrit côté types dans `src/domain/secrecy.ts` de `@deveye/types`.
       de passe. Désactiver le chiffrement et refaire le code de récupération
       se prouvent par cette même clé. Le serveur la tire lui-même là où il
       reçoit le mot de passe (activation, changement de mot de passe,
-      réinitialisation, export) pour ré-emballer la DEK, sous le sel que
-      l'appareil a tiré pour le nouveau mot de passe. Le profil est versionné par ligne
+      export) pour ré-emballer la DEK, sous le sel que
+      l'appareil a tiré pour le nouveau mot de passe ; une réinitialisation
+      lui remet la clé de session du nouveau mot de passe, pas le mot de
+      passe. Le profil est versionné par ligne
       (`KDF_VERSIONS`) : une ligne d'avant la clé de session (profils 1 et 2,
       où la clé d'emballage est la sortie d'Argon2id, que seul le serveur sait
-      employer) envoie le mot de passe une dernière fois à son premier
-      déverrouillage, celui de la connexion suivante le plus souvent, et le
-      serveur la ré-emballe.
+      employer) est ré-emballée par le serveur la dernière fois qu'il a le
+      mot de passe en main : à la première connexion du compte d'avant (voir
+      « Authentification »), ou à son premier déverrouillage si sa session
+      est restée ouverte.
       Limite à connaître : activer le chiffrement ne fait pas
       tourner la DEK. Une sauvegarde de la base antérieure à l'activation contient
       encore `dek_wrapped` sous la clé serveur, et cette DEK est toujours celle
@@ -340,8 +346,39 @@ Application directe des deux étages ci-dessus (`features/notes/src/server/handl
 
 ## Authentification
 
-- Mots de passe hachés en **Argon2id** (`src/auth/argon.ts`) ; un hachage bcrypt
-  encore en base est remplacé par Argon2id à la connexion suivante.
+- **Le mot de passe ne part pas à la connexion.** Le navigateur en tire une
+  **clé de connexion**, `HKDF(Argon2id(mot de passe, sel de l'instance),
+"deveye/auth/v1")`, et n'envoie qu'elle (`signInWith`,
+  `client/src/auth/signIn.ts`). L'inscription et « mot de passe oublié »
+  posent la clé du mot de passe choisi de la même façon. Le serveur en garde
+  un hachage Argon2id sous un sel par compte (`users.password_hash`,
+  `src/auth/authKey.ts`) : la clé reçue ne lui donne ni le mot de passe, ni la
+  clé de session, ni celle des clés du navigateur, qui sortent d'une autre
+  dérivation.
+    - **Le sel est celui de l'instance**, le même pour tous les comptes
+      (`GET /api/auth/params`, table `server_auth_salt`) : rien n'est lu d'un
+      compte avant qu'il ait fait sa preuve, donc aucune réponse ne dit si un
+      identifiant existe, ni ne relie un pseudo à une adresse. Il est tiré une
+      fois, par la migration, et ne change jamais : le changer fermerait tous
+      les comptes, que seul « mot de passe oublié » rouvrirait. Il suit la
+      base dans ses sauvegardes.
+    - **La règle des huit caractères s'applique dans le navigateur** : le
+      serveur reçoit une clé et ne peut pas mesurer le mot de passe dont elle
+      vient.
+    - **Les comptes d'avant** (`users.auth_scheme = 'password'`) n'ont en
+      base que le hachage de leur mot de passe : leur clé ne peut pas être
+      vérifiée. Tant qu'il en reste un dans l'instance, `/api/auth/params`
+      le dit (`passwordFallback`), et un navigateur dont la clé est refusée
+      renvoie le mot de passe, une fois. S'il ouvre un compte d'avant, le
+      serveur en tire la clé de connexion pendant qu'il l'a en main, monte
+      l'emballage de sa DEK à la clé de session, et le compte passe à `key`
+      (`leavePasswordScheme`, `src/auth/passwordScheme.ts`) : son mot de
+      passe ne l'ouvre plus et ne part plus. Les deux refus se lisent
+      pareil, et chaque forme a son compteur d'essais : la réponse ne dit
+      ni si le compte existe, ni sous quel schéma. Conséquence à connaître :
+      jusqu'à ce que le dernier compte d'avant se soit connecté, un mot de
+      passe mal tapé part lui aussi, comme avant ce changement. Un compte
+      qui ne revient jamais garde donc ce repli ouvert pour toute l'instance.
 - Sessions par JWT (access + refresh en cookies), `sessionId` partagée entre le
   monde HTTP (login) et le monde WS (features). C'est sous cette `sessionId` que
   le serveur garde la DEK d'une session déverrouillée.
@@ -351,7 +388,7 @@ Application directe des deux étages ci-dessus (`features/notes/src/server/handl
   Voir [FEDERATION.md](./FEDERATION.md), qui dit aussi ce que ce montage protège
   et ce qu'il ne protège pas.
 - **Les étapes d'une connexion** (`src/auth/loginRoutes.ts`), dans l'ordre :
-  le mot de passe, un code par mail si le navigateur est inconnu, le code de
+  la clé de connexion, un code par mail si le navigateur est inconnu, le code de
   l'application si la 2FA est active, un code par SMS si le compte l'a
   demandé et que le navigateur est inconnu. Le mail part dès le mot de passe
   validé : même si la 2FA arrête l'intrus, le titulaire apprend que son mot de
@@ -672,8 +709,9 @@ Le clair existe déjà sur les appareils : ce sont eux qui tiennent la clé.
   lui-même chaque blob (DEVB v3 : nonce aléatoire par bloc, AAD liant le bloc
   à son rang, à son blob et au nom du contenu). Le serveur stocke et relaie
   sans déchiffrer.
-- Pourquoi pas le **mot de passe du compte** : le serveur le reçoit à chaque
-  connexion. Une clé qui en dériverait lui serait accessible.
+- Pourquoi pas le **mot de passe du compte** : le serveur le reçoit encore
+  pour quelques gestes faits dans la session. Une clé qui en dériverait lui
+  serait accessible.
 
 Ce que ça protège : les contenus contre la base, l'env, le bucket et le
 disque réunis, et contre un opérateur qui lit. Ce que ça ne protège pas :

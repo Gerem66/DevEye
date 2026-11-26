@@ -284,30 +284,25 @@ export class SecretKeyService {
     }
 
     /**
-     * Le travail d'un (ré-)emballage par mot de passe, sans toucher la base.
+     * Le travail d'un (ré-)emballage sous la clé de session qu'un appareil a
+     * tirée d'un mot de passe, sans toucher la base.
      *
      * `salt` : celui que l'appareil a tiré pour ce mot de passe, et sous lequel
-     * il dérive aussi la clé de ses clés de navigateur. Tiré ici seulement
-     * quand aucun appareil n'en dépend encore : la montée d'une ligne d'avant.
+     * il dérive aussi la clé de ses clés de navigateur.
      *
      * `recovery` : `keep` reconduit la copie de récupération telle quelle,
      * `none` la retire, sinon elle se refait sous la clé de session du code que
      * l'appareil vient de tirer.
      */
-    async prepareWrapWithPassword(
+    prepareWrapWithSessionKey(
         dek: Buffer,
-        password: string,
+        sessionKey: Buffer,
         recovery: RecoveryInput | 'keep' | 'none',
         existing: UserSecretKeyRow,
-        salt: Buffer = crypto.randomBytes(SALT_BYTES)
-    ): Promise<WrapState> {
-        const key = await this.deriveKey(password, salt, CURRENT_KDF_VERSION);
-        let dekWrapped: string;
-        try {
-            dekWrapped = Encryption.encryptWithKey(key, dek);
-        } finally {
-            key.fill(0);
-        }
+        salt: Buffer
+    ): WrapState {
+        if (sessionKey.length !== DEK_BYTES) throw new Error('A session key is 32 bytes');
+        const dekWrapped = Encryption.encryptWithKey(sessionKey, dek);
         const kept =
             recovery === 'keep'
                 ? {
@@ -319,6 +314,26 @@ export class SecretKeyService {
                   ? NO_RECOVERY
                   : this.recoveryWrap(dek, recovery);
         return { dekWrapped, wrapMode: 'password', kdfSalt: salt, version: CURRENT_KDF_VERSION, ...kept };
+    }
+
+    /**
+     * Le même emballage quand c'est le serveur qui a le mot de passe en main
+     * et en tire la clé de session lui-même. `salt` est tiré ici quand aucun
+     * appareil n'en dépend encore : la montée d'une ligne d'avant.
+     */
+    async prepareWrapWithPassword(
+        dek: Buffer,
+        password: string,
+        recovery: RecoveryInput | 'keep' | 'none',
+        existing: UserSecretKeyRow,
+        salt: Buffer = crypto.randomBytes(SALT_BYTES)
+    ): Promise<WrapState> {
+        const key = await this.deriveKey(password, salt, CURRENT_KDF_VERSION);
+        try {
+            return this.prepareWrapWithSessionKey(dek, key, recovery, existing, salt);
+        } finally {
+            key.fill(0);
+        }
     }
 
     /** La copie de la DEK sous la clé de session d'un code de récupération. */
@@ -339,7 +354,7 @@ export class SecretKeyService {
     }
 
     /**
-     * A password change: the new wrap and the new account hash land in one
+     * A password change: the new wrap and the hash of the new auth key land in one
      * transaction, with whatever `also` writes (the client keys under the new
      * password). Written apart, a failure in between would leave a DEK only the
      * new password opens behind a login only the old one passes.
@@ -347,12 +362,12 @@ export class SecretKeyService {
     async rewrapPasswordAndHash(
         userId: number,
         state: WrapState,
-        passwordHash: string,
+        authKeyHash: string,
         also?: (tx: Database) => Promise<void>
     ): Promise<void> {
         await this.db.transaction(async (tx) => {
             await tx.userSecretKeys.setWrap(userId, state);
-            await tx.users.updatePasswordHash(userId, passwordHash);
+            await tx.users.setAuthKeyHash(userId, authKeyHash);
             await also?.(tx);
         });
     }

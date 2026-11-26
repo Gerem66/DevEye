@@ -12,7 +12,7 @@ import {
     prepareRecoveryCode,
     type AccountConnection
 } from './account';
-import { derive, fakeAccount, type FakeAccount } from './account.fake';
+import { authKeyOf, derive, fakeAccount, type FakeAccount } from './account.fake';
 import { loadKeyring, StaleKekError, type KeyConnection } from './ring';
 
 const conn = (account: FakeAccount): AccountConnection & KeyConnection =>
@@ -222,7 +222,7 @@ describe('mot de passe oublié', () => {
         const opened = account.resetOpen();
         const password = 'mot de passe retrouvé';
         const material = await passwordResetMaterial(opened, code!.toLowerCase().replace(/-/g, ' '), password, derive);
-        await account.resetComplete({ password, ...material.request });
+        await account.resetComplete({ authKey: authKeyOf(password), ...material.request });
 
         assert.notEqual(material.recoveryCode, code);
         assert.equal(material.request.recoveryCode, undefined);
@@ -231,11 +231,11 @@ describe('mot de passe oublié', () => {
         // Le code neuf vaut à son tour, l'ancien plus du tout.
         const again = account.resetOpen();
         const stale = await passwordResetMaterial(again, code!, 'x'.repeat(12), derive);
-        await assert.rejects(account.resetComplete({ password: 'x'.repeat(12), ...stale.request }), {
+        await assert.rejects(account.resetComplete({ authKey: authKeyOf('x'.repeat(12)), ...stale.request }), {
             code: 'auth_invalid'
         });
         const last = await passwordResetMaterial(again, material.recoveryCode!, 'le dernier en date', derive);
-        await account.resetComplete({ password: 'le dernier en date', ...last.request });
+        await account.resetComplete({ authKey: authKeyOf('le dernier en date'), ...last.request });
         assert.equal(await reads(witness, (await ringOf(account, 'le dernier en date')).ring.keys.get(kid)), true);
     });
 
@@ -244,7 +244,7 @@ describe('mot de passe oublié', () => {
         const before = JSON.stringify(account.keys);
         const material = await passwordResetMaterial(account.resetOpen(), 'AAAA-AAAA-AAAA-AAAA', 'peu importe', derive);
         assert.deepEqual(material.request.clientKeys, []);
-        await assert.rejects(account.resetComplete({ password: 'peu importe', ...material.request }), {
+        await assert.rejects(account.resetComplete({ authKey: authKeyOf('peu importe'), ...material.request }), {
             code: 'auth_invalid'
         });
         assert.equal(JSON.stringify(account.keys), before);
@@ -260,7 +260,7 @@ describe('mot de passe oublié', () => {
         const material = await passwordResetMaterial(opened, 'ABCD-EFGH-IJKL-MNOP', 'nouveau mot de passe', derive);
         assert.equal(material.request.recoveryCode, 'ABCD-EFGH-IJKL-MNOP');
         assert.equal(material.request.recoverySessionKey, undefined);
-        await account.resetComplete({ password: 'nouveau mot de passe', ...material.request });
+        await account.resetComplete({ authKey: authKeyOf('nouveau mot de passe'), ...material.request });
         assert.notEqual(account.recovery, 'legacy');
         // La clé n'avait pas de copie sous ce code : elle est perdue, et l'appareil en tire une autre.
         const { ring } = await ringOf(account, 'nouveau mot de passe');

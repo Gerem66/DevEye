@@ -11,6 +11,7 @@ import { appVersion } from '@/version';
 import { createDatabase } from '@/db';
 import { runDataSteps } from '@/db/dataSteps';
 import { runMigrations } from '@/db/migrate';
+import { loadAuthSalt } from '@/auth/authKey';
 import { loadRefKeys, setRefKeys } from '@/Services/refKeys';
 import { assertSealFormat } from '@/Services/sealFormat';
 import { createDbPool, getQueryable, testConnection } from '@/db/pool';
@@ -82,11 +83,19 @@ async function main() {
         process.exit(1);
     }
 
+    const db = createDatabase(pool);
+    try {
+        // Avant le compte de développement, qui en tire sa clé de connexion.
+        await loadAuthSalt(db.serverAuthSalt);
+    } catch (e) {
+        logger.fatal((e as Error).message);
+        process.exit(1);
+    }
+
     if (process.env.SEED_DEV === 'true') {
         await seedDevAccount(pool);
     }
 
-    const db = createDatabase(pool);
     const crypt = new Encryption(env.CRYPT_KEY_A, env.CRYPT_KEY_B);
     try {
         setRefKeys(await loadRefKeys(db.serverRefKey, crypt));

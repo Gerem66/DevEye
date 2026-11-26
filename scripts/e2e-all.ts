@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import type { CommandOutput, DebugRun } from '@deveye/types';
 
 import { createTestClient, type TestClient } from '@/Services/debug/e2e/client';
+import { deviceAuthKey } from '@/Services/debug/e2e/device';
 import { batchesOf, e2eVerdict, parseSkips, scenarioLine, selectScenarios, staleSkips } from './lib/e2e-report';
 import { startTestServer, type TestServer } from './lib/test-server';
 
@@ -65,7 +66,7 @@ async function signIn(base: string): Promise<TestClient> {
     });
     const login = await browser.api<{ status: string; step?: string }>('/api/auth/login', {
         username: USERNAME,
-        password: PASSWORD
+        authKey: await deviceAuthKey(browser, PASSWORD)
     });
     if (login.status !== 'signedIn') {
         fail(

@@ -2,6 +2,7 @@ import type { LoginResponse, LoginStep, SessionBundle, User } from '@deveye/type
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
     ApiError,
+    authParams as apiAuthParams,
     login as apiLogin,
     loginCancel as apiLoginCancel,
     loginResend as apiLoginResend,
@@ -11,6 +12,7 @@ import {
     refresh as apiRefresh
 } from '../api/http';
 import { startActivityBeacon } from '../api/activity';
+import { signInWith } from './signIn';
 import { ws } from '../api/ws';
 import { setAdmission } from '../stores/admission';
 import { unlockAtLogin } from '../crypto/deviceKeys';
@@ -286,7 +288,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         async (username: string, password: string): Promise<LoginResult> => {
             loginPassword.current = password;
             try {
-                return await settleLogin(await apiLogin({ username, password }));
+                return await settleLogin(
+                    await signInWith({ params: apiAuthParams, login: apiLogin }, { username, password })
+                );
             } catch (e) {
                 loginPassword.current = null;
                 // Le message du refus s'affiche sous le formulaire, comme les autres.

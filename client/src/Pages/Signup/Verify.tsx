@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
+    passwordSchema,
     signupCompleteRequestSchema,
     signupCompleteResponseSchema,
     signupVerifyResponseSchema,
     type SignupVerifyResponse
 } from '@deveye/types';
 
-import { post } from '@/api/http';
+import { authParams, post } from '@/api/http';
+import { deviceAuthKey } from '@/crypto/deviceKeys';
 import TextInput from '@/Components/TextInput';
 import { useAuth } from '@/auth/AuthProvider';
 import { whenHomeReady } from '@/stores/homeReady';
@@ -54,17 +56,17 @@ export function SignupVerify({
         if (collapsing || !who) return;
         if (password.length < MIN_PASSWORD) return setError(`Le mot de passe fait ${MIN_PASSWORD} caractères minimum`);
         if (password !== confirm) return setError('Les mots de passe ne correspondent pas');
-        const parsed = signupCompleteRequestSchema.safeParse({ token, password });
-        if (!parsed.success) return setError('Vérifiez les informations saisies');
+        if (!passwordSchema.safeParse(password).success) return setError('Vérifiez les informations saisies');
 
         setError('');
         setCollapsing(true);
         const startedAt = Date.now();
         void (async () => {
             try {
+                const authKey = await deviceAuthKey(password, (await authParams()).kdf);
                 const { signupPlan } = await post(
                     '/api/auth/signup/complete',
-                    parsed.data,
+                    signupCompleteRequestSchema.parse({ token, authKey }),
                     signupCompleteResponseSchema
                 );
                 setSignupPlan(signupPlan);

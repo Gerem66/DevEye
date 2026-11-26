@@ -8,7 +8,7 @@ import { SecretKeyService, WrongSecretError } from '@/Services/SecretKeyService'
 import { FeatureError } from '@/features/_define';
 import { forgetSessionDek, forgetSessionsOf } from '@/Services/SecureStore';
 import { forgetStepUp, forgetStepUpsOf } from '@/Services/stepUp';
-import { hashPassword, verifyPassword } from './argon';
+import { authKeyOfPassword, hashAuthKey, verifyAccountPassword } from './authKey';
 import { clearAuthCookies, REFRESH_COOKIE } from './cookies';
 import { authTransport, readAccessToken } from './federation';
 import { clearFederationCookie, syncFederationCookie } from './federationCookie';
@@ -191,8 +191,7 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
                 return reply.code(401).send(err('auth_invalid', 'Current password is incorrect'));
             };
 
-            const valid = row.password_hash ? await verifyPassword(row.password_hash, currentPassword) : false;
-            if (!valid) return refuse();
+            if (!(await verifyAccountPassword(db.users, row, currentPassword))) return refuse();
 
             if (currentPassword === newPassword) {
                 return reply.code(400).send(err('validation', 'New password must differ from the current one'));
@@ -204,7 +203,7 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
             // Argon2 work is done before it opens (no connection held meanwhile).
             const secretKeys = new SecretKeyService(db, crypt);
             const keyRow = await db.userSecretKeys.get(row.id);
-            const newHash = await hashPassword(newPassword);
+            const newHash = await hashAuthKey(await authKeyOfPassword(newPassword));
             if (keyRow && secretKeys.isPasswordWrapped(keyRow)) {
                 // Le sel du nouveau mot de passe vient de l'appareil, qui a déjà
                 // ré-emballé sous lui ses clés de navigateur : les deux partent
@@ -240,7 +239,7 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
                     throw e;
                 }
             } else {
-                await db.users.updatePasswordHash(row.id, newHash);
+                await db.users.setAuthKeyHash(row.id, newHash);
             }
             clearAttempts('password', attemptKey);
 

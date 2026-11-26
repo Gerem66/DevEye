@@ -1,4 +1,4 @@
-import { verifyPassword } from '@/auth/argon';
+import { verifyAccountPassword } from '@/auth/authKey';
 import { clearAttempts, guardAttempt, recordFailedAttempt } from '@/Services/attempts';
 import { FeatureError, type FeatureContext } from './_define';
 
@@ -15,7 +15,7 @@ export async function assertAccountPassword(
     const key = String(ctx.userId);
     guardAttempt('password', key);
     const user = await ctx.db.users.findById(ctx.userId);
-    if (!user?.password_hash || !(await verifyPassword(user.password_hash, password))) {
+    if (!user || !(await verifyAccountPassword(ctx.db.users, user, password))) {
         recordFailedAttempt('password', key);
         ctx.audit({ action: failedAction, level: 'warning', description: 'Mot de passe incorrect' });
         throw new FeatureError('auth_invalid', 'Mot de passe incorrect');

@@ -35,6 +35,7 @@ interface FakeUser {
     email: string;
     username: string;
     password_hash: string;
+    auth_scheme: 'password' | 'key';
 }
 
 function serverRow(userId: number, dek: Buffer): UserSecretKeyRow {
@@ -67,6 +68,8 @@ function rowFrom(userId: number, state: WrapState): UserSecretKeyRow {
 }
 
 const OLD_PASSWORD = 'ancien-mot-de-passe';
+/** La clé de connexion que l'appareil tire du nouveau mot de passe : le service n'en garde que le hachage. */
+const NEW_AUTH_KEY = 'N'.repeat(43);
 const OLD_CODE = 'K7H2-9QXM-4ZPT-RW8N';
 
 /** Ce que l'appareil du compte a en main : la dérivation de son mot de passe et de son code, et les clés qui en sortent. */
@@ -130,9 +133,9 @@ function harness(options: {
         users: {
             findByEmail: async (email: string) => users.find((u) => u.email === email) ?? null,
             findById: async (id: number) => users.find((u) => u.id === id) ?? null,
-            updatePasswordHash: async (id: number, hash: string) => {
+            setAuthKeyHash: async (id: number, hash: string) => {
                 const user = users.find((u) => u.id === id);
-                if (user) user.password_hash = hash;
+                if (user) Object.assign(user, { password_hash: hash, auth_scheme: 'key' });
             }
         },
         userSecretKeys: {
@@ -230,7 +233,8 @@ const user = (id: number): FakeUser => ({
     id,
     email: `compte${id}@exemple.fr`,
     username: `compte${id}`,
-    password_hash: 'ancien'
+    password_hash: 'ancien',
+    auth_scheme: 'password'
 });
 
 describe('la réinitialisation du mot de passe', () => {
@@ -254,11 +258,12 @@ describe('la réinitialisation du mot de passe', () => {
             clientKeys: []
         });
 
-        const done = await h.service.complete({ token, password: 'nouveau-mot-de-passe' });
+        const done = await h.service.complete({ token, authKey: NEW_AUTH_KEY });
         assert.deepEqual(done, { ok: true, userId: 1, username: 'compte1', byRecoveryCode: false, lostClientKeys: 0 });
-        assert.ok(await verifyPassword(h.users[0].password_hash, 'nouveau-mot-de-passe'));
+        assert.ok(await verifyPassword(h.users[0].password_hash, NEW_AUTH_KEY));
+        assert.equal(h.users[0].auth_scheme, 'key', 'un compte d’avant quitte son schéma');
         assert.equal(await h.service.open(token), null);
-        assert.deepEqual(await h.service.complete({ token, password: 'encore-un-autre' }), {
+        assert.deepEqual(await h.service.complete({ token, authKey: 'A'.repeat(43) }), {
             ok: false,
             reason: 'not_found'
         });
@@ -305,9 +310,10 @@ describe('la réinitialisation du mot de passe', () => {
             next,
             nextCode,
             input: {
-                password: 'nouveau-mot-de-passe',
+                authKey: NEW_AUTH_KEY,
                 recoverySessionKey: device.recovery.sessionKey,
                 kdfSalt: passwordKdf.salt,
+                sessionKey: next.sessionKey,
                 newRecovery: { salt: recoveryKdf.salt, sessionKey: nextCode.sessionKey },
                 clientKeys: [
                     {
@@ -340,7 +346,7 @@ describe('la réinitialisation du mot de passe', () => {
 
     it('exige la preuve du code, et laisse le lien vivant après un code faux', async () => {
         const { h, device, saved, token } = await encryptedAccount(2);
-        assert.deepEqual(await h.service.complete({ token, password: 'nouveau-mot-de-passe' }), {
+        assert.deepEqual(await h.service.complete({ token, authKey: NEW_AUTH_KEY }), {
             ok: false,
             reason: 'recovery_required'
         });
@@ -362,7 +368,7 @@ describe('la réinitialisation du mot de passe', () => {
 
         const done = await h.service.complete({ token, ...sent.input });
         assert.deepEqual(done, { ok: true, userId: 2, username: 'compte2', byRecoveryCode: true, lostClientKeys: 1 });
-        assert.ok(await verifyPassword(h.users[0].password_hash, 'nouveau-mot-de-passe'));
+        assert.ok(await verifyPassword(h.users[0].password_hash, NEW_AUTH_KEY));
         assert.equal(await h.service.open(token), null);
 
         const rewrapped = h.keyRows.get(2);
@@ -450,10 +456,12 @@ describe('la réinitialisation du mot de passe', () => {
 
         const [passwordKdf, recoveryKdf] = [freshKdf(), freshKdf()];
         const nextCode = await deviceKeys('NOUVEAUCODE23456', recoveryKdf);
+        const next = await deviceKeys('nouveau-mot-de-passe', passwordKdf);
         const input = {
             token,
-            password: 'nouveau-mot-de-passe',
+            authKey: NEW_AUTH_KEY,
             kdfSalt: passwordKdf.salt,
+            sessionKey: next.sessionKey,
             newRecovery: { salt: recoveryKdf.salt, sessionKey: nextCode.sessionKey }
         };
         assert.deepEqual(await h.service.complete({ ...input, recoveryCode: 'AAAA-AAAA-AAAA-AAAA' }), {
@@ -471,7 +479,7 @@ describe('la réinitialisation du mot de passe', () => {
         });
         const rewrapped = h.keyRows.get(6);
         assert.ok(rewrapped);
-        assert.deepEqual(await keys.unwrapWithPassword(rewrapped, 'nouveau-mot-de-passe'), dek);
+        assert.deepEqual(keys.unwrapWithSessionKey(rewrapped, Buffer.from(next.sessionKey, 'base64url')), dek);
         // Le compte repart sous un code que son appareil a tiré.
         assert.equal(keys.recoveryKdfOf(rewrapped)?.scheme, 'session');
         assert.deepEqual(h.clientKeys, []);

@@ -2434,6 +2434,13 @@ CREATE TABLE `sentinel_allowlist` (
   CONSTRAINT `fk_allow_workspace` FOREIGN KEY (`workspace_id`) REFERENCES `workspaces` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE `server_auth_salt` (
+  `id` tinyint NOT NULL DEFAULT '1',
+  `salt` binary(16) NOT NULL,
+  PRIMARY KEY (`id`),
+  CONSTRAINT `chk_server_auth_salt_single` CHECK ((`id` = 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE `server_ref_key` (
   `id` tinyint NOT NULL DEFAULT '1',
   `sealed` text COLLATE utf8mb4_general_ci NOT NULL,
@@ -2823,6 +2830,7 @@ CREATE TABLE `users` (
   `email` varchar(320) COLLATE utf8mb4_general_ci NOT NULL,
   `username` varchar(64) COLLATE utf8mb4_general_ci NOT NULL,
   `password_hash` text COLLATE utf8mb4_general_ci NOT NULL,
+  `auth_scheme` enum('password','key') COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'password',
   `avatar` mediumtext COLLATE utf8mb4_general_ci NOT NULL DEFAULT (_utf8mb4'default-user.png'),
   `color` varchar(16) COLLATE utf8mb4_general_ci NOT NULL DEFAULT '',
   `role` varchar(16) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'user',

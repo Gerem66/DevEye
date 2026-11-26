@@ -6,7 +6,8 @@ import {
     type PasswordResetVerifyResponse
 } from '@deveye/types';
 
-import { ApiError, post } from '@/api/http';
+import { ApiError, authParams, post } from '@/api/http';
+import { deviceAuthKey } from '@/crypto/deviceKeys';
 import TextInput from '@/Components/TextInput';
 import { copyText } from '@/copyText';
 import { passwordResetMaterial } from '@/keys/account';
@@ -77,7 +78,8 @@ export function PasswordResetForm({
         setSaving(true);
         void (async () => {
             const material = await passwordResetMaterial(who, code, password);
-            const body = passwordResetCompleteRequestSchema.parse({ token, password, ...material.request });
+            const authKey = await deviceAuthKey(password, (await authParams()).kdf);
+            const body = passwordResetCompleteRequestSchema.parse({ token, authKey, ...material.request });
             const reply = await post('/api/auth/password-reset/complete', body, passwordResetCompleteResponseSchema);
             setDone({ username: reply.username, recoveryCode: material.recoveryCode });
         })()

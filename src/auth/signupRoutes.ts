@@ -20,7 +20,7 @@ import { assertAttemptAllowed, LockedOutError, recordFailedAttempt } from '@/Ser
 import type { AuditLog } from '@/Services/AuditLog';
 import { maintenance, MaintenanceError } from '@/Services/maintenance';
 import type { SignupService } from '@/Services/signup';
-import { hashPassword } from './argon';
+import { hashAuthKey } from './authKey';
 import { loadUserBundle } from './loadUserBundle';
 import { issueSession } from './session';
 
@@ -128,7 +128,7 @@ export async function signupRoutes(app: FastifyInstance, { db, audit, live, sign
                 return reply.code(400).send(err('validation', 'Demande invalide', parsed.error.flatten()));
             }
             assertSiteOpen();
-            const result = await signup.complete(parsed.data.token, await hashPassword(parsed.data.password));
+            const result = await signup.complete(parsed.data.token, await hashAuthKey(parsed.data.authKey));
             if (!result.ok) {
                 if (result.reason === 'closed') {
                     return reply.code(403).send(err('forbidden', 'Les inscriptions sont fermées sur ce serveur'));

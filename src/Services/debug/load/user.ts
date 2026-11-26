@@ -19,8 +19,8 @@ export interface UserEnv {
     base: string;
     host: string;
     runToken: string;
-    /** Le hachage du mot de passe commun aux comptes de l'essai. */
-    passwordHash: string;
+    /** Le hachage de la clé de connexion commune aux comptes de l'essai. */
+    authKeyHash: string;
     actions: LoadActions;
     meter: Meter;
     /** Coupé à la fin de la montée, ou sur Arrêter : chaque utilisateur s'en va. */
@@ -62,7 +62,7 @@ export async function simulateUser(identity: TestIdentity, env: UserEnv): Promis
     const send = timedSend(client, env);
     try {
         try {
-            await openTestAccount(env.db, identity, { passwordHash: env.passwordHash });
+            await openTestAccount(env.db, identity, { authKeyHash: env.authKeyHash });
             const started = performance.now();
             await signIn(client, identity);
             const me = await client.http('/api/auth/me');

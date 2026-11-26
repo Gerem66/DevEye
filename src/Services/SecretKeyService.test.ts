@@ -48,9 +48,9 @@ function fakeDb(opts: { failHash?: boolean } = {}): { db: Database; calls: strin
     const repos = (where: string) => ({
         userSecretKeys: { setWrap: async () => void calls.push(`${where}:setWrap`) },
         users: {
-            updatePasswordHash: async () => {
+            setAuthKeyHash: async () => {
                 if (opts.failHash) throw new Error('base indisponible');
-                calls.push(`${where}:updatePasswordHash`);
+                calls.push(`${where}:setAuthKeyHash`);
             }
         }
     });
@@ -69,7 +69,7 @@ describe('SecretKeyService', () => {
         const state = await keys.prepareWrapWithPassword(dek, 'nouveau-mot-de-passe', 'none', serverRow(1, dek));
         assert.deepEqual(calls, [], 'préparer ne touche pas à la base');
         await keys.rewrapPasswordAndHash(1, state, 'hash');
-        assert.deepEqual(calls, ['tx:setWrap', 'tx:updatePasswordHash']);
+        assert.deepEqual(calls, ['tx:setWrap', 'tx:setAuthKeyHash']);
     });
 
     it('un hachage qui échoue fait échouer le tout, sans écriture hors transaction', async () => {

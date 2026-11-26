@@ -35,6 +35,9 @@ const randomB64 = (bytes: number): string => toBase64Url(crypto.getRandomValues(
 
 export const refusal = (code: string): Error => Object.assign(new Error(code), { code });
 
+/** La clé de connexion d'un mot de passe, pour ce compte de papier : il sait la relire. */
+export const authKeyOf = (password: string): string => `cle-de:${password}`;
+
 interface StoredKey {
     kid: number;
     state: 'current' | 'retiring';
@@ -249,7 +252,9 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
         async resetComplete(body) {
             account.sent.push(['reset', body]);
             if (account.wrap !== null) {
-                if (!account.recovery || !body.kdfSalt || !body.newRecovery) throw refusal('validation');
+                if (!account.recovery || !body.kdfSalt || !body.sessionKey || !body.newRecovery) {
+                    throw refusal('validation');
+                }
                 const proof =
                     account.recovery === 'legacy'
                         ? body.recoveryCode === account.legacyCode
@@ -264,12 +269,12 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
                 }
                 // Une clé sans copie sous le code n'a plus rien qui l'ouvre.
                 account.keys = account.keys.filter((k) => k.wrapped === null || k.recoveryWrapped !== null);
-                account.wrap = await stored(body.password, body.kdfSalt);
+                account.wrap = { salt: body.kdfSalt, sessionKey: body.sessionKey };
                 account.recovery = body.newRecovery;
                 account.legacyCode = null;
                 account.unlocked = false;
             }
-            account.password = body.password;
+            account.password = body.authKey.slice(authKeyOf('').length);
         }
     };
     return account;

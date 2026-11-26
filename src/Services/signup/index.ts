@@ -58,7 +58,7 @@ export interface SignupService extends FeatureService {
     /** Le lien du mail vient d'être ouvert. `null` s'il ne mène plus à rien. */
     open(token: string): Promise<{ username: string; email: string } | null>;
     /** Crée le compte. Le mot de passe arrive déjà haché : Argon2 ne tourne pas en transaction. */
-    complete(token: string, passwordHash: string): Promise<SignupCompleteResult>;
+    complete(token: string, authKeyHash: string): Promise<SignupCompleteResult>;
     sweep(): Promise<number>;
 }
 
@@ -152,7 +152,7 @@ export function createSignupService(deps: SignupDeps): SignupService {
             return { username: row.username, email: row.email };
         },
 
-        async complete(token, passwordHash) {
+        async complete(token, authKeyHash) {
             const row = await db.pendingSignups.findLiveByTokenHash(sha256hex(token), now());
             if (!row) return { ok: false, reason: 'not_found' };
 
@@ -170,7 +170,7 @@ export function createSignupService(deps: SignupDeps): SignupService {
                 const { user, personalWorkspaceId } = await openAccount(tx, {
                     email: row.email,
                     username: row.username,
-                    passwordHash,
+                    authKeyHash,
                     role,
                     termsAcceptedAt: row.terms_accepted_at
                 });

@@ -51,6 +51,12 @@ export interface DebugRepo {
     purgeOrphanLogsNaming(usernamePrefix: string, sinceSeconds: number): Promise<number>;
     /** Les inscriptions en attente dont l'adresse suit ce motif `LIKE`. */
     purgeSignupsLike(pattern: string): Promise<number>;
+    /**
+     * Remet un compte d'essai au schéma d'avant, son mot de passe haché tel
+     * quel : de quoi éprouver son passage à la clé de connexion. Sans effet sur
+     * le compte d'une personne.
+     */
+    ageTestAccount(userId: number, passwordHash: string): Promise<void>;
 }
 
 /** La ligne d'un essai, jointe au compte qui l'a lancé. */
@@ -158,6 +164,12 @@ export function debugRepo(pool: Queryable): DebugRepo {
         async purgeSignupsLike(pattern) {
             const r = await pool.query('DELETE FROM pending_signups WHERE email LIKE ?', [pattern]);
             return r.rowCount;
+        },
+        async ageTestAccount(userId, passwordHash) {
+            await pool.query(
+                "UPDATE users SET password_hash = ?, auth_scheme = 'password' WHERE id = ? AND e2e_run IS NOT NULL",
+                [passwordHash, userId]
+            );
         }
     };
 }

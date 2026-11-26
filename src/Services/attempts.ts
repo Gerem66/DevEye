@@ -10,7 +10,16 @@ import { FeatureError } from '@/features/_define';
  * frein ; la trace, elle, est dans l'audit.
  */
 export type AttemptScope =
-    'login' | 'logincode' | 'signup' | 'reset' | 'twofa' | 'unlock' | 'recover' | 'password' | 'linkcode';
+    | 'login'
+    | 'loginpassword'
+    | 'logincode'
+    | 'signup'
+    | 'reset'
+    | 'twofa'
+    | 'unlock'
+    | 'recover'
+    | 'password'
+    | 'linkcode';
 
 interface AttemptEntry {
     failures: number;

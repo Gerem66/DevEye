@@ -6,8 +6,8 @@ import { e2eRunOf } from '@/Services/debug/e2e/identity';
 export interface OpenAccountInput {
     email: string;
     username: string;
-    /** Déjà haché : Argon2 ne tourne pas en transaction. */
-    passwordHash: string;
+    /** Le hachage de sa clé de connexion (`auth/authKey.ts`), déjà fait : Argon2 ne tourne pas en transaction. */
+    authKeyHash: string;
     role: UserRole;
     /** Secondes : quand les conditions du site ont été acceptées ; `null` sans site. */
     termsAcceptedAt: number | null;

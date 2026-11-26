@@ -15,7 +15,7 @@ import {
     type AesKey
 } from '@deveye/types/crypto';
 
-import { hashPassword } from '@/auth/argon';
+import { authKeyOfPassword, hashAuthKey, setAuthSalt } from '@/auth/authKey';
 import type { Database } from '@/db';
 import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
 import type { WrapState } from '@/db/repos/userSecretKeys';
@@ -78,8 +78,9 @@ async function passwordRow(userId: number, version: 2 | 3): Promise<UserSecretKe
     };
 }
 
+setAuthSalt(Buffer.alloc(16, 7));
 /** Le hachage du compte, que l'activation vérifie : calculé une fois. */
-const PASSWORD_HASH = hashPassword(PASSWORD);
+const PASSWORD_HASH = authKeyOfPassword(PASSWORD).then(hashAuthKey);
 
 function setup(row: UserSecretKeyRow) {
     const userId = row.user_id;
@@ -115,7 +116,14 @@ function setup(row: UserSecretKeyRow) {
             }
         },
         userClientKeys: clientKeys.userClientKeys,
-        users: { findById: async () => ({ re_auth_interval: null, password_hash: await PASSWORD_HASH }) },
+        users: {
+            findById: async () => ({
+                id: 1,
+                re_auth_interval: null,
+                password_hash: await PASSWORD_HASH,
+                auth_scheme: 'key'
+            })
+        },
         // Comme la vraie : ce qui a été écrit avant de lever est défait.
         transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
             const before = { stored, keys: clientKeys.users.map((k) => ({ ...k })) };

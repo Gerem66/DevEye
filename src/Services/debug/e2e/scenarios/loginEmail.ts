@@ -1,6 +1,7 @@
 import { loginCodeMail } from '@/Services/accountMails';
 import { maintenance } from '@/Services/maintenance';
 import type { TestSession } from '../accounts';
+import { deviceAuthKey } from '../device';
 import { check, expectRefusal, type E2eContext, type E2eScenario } from '../scenario';
 
 const CODE_SUBJECT = loginCodeMail({ username: '', code: '', browser: '', ip: '', at: 0 }).subject;
@@ -13,7 +14,7 @@ async function logIn(account: TestSession): Promise<LoginReply> {
     await account.client.api('/api/auth/logout', {});
     return account.client.api<LoginReply>('/api/auth/login', {
         username: account.username,
-        password: account.password
+        authKey: await deviceAuthKey(account.client, account.password)
     });
 }
 

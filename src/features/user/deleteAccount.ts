@@ -1,6 +1,6 @@
 import { userDeleteAccount } from '@deveye/types';
 
-import { verifyPassword } from '@/auth/argon';
+import { verifyAccountPassword } from '@/auth/authKey';
 import { assertAttemptAllowed, LockedOutError, recordFailedAttempt } from '@/Services/attempts';
 import { defineFeature, FeatureError, type FeatureDefinition } from '../_define';
 import { deleteUserEverywhere } from '../_users';
@@ -29,7 +29,7 @@ export const userDeleteAccountFeature: FeatureDefinition<
             if (e instanceof LockedOutError) throw new FeatureError('rate_limited', e.message);
             throw e;
         }
-        if (!(await verifyPassword(row.password_hash, input.password))) {
+        if (!(await verifyAccountPassword(ctx.db.users, row, input.password))) {
             recordFailedAttempt('password', attemptKey);
             ctx.audit({
                 action: 'user.deleteSelf_failed',

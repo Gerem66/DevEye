@@ -12,7 +12,7 @@ import {
     type SecrecyStatus
 } from '@deveye/types';
 
-import { verifyPassword } from '@/auth/argon';
+import { verifyAccountPassword } from '@/auth/authKey';
 import { clearAttempts, guardAttempt, recordFailedAttempt, type AttemptScope } from '@/Services/attempts';
 import { addWrappedClientKey, holdClientKeys, setRecoveryCopies } from '@/Services/clientKeys';
 import { WrongSecretError, type RecoveryInput } from '@/Services/SecretKeyService';
@@ -74,7 +74,7 @@ function refuseSecret(ctx: FeatureContext, scope: AttemptScope, action: string, 
 /** Verify the account password hash; throws a clean error on mismatch. */
 async function assertAccountPassword(ctx: FeatureContext, password: string, action: string): Promise<void> {
     const user = await ctx.db.users.findById(ctx.userId);
-    if (!user?.password_hash || !(await verifyPassword(user.password_hash, password))) {
+    if (!user || !(await verifyAccountPassword(ctx.db.users, user, password))) {
         refuseSecret(ctx, 'unlock', action, 'Mot de passe incorrect');
     }
 }

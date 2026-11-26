@@ -1,6 +1,6 @@
 import { userExportPrepare } from '@deveye/types';
 
-import { verifyPassword } from '@/auth/argon';
+import { verifyAccountPassword } from '@/auth/authKey';
 import { issueExportTicket } from '@/Services/accountExport/tickets';
 import { assertAttemptAllowed, LockedOutError, recordFailedAttempt } from '@/Services/attempts';
 import { maintenance } from '@/Services/maintenance';
@@ -33,7 +33,7 @@ export const userExportPrepareFeature: FeatureDefinition<
             if (e instanceof LockedOutError) throw new FeatureError('rate_limited', e.message);
             throw e;
         }
-        if (!(await verifyPassword(row.password_hash, input.password))) {
+        if (!(await verifyAccountPassword(ctx.db.users, row, input.password))) {
             recordFailedAttempt('password', attemptKey);
             ctx.audit({
                 action: 'user.export_failed',

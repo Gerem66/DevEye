@@ -70,8 +70,10 @@ dérivation. Une rotation la ré-emballe, et aucun condensé ne change.
 les blobs CloudSync (sous BMK, ou scellés par les appareils pour un partage
 chiffré de bout en bout), les fichiers de l'Hébergement (sous la racine de ses
 clés), les DEK emballées par mot de passe (`wrap_mode = 'password'`, ces
-lignes-là ne bougent pas), les secrets JWT, le `DEVICE_TOKEN_SECRET`, les jetons
-OAuth : autant de variables à part, sans lien.
+lignes-là ne bougent pas), la connexion des comptes (le sel de l'instance,
+`server_auth_salt`, n'est scellé sous aucune clé, et le hachage d'une clé de
+connexion n'en emploie aucune), les secrets JWT, le `DEVICE_TOKEN_SECRET`, les
+jetons OAuth : autant de variables à part, sans lien.
 
 ## Ce qui se passe si on change les variables sans rien faire
 

@@ -79,9 +79,11 @@ function showEncryptionInfo() {
                     la base de données, même volée avec la clé du serveur, ne suffit pas à lire ces données.
                 </p>
                 <p>
-                    Le serveur reçoit votre mot de passe à la connexion. Au déverrouillage, votre navigateur ne lui
-                    envoie que la clé qu&apos;il en tire : le serveur garde alors la DEK en mémoire le temps de la
-                    session déverrouillée, et pendant ce temps-là il déchiffre pour vous afficher vos données.
+                    Votre mot de passe ne part ni à la connexion ni au déverrouillage : votre navigateur n&apos;envoie
+                    que des clés qu&apos;il en tire. Celle du déverrouillage ouvre la DEK, que le serveur garde en
+                    mémoire le temps de la session déverrouillée : pendant ce temps-là il déchiffre pour vous afficher
+                    vos données. Le mot de passe part encore quand vous le changez, quand vous activez ce chiffrement et
+                    quand vous confirmez un geste sensible.
                 </p>
                 <p>
                     Ce mode protège l&apos;étage gardé (notes privées, coffre, projets confidentiels, boîtes mail

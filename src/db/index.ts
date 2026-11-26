@@ -4,6 +4,7 @@ import { devicesRepo, linkCodesRepo, type DevicesRepo, type LinkCodesRepo } from
 import { feedbackRepo, type FeedbackRepo } from './repos/feedback';
 import { logsRepo, type LogsRepo } from './repos/logs';
 import { maintenanceRepo, type MaintenanceRepo } from './repos/maintenance';
+import { serverAuthSaltRepo, type ServerAuthSaltRepo } from './repos/serverAuthSalt';
 import { serverRefKeyRepo, type ServerRefKeyRepo } from './repos/serverRefKey';
 import { dataStepsRepo, type DataStepsRepo } from './repos/dataSteps';
 import { metricsRepo, type MetricsRepo } from './repos/metrics';
@@ -69,6 +70,7 @@ export interface Database {
     feedback: FeedbackRepo;
     /** La maintenance du site et des features (voir `Services/maintenance.ts`). */
     maintenance: MaintenanceRepo;
+    serverAuthSalt: ServerAuthSaltRepo;
     serverRefKey: ServerRefKeyRepo;
     dataSteps: DataStepsRepo;
     devices: DevicesRepo;
@@ -133,6 +135,7 @@ export function databaseOn(q: Queryable, begin: BeginTransaction): Database {
         logs: logsRepo(q),
         feedback: feedbackRepo(q),
         maintenance: maintenanceRepo(q),
+        serverAuthSalt: serverAuthSaltRepo(q),
         serverRefKey: serverRefKeyRepo(q),
         dataSteps: dataStepsRepo(q),
         devices: devicesRepo(q),

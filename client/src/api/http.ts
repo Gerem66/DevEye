@@ -1,4 +1,5 @@
 import {
+    authParamsResponseSchema,
     changePasswordRequestSchema,
     changePasswordResponseSchema,
     loginRequestSchema,
@@ -6,6 +7,7 @@ import {
     meResponseSchema,
     refreshResponseSchema,
     resultSchema,
+    type AuthParamsResponse,
     type ChangePasswordRequest,
     type ChangePasswordResponse,
     type ErrorCode,
@@ -200,6 +202,11 @@ async function runRequest<TOut>(
         throw new ApiError(code, message, res.status, details);
     }
     return envelope.data.data;
+}
+
+/** Comment cette instance étire un mot de passe en clé de connexion, et si un compte d'avant y attend encore. */
+export function authParams(): Promise<AuthParamsResponse> {
+    return request('/api/auth/params', { method: 'GET' }, authParamsResponseSchema, null);
 }
 
 export function login(payload: LoginRequest): Promise<LoginResponse> {

@@ -204,7 +204,7 @@ export async function changeAccountPassword<T>(
 
 /** Ce que la page du lien « mot de passe oublié » ajoute au nouveau mot de passe. */
 export interface PasswordResetMaterial {
-    request: Omit<PasswordResetCompleteRequest, 'token' | 'password'>;
+    request: Omit<PasswordResetCompleteRequest, 'token' | 'authKey'>;
     /** Le code qui remplace celui qui vient de servir, à afficher une fois le serveur d'accord. */
     recoveryCode: string | null;
 }
@@ -226,7 +226,7 @@ export async function passwordResetMaterial(
     const provider = await cryptoProvider();
     const next = await fresh(password, derive);
     const renewed = await freshRecoveryCode(derive);
-    const posed = { kdfSalt: next.salt, newRecovery: renewed.material };
+    const posed = { kdfSalt: next.salt, sessionKey: next.keys.sessionKey, newRecovery: renewed.material };
     // Un code que le serveur avait tiré ne s'étire que chez lui, et aucune clé n'a de copie sous lui.
     if (opened.recovery.scheme === 'legacy') {
         return { request: { ...posed, recoveryCode: code, clientKeys: [] }, recoveryCode: renewed.code };

@@ -81,12 +81,13 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             findByIds: { args: [[1, 2]] },
             all: { args: [], global: "relevé d'administration" },
             search: { args: ['u', 10], global: "recherche d'administration" },
-            create: { args: [{ email: 'a@b.c', username: 'u', passwordHash: 'h' }] },
+            create: { args: [{ email: 'a@b.c', username: 'u', authKeyHash: 'h' }] },
             updateLastLogin: { args: [1, 0] },
             updateLastSeen: { args: [1, 0] },
             setPersonalWorkspace: { args: [1, 2] },
             setDefaultWorkspace: { args: [1, null] },
-            updatePasswordHash: { args: [1, 'h'] },
+            setAuthKeyHash: { args: [1, 'h'] },
+            anyOnPasswordScheme: { args: [], global: 'la page de connexion demande s’il reste un compte d’avant' },
             updateAvatar: { args: [1, 'a'] },
             updateUsername: { args: [1, 'u'] },
             updateColor: { args: [1, defaultUserColor(1)] },
@@ -536,6 +537,12 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             record: { args: ['m/001'] }
         }
     },
+    serverAuthSalt: {
+        global: "le sel de connexion, une ligne pour l'instance",
+        methods: {
+            get: { args: [] }
+        }
+    },
     serverRefKey: {
         global: "la racine des condensés à clé, une ligne pour l'instance",
         methods: {
@@ -555,7 +562,8 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             testAccounts: { args: [] },
             purgeLogsOf: { args: [[1]] },
             purgeOrphanLogsNaming: { args: ['p', 0] },
-            purgeSignupsLike: { args: ['%x%'] }
+            purgeSignupsLike: { args: ['%x%'] },
+            ageTestAccount: { args: [1, 'h'] }
         }
     }
 };
