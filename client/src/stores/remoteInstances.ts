@@ -26,8 +26,10 @@ import {
     writeRemoteTrust
 } from '@/api/remoteVault';
 import { ws, wsUrlOf, WsUnauthorizedError } from '@/api/ws';
+import { unlockAtLogin } from '@/crypto/sessionKey';
 import { getLocalUser, setActingUser } from './currentUser';
 import { requestSelectWorkspace } from './viewRequest';
+import { holdForLoginUnlock } from './secrecy';
 import { getActiveInstanceId, onWorkspaceChange, setRemoteWorkspaces } from './workspace';
 
 /**
@@ -362,16 +364,29 @@ function dropSession(instanceId: number): void {
 export type RemoteLoginStep =
     { status: 'pending'; step: LoginStep; to?: string; challenge: string } | { status: 'signedIn' };
 
+/** Le mot de passe d'une connexion en cours vers une instance, en mémoire le temps de ses étapes. */
+const loginPasswords = new Map<number, string>();
+
+/** Comme chez soi : la session de là-bas s'ouvre verrouillée, et ce navigateur la déverrouille aussitôt. */
+async function unlockRemote(instanceId: number, password: string): Promise<void> {
+    if (!(await ensureRemoteReady(instanceId))) return;
+    const conn = ws.connectionFor(instanceId);
+    if (conn) await unlockAtLogin(conn, password);
+}
+
 async function settleRemote(instanceId: number, res: LoginResponse, remember: boolean): Promise<RemoteLoginStep> {
     if (res.status === 'pending') {
         if (!res.challenge) throw new ApiError('forbidden', NOT_FEDERATED);
         return { status: 'pending', step: res.step, to: res.to, challenge: res.challenge };
     }
+    const password = loginPasswords.get(instanceId);
+    loginPasswords.delete(instanceId);
     if (!res.tokens) throw new ApiError('forbidden', NOT_FEDERATED);
     // La confiance accordée à ce navigateur vaut sans « Retenir » : c'est elle qu'on a cochée.
     const me = getLocalUser();
     if (res.trustToken && me) void writeRemoteTrust(me.id, instanceId, res.trustToken);
     await openSession(instanceId, res, res.tokens, remember);
+    if (password !== undefined) holdForLoginUnlock(unlockRemote(instanceId, password));
     return { status: 'signedIn' };
 }
 
@@ -382,13 +397,19 @@ export async function loginRemote(
 ): Promise<RemoteLoginStep> {
     const me = getLocalUser();
     const trustToken = me ? await readRemoteTrust(me.id, instanceId) : null;
-    const res = await requestAt(
-        anonymous(instanceId),
-        '/api/auth/login',
-        { method: 'POST', body: JSON.stringify({ ...credentials, ...(trustToken ? { trustToken } : {}) }) },
-        loginResponseSchema
-    );
-    return settleRemote(instanceId, res, remember);
+    loginPasswords.set(instanceId, credentials.password);
+    try {
+        const res = await requestAt(
+            anonymous(instanceId),
+            '/api/auth/login',
+            { method: 'POST', body: JSON.stringify({ ...credentials, ...(trustToken ? { trustToken } : {}) }) },
+            loginResponseSchema
+        );
+        return await settleRemote(instanceId, res, remember);
+    } catch (e) {
+        loginPasswords.delete(instanceId);
+        throw e;
+    }
 }
 
 export async function submitRemoteCode(
@@ -401,7 +422,11 @@ export async function submitRemoteCode(
         '/api/auth/login/verify',
         { method: 'POST', body: JSON.stringify(step) },
         loginResponseSchema
-    );
+    ).catch((e: unknown) => {
+        // Une connexion expirée ne se reprend pas : le mot de passe gardé pour elle part avec.
+        if (e instanceof ApiError && e.code === 'auth_expired') loginPasswords.delete(instanceId);
+        throw e;
+    });
     return settleRemote(instanceId, res, remember);
 }
 
@@ -420,6 +445,7 @@ export async function resendRemoteCode(
 }
 
 export function cancelRemoteLogin(instanceId: number, challenge: string): void {
+    loginPasswords.delete(instanceId);
     void requestAt(
         anonymous(instanceId),
         '/api/auth/login/cancel',

@@ -5,7 +5,6 @@ import type { Database } from '@/db';
 import type { SecrecyStatePush, UserSecretKeyRow, WorkspaceRow } from '@deveye/types';
 import Encryption from './Encryption';
 import { SecretKeyService } from './SecretKeyService';
-import { env } from '@/Utils/Env';
 
 /**
  * Default "sudo-like" grace window when the user hasn't configured one: once
@@ -281,7 +280,7 @@ export function forgetSessionDek(sessionId: string): void {
 }
 
 /**
- * Wipe every cached DEK of a user, stashed ones included, except the session
+ * Wipe every cached DEK of a user, lent ones included, except the session
  * that just proved the password (a password change, a recovery, a suspension:
  * what was unlocked under the old secret must not stay unlocked elsewhere).
  */
@@ -289,7 +288,6 @@ export function forgetSessionsOf(userId: number, keepSessionId?: string): void {
     for (const [sessionId, entry] of sessionDeks) {
         if (entry.userId === userId && sessionId !== keepSessionId) dropDek(sessionId, entry);
     }
-    discardPendingDeksForUser(userId);
     revokeExportDeksOf(userId);
 }
 
@@ -323,42 +321,13 @@ export function exitSessionCommand(sessionId: string, ticketId: number): void {
 }
 
 /**
- * Short-lived holding area for a DEK unwrapped at login but not yet bound to a
- * WS session (the codes of a login still to come): rather than carrying the
- * password through the challenge, the DEK is stashed under an opaque single-use
- * token that the login challenge holds. Entries self-expire.
- */
-interface PendingDek {
-    userId: number;
-    dek: Buffer;
-    graceMs: number;
-    expiresAt: number;
-}
-
-const pendingDeks = new Map<string, PendingDek>();
-
-/** TTL for a stashed DEK: the login challenge's own window. */
-const PENDING_DEK_TTL_MS = env.LOGIN_CHALLENGE_TTL_SECONDS * 1000;
-
-function sweepPendingDeks(now: number): void {
-    for (const [token, entry] of pendingDeks) {
-        if (now >= entry.expiresAt) {
-            entry.dek.fill(0);
-            pendingDeks.delete(token);
-        }
-    }
-}
-
-/**
  * Wipe what nobody reads any more. Every read path drops an expired entry it
- * meets, but a DEK cached at login for a WebSocket that never came, or left
- * behind by a socket that was superseded, is met by nobody.
+ * meets, but a DEK left behind by a socket that was superseded is met by nobody.
  */
 function sweep(now: number): void {
     for (const [sessionId, entry] of sessionDeks) {
         if (isExpired(entry, now)) dropDek(sessionId, entry);
     }
-    sweepPendingDeks(now);
     sweepExportDeks(now);
 }
 
@@ -380,57 +349,6 @@ export function stopDekSweeper(): void {
 /** Run one sweep as if it were `now`; for tests only. */
 export function sweepSessionDeksForTest(now: number): void {
     sweep(now);
-}
-
-/**
- * Stash a login-unwrapped DEK for an imminent login completion. Returns an
- * opaque token to keep in the challenge; pass it to {@link claimPendingDek}. Any prior
- * pending DEK for the same user is dropped first: a fresh login supersedes an
- * abandoned challenge.
- */
-export function stashPendingDek(userId: number, dek: Buffer, graceMs: number): string {
-    const now = Date.now();
-    sweepPendingDeks(now);
-    discardPendingDeksForUser(userId);
-    const token = randomBytes(18).toString('base64url');
-    pendingDeks.set(token, { userId, dek, graceMs, expiresAt: now + PENDING_DEK_TTL_MS });
-    return token;
-}
-
-/** Consume a stashed DEK (single use). Returns null when absent or expired. */
-export function claimPendingDek(token: string): { dek: Buffer; graceMs: number } | null {
-    const now = Date.now();
-    sweepPendingDeks(now);
-    const entry = pendingDeks.get(token);
-    if (!entry) return null;
-    pendingDeks.delete(token);
-    if (now >= entry.expiresAt) {
-        entry.dek.fill(0);
-        return null;
-    }
-    return { dek: entry.dek, graceMs: entry.graceMs };
-}
-
-/**
- * Drop a stashed DEK without binding it, wiping its key material. For a login
- * that will not open a session (cancelled, too many wrong codes) so the DEK
- * isn't left dangling until its TTL. A no-op for unknown tokens.
- */
-export function discardPendingDek(token: string): void {
-    const entry = pendingDeks.get(token);
-    if (!entry) return;
-    entry.dek.fill(0);
-    pendingDeks.delete(token);
-}
-
-/** Drop every stashed DEK belonging to a user, wiping key material. */
-export function discardPendingDeksForUser(userId: number): void {
-    for (const [token, entry] of pendingDeks) {
-        if (entry.userId === userId) {
-            entry.dek.fill(0);
-            pendingDeks.delete(token);
-        }
-    }
 }
 
 /**

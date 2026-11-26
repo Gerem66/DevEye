@@ -121,6 +121,25 @@ function armGraceTimer(durationMs: number = windowMs): void {
 type Waiter = { resolve: () => void; reject: (e: Error) => void };
 let waiters: Waiter[] = [];
 
+/**
+ * Le déverrouillage que le navigateur fait de lui-même à la connexion, tant
+ * qu'il court. Ce qui demande l'étage gardé pendant ce temps l'attend, au lieu
+ * d'ouvrir une invite pour un mot de passe qui vient d'être saisi.
+ */
+let loginUnlock: Promise<void> | null = null;
+
+export function holdForLoginUnlock(task: Promise<unknown>): void {
+    const settled: Promise<void> = task
+        .then(
+            () => refreshSecrecyStatus(),
+            () => undefined
+        )
+        .finally(() => {
+            if (loginUnlock === settled) loginUnlock = null;
+        });
+    loginUnlock = settled;
+}
+
 function emit(): void {
     for (const fn of listeners) fn();
 }
@@ -301,6 +320,7 @@ export async function lockSecrecyNow(): Promise<void> {
  */
 export function ensureUnlocked(): Promise<void> {
     if (state.unlocked) return Promise.resolve();
+    if (loginUnlock) return loginUnlock.then(ensureUnlocked);
     return new Promise<void>((resolve, reject) => {
         waiters.push({ resolve, reject });
         if (!state.prompting) set({ prompting: true });

@@ -137,11 +137,12 @@ export const passwordReset: E2eScenario = {
                 await account.client.connect();
                 type Status = { status: { enabled: boolean; unlocked: boolean } };
                 const opened = await account.client.send<Status>('secrecy.status', {});
-                check(opened.status.enabled && opened.status.unlocked, 'La connexion n’a pas ouvert les données');
+                check(opened.status.enabled, 'Le chiffrement par mot de passe n’a pas survécu au changement');
+                check(!opened.status.unlocked, 'La connexion a ouvert les données sans que l’appareil le demande');
 
-                // Verrouillée, la session se rouvre par la clé que l'appareil tire
-                // du mot de passe : lui ne part pas, et le serveur le refuse.
-                await account.client.send('secrecy.lock', {});
+                // La session s'ouvre verrouillée : c'est l'appareil qui la
+                // déverrouille, par la clé qu'il tire du mot de passe. Lui ne part
+                // pas, et le serveur le refuse.
                 await expectRefusal(account.client.send('secrecy.unlock', { password }), 'conflict');
                 await expectRefusal(
                     account.client.send('secrecy.unlock', {

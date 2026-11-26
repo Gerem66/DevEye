@@ -58,3 +58,21 @@ export async function unlockSession(
         }
     }
 }
+
+/**
+ * Juste après une connexion : la session s'ouvre verrouillée, et le navigateur
+ * la déverrouille avec le mot de passe qu'il vient de recevoir, sans seconde
+ * saisie. Rien à faire pour un compte sans chiffrement par mot de passe, ni
+ * pour celui qui redemande son mot de passe à chaque action. Rend vrai quand
+ * la session est ouverte.
+ */
+export async function unlockAtLogin(
+    conn: UnlockConnection,
+    password: string,
+    derive: typeof sessionKeyOf = sessionKeyOf
+): Promise<boolean> {
+    const { status } = await conn.send('secrecy.status', {});
+    if (!status.enabled || status.reAuthInterval === 0) return false;
+    if (!status.unlocked) await unlockSession(conn, password, derive);
+    return true;
+}

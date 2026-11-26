@@ -95,7 +95,8 @@ le chiffrement par mot de passe. Un espace partagé se lit sans invite.
 - Un compte chiffré y donne son code de récupération (`XXXX-XXXX-XXXX-XXXX`) en
   plus du nouveau mot de passe, et reçoit le code qui le remplace, affiché une
   fois. Ce n'est ni `SecrecyGate` ni `secrecy.recover` : rien n'est déverrouillé,
-  la connexion qui suit ouvre la session et la DEK.
+  la connexion qui suit ouvre la session, que le navigateur déverrouille
+  aussitôt.
 
 ## 2. Notes privées : aucune invite dédiée
 

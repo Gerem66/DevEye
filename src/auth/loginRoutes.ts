@@ -20,8 +20,6 @@ import { clearAttempts, recordFailedAttempt, type AttemptScope } from '@/Service
 import type Encryption from '@/Services/Encryption';
 import { maintenance, MaintenanceError } from '@/Services/maintenance';
 import { refKeys } from '@/Services/refKeys';
-import { SecretKeyService } from '@/Services/SecretKeyService';
-import { claimPendingDek, DEFAULT_DEK_GRACE_MS, rememberSessionDek, stashPendingDek } from '@/Services/SecureStore';
 import { phoneContext } from '@/Services/sealContexts';
 import { serverMail } from '@/Services/serverMail';
 import { sms, SmsQuotaError } from '@/Services/sms';
@@ -43,9 +41,8 @@ import { signLoginChallenge, verifyLoginChallenge } from './jwt';
 import { loadUserBundle } from './loadUserBundle';
 import { lockedOut } from './lockout';
 import {
-    abandonLoginChallenge,
+    endLoginChallenge,
     advanceLoginChallenge,
-    completeLoginChallenge,
     findLoginChallenge,
     issueLoginCode,
     LOGIN_CHALLENGE_MAX_FAILURES,
@@ -79,46 +76,6 @@ const STEP_LABELS: Record<LoginStep, string> = {
  * inconnu rien, et le temps de réponse dit qui existe.
  */
 const dummyHash: Promise<string> = hashPassword(randomBytes(32).toString('hex'));
-
-/**
- * Resolve the grace window (ms) for a freshly logged-in user from their
- * configured re-auth interval. Mirrors the secrecy feature: `null` → server
- * default, otherwise seconds → ms. `0` means "never cache".
- */
-function loginGraceMs(reAuthIntervalSeconds: number | null): number {
-    return reAuthIntervalSeconds === null ? DEFAULT_DEK_GRACE_MS : reAuthIntervalSeconds * 1000;
-}
-
-/**
- * Unwrap the user's DEK at login so the imminent WS session starts already
- * unlocked. Returns `null` when there's nothing to pre-cache: feature off, a `0`
- * re-auth interval, or a password that no longer unwraps the DEK (never blocks
- * login). Only runs on a real login: a reload reuses the access cookie.
- */
-async function unwrapDekForLogin(
-    db: Database,
-    crypt: Encryption,
-    userId: number,
-    password: string
-): Promise<{ dek: Buffer; graceMs: number } | null> {
-    const keys = new SecretKeyService(db, crypt);
-    try {
-        const row = await keys.ensureRow(userId);
-        if (!keys.isPasswordWrapped(row)) return null;
-        const user = await db.users.findById(userId);
-        const graceMs = loginGraceMs(user?.re_auth_interval ?? null);
-        if (graceMs <= 0) return null;
-        const dek = await keys.unwrapWithPassword(row, password);
-        // Le mot de passe est en main : une ligne dérivée sous un ancien profil
-        // Argon2 monte au profil courant.
-        if (keys.needsKdfUpgrade(row)) await keys.wrapWithPassword(userId, dek, password, 'keep', row);
-        return { dek, graceMs };
-    } catch {
-        // A wrong-secret or any failure here must never break login; the user
-        // will simply be prompted to unlock on first encrypted access.
-        return null;
-    }
-}
 
 /** L'origine fédérée d'une connexion, pour que l'audit dise d'où elle a été ouverte. */
 function federatedMetadata(req: FastifyRequest): { federatedOrigin: string } | Record<string, never> {
@@ -283,7 +240,7 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
         req: FastifyRequest,
         reply: FastifyReply,
         user: UserRow,
-        opts: { dek: { dek: Buffer; graceMs: number } | null; trust: boolean; passed: LoginStep[]; trusted: boolean }
+        opts: { trust: boolean; passed: LoginStep[]; trusted: boolean }
     ): Promise<FastifyReply> => {
         await db.users.updateLastLogin(user.id, Math.floor(Date.now() / 1000));
         const bundle = await loadUserBundle(db, user.id);
@@ -299,7 +256,6 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
             now: Math.floor(Date.now() / 1000)
         });
         syncFederationCookie(req, reply, bundle);
-        if (opts.dek) rememberSessionDek(sessionId, user.id, opts.dek.dek, opts.dek.graceMs);
         const trustToken = opts.trust ? await trust(req, reply, user.id) : undefined;
         const factors = opts.passed.map((s) => STEP_LABELS[s]);
         audit.record({
@@ -356,7 +312,7 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
                     continue;
                 }
                 if (sent === 'quota') {
-                    abandonLoginChallenge(challenge);
+                    endLoginChallenge(challenge);
                     dropChallengeCookie(req, reply);
                     return reply.code(429).send(err('rate_limited', new SmsQuotaError().message));
                 }
@@ -373,10 +329,9 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
                 )
             );
         }
-        completeLoginChallenge(challenge);
+        endLoginChallenge(challenge);
         dropChallengeCookie(req, reply);
-        const dek = challenge.pendingDekToken ? claimPendingDek(challenge.pendingDekToken) : null;
-        return signIn(req, reply, user, { dek, trust: challenge.trust, passed: challenge.passed, trusted: false });
+        return signIn(req, reply, user, { trust: challenge.trust, passed: challenge.passed, trusted: false });
     };
 
     /** La connexion en cours que nomme la requête, et son compte ; sinon le refus déjà envoyé. */
@@ -394,7 +349,7 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
         }
         const user = await db.users.findById(challenge.userId);
         if (!user || user.status === 'suspended') {
-            abandonLoginChallenge(challenge);
+            endLoginChallenge(challenge);
             dropChallengeCookie(req, reply);
             return reply.code(403).send(err('forbidden', 'Ce compte est suspendu. Contactez un administrateur.'));
         }
@@ -496,18 +451,11 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
             }
         }
 
-        // Unwrap the DEK now, while we hold the password, so the session starts
-        // unlocked (no double prompt). Skipped when the feature is off or the
-        // user opted into per-action re-prompts.
-        const pending = await unwrapDekForLogin(db, crypt, row.id, password);
         const trusted = await recognize(req, reply, row.id);
         const steps = await stepsFor(row, trusted);
-        if (steps.length === 0) return signIn(req, reply, row, { dek: pending, trust: false, passed: [], trusted });
+        if (steps.length === 0) return signIn(req, reply, row, { trust: false, passed: [], trusted });
 
-        // La session n'existe pas encore : la DEK attend côté serveur, sous un
-        // jeton opaque que la connexion en cours garde.
-        const pdkToken = pending ? stashPendingDek(row.id, pending.dek, pending.graceMs) : undefined;
-        const challenge = openLoginChallenge(row.id, steps, pdkToken);
+        const challenge = openLoginChallenge(row.id, steps);
         const token = await signLoginChallenge(row.id, challenge.id);
         if (authTransport(req) === 'cookie') setLoginChallengeCookie(reply, token);
         audit.record({
@@ -566,7 +514,7 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
                 // le seuil elle tombe, et la DEK mise de côté avec elle.
                 const exhausted = challenge.failures >= LOGIN_CHALLENGE_MAX_FAILURES;
                 if (exhausted) {
-                    abandonLoginChallenge(challenge);
+                    endLoginChallenge(challenge);
                     dropChallengeCookie(req, reply);
                 }
                 audit.record({
@@ -612,7 +560,7 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
                     .send(err('rate_limited', 'Patientez avant de redemander un code', { retryAfterMs: wait }));
             }
             if (challenge.sends >= LOGIN_CODE_MAX_SENDS) {
-                abandonLoginChallenge(challenge);
+                endLoginChallenge(challenge);
                 dropChallengeCookie(req, reply);
                 return reply.code(401).send(err('auth_expired', 'Trop de codes demandés : recommencez la connexion'));
             }
@@ -621,15 +569,14 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
     );
 
     /**
-     * Abandon an in-progress login: clear the cookie and release any DEK
-     * stashed at the password step. Always succeeds, so the client can call it
-     * unconditionally.
+     * Abandon an in-progress login: clear the cookie and end the challenge.
+     * Always succeeds, so the client can call it unconditionally.
      */
     app.post('/api/auth/login/cancel', async (req, reply) => {
         const token = readChallengeToken(req);
         const claims = token ? await verifyLoginChallenge(token) : null;
         const challenge = claims ? findLoginChallenge(claims.challengeId, claims.userId) : null;
-        if (challenge) abandonLoginChallenge(challenge);
+        if (challenge) endLoginChallenge(challenge);
         dropChallengeCookie(req, reply);
         return reply.send(ok({ cancelled: true as const }));
     });

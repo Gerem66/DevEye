@@ -3,7 +3,6 @@ import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto
 import type { LoginStep } from '@deveye/types';
 
 import type Encryption from '@/Services/Encryption';
-import { discardPendingDek } from '@/Services/SecureStore';
 import { env } from '@/Utils/Env';
 
 /**
@@ -30,8 +29,6 @@ export interface LoginChallenge {
     steps: LoginStep[];
     /** Les étapes franchies, pour le journal. */
     passed: LoginStep[];
-    /** La DEK déballée au mot de passe, rendue à la session qui s'ouvrira. */
-    pendingDekToken?: string;
     /** Le code de l'étape en cours, quand elle en envoie un. */
     code: { hash: string; expiresAt: number } | null;
     sentAt: number;
@@ -44,28 +41,22 @@ export interface LoginChallenge {
 
 const challenges = new Map<string, LoginChallenge>();
 
-function drop(challenge: LoginChallenge, keepDek: boolean): void {
-    challenges.delete(challenge.id);
-    if (!keepDek && challenge.pendingDekToken) discardPendingDek(challenge.pendingDekToken);
-}
-
 function sweep(now: number): void {
     for (const challenge of challenges.values()) {
-        if (now >= challenge.expiresAt) drop(challenge, false);
+        if (now >= challenge.expiresAt) challenges.delete(challenge.id);
     }
 }
 
-export function openLoginChallenge(userId: number, steps: LoginStep[], pendingDekToken?: string): LoginChallenge {
+export function openLoginChallenge(userId: number, steps: LoginStep[]): LoginChallenge {
     const now = Date.now();
     sweep(now);
     const mine = [...challenges.values()].filter((c) => c.userId === userId);
-    for (const old of mine.slice(0, Math.max(0, mine.length - MAX_PER_USER + 1))) drop(old, false);
+    for (const old of mine.slice(0, Math.max(0, mine.length - MAX_PER_USER + 1))) challenges.delete(old.id);
     const challenge: LoginChallenge = {
         id: randomBytes(18).toString('base64url'),
         userId,
         steps,
         passed: [],
-        pendingDekToken,
         code: null,
         sentAt: 0,
         sends: 0,
@@ -84,20 +75,15 @@ export function findLoginChallenge(id: string, userId: number): LoginChallenge |
     return challenge && challenge.userId === userId ? challenge : null;
 }
 
-/** Abandonnée (annulée, trop de codes faux) : la DEK mise de côté s'efface avec elle. */
-export function abandonLoginChallenge(challenge: LoginChallenge): void {
-    drop(challenge, false);
-}
-
-/** Aboutie : la DEK reste à réclamer par la session qui s'ouvre. */
-export function completeLoginChallenge(challenge: LoginChallenge): void {
-    drop(challenge, true);
+/** Aboutie ou abandonnée (annulée, trop de codes faux) : elle ne se reprend plus. */
+export function endLoginChallenge(challenge: LoginChallenge): void {
+    challenges.delete(challenge.id);
 }
 
 /** Toutes les connexions en cours d'un compte : mot de passe changé, compte suspendu. */
 export function abandonLoginChallengesOf(userId: number): void {
     for (const challenge of challenges.values()) {
-        if (challenge.userId === userId) abandonLoginChallenge(challenge);
+        if (challenge.userId === userId) endLoginChallenge(challenge);
     }
 }
 

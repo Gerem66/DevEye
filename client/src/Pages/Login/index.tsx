@@ -352,7 +352,7 @@ function LoginPage({ onSignup, onForgot, prefillUsername, onBack }: LoginPagePro
 
     /**
      * Leave the current step: reset the form and tell the server to drop the
-     * pending login (and any DEK stashed at the password step). Best-effort:
+     * pending login. Best-effort:
      * a network error must not trap the user on the step card.
      */
     const onCancelStep = () => {

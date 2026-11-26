@@ -5,7 +5,7 @@ import { fromHex, toBase64Url } from '@deveye/types/crypto';
 
 import { argon2idHere } from './argon2Core';
 import { ARGON2_PASSWORD, ARGON2_SALT_HEX } from './argon2Vectors';
-import { sessionKeyOf, unlockSession, type UnlockConnection } from './sessionKey';
+import { sessionKeyOf, unlockAtLogin, unlockSession, type UnlockConnection } from './sessionKey';
 
 /**
  * Le vecteur du serveur (`src/Services/SecretKeyService.test.ts`) : ce mot de
@@ -89,5 +89,31 @@ describe('la clé de session', () => {
                 ? Promise.resolve({ status: status({ scheme: 'legacy' }) })
                 : Promise.reject(refusal('conflict'))) as UnlockConnection['send'];
         await assert.rejects(unlockSession(twice.conn, 'x', derive), { code: 'conflict' });
+    });
+});
+
+describe('le déverrouillage à la connexion', () => {
+    it('ouvre de lui-même la session qui vient de s’ouvrir verrouillée', async () => {
+        const { conn, sent } = connection([status(KDF)]);
+        assert.equal(await unlockAtLogin(conn, ARGON2_PASSWORD, derive), true);
+        assert.deepEqual(sent, [{ sessionKey: SESSION_KEY }]);
+    });
+
+    it('ne fait rien pour un compte sans chiffrement par mot de passe', async () => {
+        const { conn, sent } = connection([status(null)]);
+        assert.equal(await unlockAtLogin(conn, ARGON2_PASSWORD, derive), false);
+        assert.deepEqual(sent, []);
+    });
+
+    it('ne fait rien pour qui redemande son mot de passe à chaque action', async () => {
+        const { conn, sent } = connection([{ ...status(KDF), reAuthInterval: 0 }]);
+        assert.equal(await unlockAtLogin(conn, ARGON2_PASSWORD, derive), false);
+        assert.deepEqual(sent, []);
+    });
+
+    it('ne renvoie rien à une session déjà ouverte', async () => {
+        const { conn, sent } = connection([{ ...status(KDF), unlocked: true }]);
+        assert.equal(await unlockAtLogin(conn, ARGON2_PASSWORD, derive), true);
+        assert.deepEqual(sent, []);
     });
 });

@@ -5,7 +5,7 @@ import Encryption from '@/Services/Encryption';
 import {
     abandonLoginChallengesOf,
     advanceLoginChallenge,
-    completeLoginChallenge,
+    endLoginChallenge,
     findLoginChallenge,
     issueLoginCode,
     LOGIN_CODE_TTL_MS,
@@ -23,7 +23,7 @@ describe('loginChallenge', () => {
         assert.ok(matchesLoginCode(crypt, challenge, code, 2_000));
         assert.ok(!matchesLoginCode(crypt, challenge, code === '000000' ? '111111' : '000000', 2_000));
         assert.ok(!matchesLoginCode(crypt, challenge, code, 1_000 + LOGIN_CODE_TTL_MS));
-        completeLoginChallenge(challenge);
+        endLoginChallenge(challenge);
     });
 
     it('un code redemandé remplace le précédent', () => {
@@ -35,7 +35,7 @@ describe('loginChallenge', () => {
         assert.ok(!matchesLoginCode(crypt, challenge, first, 3_000));
         assert.ok(matchesLoginCode(crypt, challenge, second, 3_000));
         assert.equal(challenge.sends >= 2, true);
-        completeLoginChallenge(challenge);
+        endLoginChallenge(challenge);
     });
 
     it('franchir une étape efface son code et retient ce qui a été prouvé', () => {
@@ -47,7 +47,7 @@ describe('loginChallenge', () => {
         assert.equal(challenge.sends, 0);
         advanceLoginChallenge(challenge, false);
         assert.deepEqual(challenge.passed, ['email']);
-        completeLoginChallenge(challenge);
+        endLoginChallenge(challenge);
     });
 
     it('ne se retrouve que pour son compte, et plus après abandon', () => {

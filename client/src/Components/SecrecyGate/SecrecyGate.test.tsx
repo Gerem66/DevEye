@@ -5,7 +5,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import type { sessionKeyOf } from '@/crypto/sessionKey';
-import { ensureUnlocked, getSecrecy, UnlockCancelledError } from '@/stores/secrecy';
+import { ensureUnlocked, getSecrecy, holdForLoginUnlock, UnlockCancelledError } from '@/stores/secrecy';
 import { fakeServer, Refusal } from '@/test/fakeServer';
 import SecrecyGate from './SecrecyGate';
 
@@ -89,6 +89,42 @@ test('un mot de passe refusé s’efface du champ, et l’invite reste ouverte',
     await user.click(screen.getByRole('button', { name: 'Annuler' }));
     assert.ok((await waiting) instanceof UnlockCancelledError);
     assert.equal(server.calls('secrecy.unlock').length, 1);
+});
+
+test('ce qui demande l’étage gardé pendant le déverrouillage de la connexion l’attend, sans invite', async () => {
+    let status = LOCKED;
+    server.on('secrecy.status', () => ({ status }));
+    await server.connect();
+    await waitFor(() => assert.equal(getSecrecy().enabled, true));
+    render(<SecrecyGate derive={derive} />);
+
+    // La connexion vient d'aboutir : le navigateur déverrouille de lui-même.
+    let done!: () => void;
+    holdForLoginUnlock(new Promise<void>((resolve) => (done = resolve)));
+    const waiting = ensureUnlocked().then(() => 'ouverte' as const);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(!screen.queryByRole('dialog'));
+
+    status = UNLOCKED;
+    done();
+    assert.equal(await waiting, 'ouverte');
+    assert.ok(!screen.queryByRole('dialog'));
+    assert.deepEqual(server.calls('secrecy.unlock'), []);
+});
+
+test('si ce déverrouillage échoue, l’invite reprend la main', async () => {
+    server.on('secrecy.status', () => ({ status: LOCKED }));
+    await server.connect();
+    await waitFor(() => assert.equal(getSecrecy().enabled, true));
+    render(<SecrecyGate derive={derive} />);
+
+    holdForLoginUnlock(Promise.reject(new Error('worker indisponible')));
+    const waiting = ensureUnlocked().catch((error: Error) => error);
+
+    assert.ok(await screen.findByRole('dialog'));
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Annuler' }));
+    assert.ok((await waiting) instanceof UnlockCancelledError);
 });
 
 test('un compte d’avant la clé de session envoie son mot de passe, pour la dernière fois', async () => {

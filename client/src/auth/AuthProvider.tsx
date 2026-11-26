@@ -13,7 +13,8 @@ import {
 import { startActivityBeacon } from '../api/activity';
 import { ws } from '../api/ws';
 import { setAdmission } from '../stores/admission';
-import { setUnlocked } from '../stores/secrecy';
+import { unlockAtLogin } from '../crypto/sessionKey';
+import { holdForLoginUnlock, setUnlocked } from '../stores/secrecy';
 import { resetHomeReady } from '../stores/homeReady';
 import { resetTheme, syncThemeFromServer } from '../stores/theme';
 import { resetHomeLayout, syncHomeLayoutFromServer } from '../stores/homeLayout';
@@ -127,6 +128,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setCurrentUser(state.user);
     }, [state.user]);
     const refreshing = useRef<Promise<void> | null>(null);
+    /** Le mot de passe d'une connexion en cours, en mémoire le temps de ses étapes : voir `settleLogin`. */
+    const loginPassword = useRef<string | null>(null);
     const reauthLock = useRef(false);
     // La reprise après indisponibilité : un seul essai en vol, le délai doublant
     // jusqu'au plafond. `refreshRef` évite la boucle de dépendances entre la
@@ -160,6 +163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         cancelRetry();
         // Une requête qu'une coupure a laissée en vol attendrait sinon une socket qui ne reviendra pas.
         ws.close();
+        loginPassword.current = null;
         setUnlocked(false);
         // The next sign-in must wait for the home's first data again rather than
         // inherit this session's "ready" flag.
@@ -234,40 +238,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
     }, [setAnonymous, scheduleRetry, startSession, holdForMaintenance]);
 
-    /** Une réponse de connexion : l'étape suivante, ou la session ouverte. */
+    /**
+     * Une réponse de connexion : l'étape suivante, ou la session ouverte. La
+     * session s'ouvre verrouillée : le navigateur la déverrouille aussitôt avec
+     * le mot de passe qu'il a gardé le temps des étapes, puis l'oublie.
+     */
     const settleLogin = useCallback(
         async (reply: LoginResponse): Promise<LoginResult> => {
             if (reply.status === 'pending') return { step: reply.step, to: reply.to };
-            await startSession(reply);
+            const password = loginPassword.current;
+            loginPassword.current = null;
+            const opened = startSession(reply);
+            if (password !== null) holdForLoginUnlock(opened.then(() => unlockAtLogin(ws, password)));
+            await opened;
             return null;
         },
         [startSession]
     );
 
+    /** Une connexion expirée ne se reprend pas : le mot de passe gardé pour elle part avec. */
+    const duringLogin = useCallback(
+        async (step: Promise<LoginResponse>): Promise<LoginResult> => {
+            try {
+                return await settleLogin(await step);
+            } catch (e) {
+                if (e instanceof ApiError && e.code === 'auth_expired') loginPassword.current = null;
+                throw e;
+            }
+        },
+        [settleLogin]
+    );
+
     const login = useCallback(
         async (username: string, password: string): Promise<LoginResult> => {
-            const reply = await apiLogin({ username, password }).catch((e: unknown) => {
+            loginPassword.current = password;
+            try {
+                return await settleLogin(await apiLogin({ username, password }));
+            } catch (e) {
+                loginPassword.current = null;
                 // Le message du refus s'affiche sous le formulaire, comme les autres.
                 isMaintenanceRefusal(e);
                 throw e;
-            });
-            return settleLogin(reply);
+            }
         },
         [settleLogin]
     );
 
     const verifyLogin = useCallback(
-        async (code: string, trust: boolean): Promise<LoginResult> =>
-            settleLogin(await apiLoginVerify({ code, trust })),
-        [settleLogin]
+        (code: string, trust: boolean): Promise<LoginResult> => duringLogin(apiLoginVerify({ code, trust })),
+        [duringLogin]
     );
 
-    const resendLoginCode = useCallback(
-        async (): Promise<LoginResult> => settleLogin(await apiLoginResend()),
-        [settleLogin]
-    );
+    const resendLoginCode = useCallback((): Promise<LoginResult> => duringLogin(apiLoginResend()), [duringLogin]);
 
-    const cancelLogin = useCallback(() => void apiLoginCancel(), []);
+    const cancelLogin = useCallback(() => {
+        loginPassword.current = null;
+        void apiLoginCancel();
+    }, []);
 
     const logout = useCallback(async () => {
         try {

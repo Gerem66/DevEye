@@ -50,13 +50,14 @@ décrit côté types dans `src/domain/secrecy.ts` de `@deveye/types`.
       la tire seul (`secrecy.status` lui donne le sel et les coûts ; Argon2id
       tourne dans un worker, `client/src/crypto/`), et c'est elle que
       `secrecy.unlock` reçoit : l'invite de déverrouillage n'envoie plus le mot
-      de passe. Le serveur sait la tirer aussi tant qu'il reçoit le mot de
-      passe, donc à la connexion, où la session s'ouvre déverrouillée sans
-      seconde saisie. Le profil est versionné par ligne (`KDF_VERSIONS`) : une
-      ligne d'avant la clé de session (profils 1 et 2, où la clé d'emballage
-      est la sortie d'Argon2id, que seul le serveur sait employer) monte à la
-      connexion suivante ; à défaut, son premier déverrouillage envoie le mot
-      de passe une dernière fois, et le serveur la ré-emballe.
+      de passe. Le serveur sait la tirer aussi là où il reçoit encore le mot
+      de passe (activation, changement de mot de passe, récupération, export),
+      pour ré-emballer la DEK. Le profil est versionné par ligne
+      (`KDF_VERSIONS`) : une ligne d'avant la clé de session (profils 1 et 2,
+      où la clé d'emballage est la sortie d'Argon2id, que seul le serveur sait
+      employer) envoie le mot de passe une dernière fois à son premier
+      déverrouillage, celui de la connexion suivante le plus souvent, et le
+      serveur la ré-emballe.
       Limite à connaître : activer le chiffrement ne fait pas
       tourner la DEK. Une sauvegarde de la base antérieure à l'activation contient
       encore `dek_wrapped` sous la clé serveur, et cette DEK est toujours celle
@@ -163,31 +164,28 @@ Handlers dans `src/features/secrecy/index.ts`. Quand elle est **ON** :
   (re)connexion, ce qui couvre ce qu'une socket fermée n'a pas entendu. Toute
   fermeture de socket efface la DEK de la session, donc de ses autres onglets.
 
-## Pré-cache de la DEK au login
+## Le déverrouillage à la connexion
 
-Pour éviter de saisir le mot de passe deux fois d'affilée (login, puis unlock),
-la DEK est déballée **au moment du login** (route `POST /api/auth/login`, où le
-mot de passe est disponible en clair) et cachée sous la `sessionId` émise, via
-`rememberSessionDek`. Voir `unwrapDekForLogin` dans `src/auth/loginRoutes.ts`.
+Une session s'ouvre **verrouillée** : la connexion ne déballe rien. C'est le
+navigateur qui la déverrouille, aussitôt la socket ouverte, avec le mot de
+passe qu'on vient de lui donner : il en tire la clé de session et l'envoie
+(`unlockAtLogin`, `client/src/crypto/sessionKey.ts`). D'où une connexion sans
+seconde saisie, sans que le serveur ait eu à garder une clé entre deux étapes.
 
-- Ne se déclenche **que** si la feature est ON **et** `reAuthInterval > 0`.
-- **Ne se déclenche jamais** au F5 / auto-login : ces flux réutilisent le cookie
-  d'accès et n'appellent jamais `/api/auth/login`, donc aucune DEK n'est
-  pré-cachée : le serveur redemande alors le mot de passe (comportement voulu).
-- **Étapes après le mot de passe** (code par mail, application, SMS) : la
-  session n'existe qu'après la dernière. La DEK déballée au login est gardée
-  côté serveur dans un _pending store_ (`stashPendingDek`) sous un token opaque
-  que la connexion en cours garde en mémoire (`src/auth/loginChallenge.ts`),
-  jamais le mot de passe lui-même. La dernière étape la réclame
-  (`claimPendingDek`) et la lie à la session émise. Nettoyage du matériel crypto
-  en attente :
-    - les entrées expirent avec la connexion en cours
-      (`LOGIN_CHALLENGE_TTL_SECONDS`, 15 min par défaut, sweep paresseux) ;
-    - un nouveau login purge les pending DEK du même user (`stashPendingDek`
-      appelle `discardPendingDeksForUser`), ce qui couvre "Retour puis re-login" ;
-    - le bouton "Retour" appelle `POST /api/auth/login/cancel`, qui efface le
-      cookie de la connexion en cours et `discardPendingDek` (libération
-      immédiate), comme cinq codes faux ou trop de codes redemandés.
+- Le mot de passe reste en mémoire de l'onglet le temps des étapes (code par
+  mail, application, SMS), puis s'oublie : à l'ouverture de la session, à
+  l'annulation, ou quand la connexion en cours expire
+  (`client/src/auth/AuthProvider.tsx`).
+- Tant que ce déverrouillage court, ce qui demande l'étage gardé l'attend au
+  lieu d'ouvrir l'invite (`holdForLoginUnlock`, `client/src/stores/secrecy.ts`).
+  S'il échoue, l'invite reprend la main à la première action qui en a besoin.
+- Rien ne se passe pour un compte sans chiffrement par mot de passe, ni pour
+  celui qui a réglé « à chaque action » (`reAuthInterval` à 0).
+- Au F5 et à la reprise d'une session, il n'y a pas de mot de passe : la
+  session garde l'état que le serveur lui connaît, et l'invite s'ouvre quand
+  la fenêtre de grâce est passée.
+- Une instance distante se déverrouille de même, sur sa propre socket, après
+  qu'on s'y est connecté (`client/src/stores/remoteInstances.ts`).
 
 ## La DEK prêtée à une exportation
 
@@ -264,8 +262,8 @@ Application directe des deux étages ci-dessus (`features/notes/src/server/handl
 - Mots de passe hachés en **Argon2id** (`src/auth/argon.ts`) ; un hachage bcrypt
   encore en base est remplacé par Argon2id à la connexion suivante.
 - Sessions par JWT (access + refresh en cookies), `sessionId` partagée entre le
-  monde HTTP (login) et le monde WS (features). C'est cette `sessionId` qui relie
-  le pré-cache de la DEK au login à la session WS qui l'utilisera.
+  monde HTTP (login) et le monde WS (features). C'est sous cette `sessionId` que
+  le serveur garde la DEK d'une session déverrouillée.
 - **Sessions fédérées** : la page d'une autre instance DevEye listée dans
   `FEDERATION_ORIGINS` ouvre une session « au porteur », jetons dans le corps et
   ticket à usage unique pour la socket, sans jamais un cookie. Éteint par défaut.
@@ -592,8 +590,7 @@ Le clair existe déjà sur les appareils : ce sont eux qui tiennent la clé.
   à son rang, à son blob et au nom du contenu). Le serveur stocke et relaie
   sans déchiffrer.
 - Pourquoi pas le **mot de passe du compte** : le serveur le reçoit à chaque
-  connexion (c'est lui qui déverrouille la DEK). Une clé qui en dériverait lui
-  serait accessible.
+  connexion. Une clé qui en dériverait lui serait accessible.
 
 Ce que ça protège : les contenus contre la base, l'env, le bucket et le
 disque réunis, et contre un opérateur qui lit. Ce que ça ne protège pas :
