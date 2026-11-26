@@ -492,18 +492,24 @@ export async function convertHeldCell(
         if (!workspace) continue;
         const scope: TierScope = { id: workspace.id, kind: workspace.kind, ownerUserId: workspace.owner_user_id };
         const cipher = heldCipher(await tierKeysOf(db, crypt, scope), cell.feature);
-        const source =
-            from === 'server'
-                ? createOpenCipher(db, crypt, workspace.id)
-                : await createUngatedSessionCipher(db, crypt, workspace);
+        let source: Cipher | null;
+        try {
+            source =
+                from === 'server'
+                    ? createOpenCipher(db, crypt, workspace.id)
+                    : await createUngatedSessionCipher(db, crypt, workspace);
+            // Une clé d'espace qui ne s'ouvre pas doit lever ici, pas faire passer chaque cellule pour illisible.
+            if (cipher && source) await source.encrypt('');
+        } catch (cause) {
+            throw new Error(`espace ${workspace.id} : ${(cause as Error).message}`, { cause });
+        }
         if (!cipher || !source) {
             tally.leftToDevices += 1;
             continue;
         }
-        // Une clé d'espace qui ne s'ouvre pas doit lever ici, pas faire passer chaque cellule pour illisible.
-        await source.encrypt('');
+        const opened = source;
         await walk(q, [cell], workspace.id, { like: 'NOT LIKE', pattern: SEALED }, null, async (_, key, value) => {
-            const plain = await source.tryDecrypt(value);
+            const plain = await opened.tryDecrypt(value);
             if (plain === null) {
                 tally.unreadable += 1;
                 return true;
