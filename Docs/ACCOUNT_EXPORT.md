@@ -67,7 +67,8 @@ laissé vide, puis écrit dans le fichier compagnon.
 ## Le fichier compagnon
 
 L'étage navigateur ([SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur))
-tient ce que le navigateur scelle lui-même : le coffre de mots de passe.
+tient ce que le navigateur scelle lui-même : le coffre de mots de passe, et
+les signatures gardées de l'atelier PDF.
 
 - Là où le serveur garde la clé (un espace partagé, un compte sans chiffrement
   par mot de passe), il ouvre ces cellules comme les autres : tout est dans

@@ -1,8 +1,17 @@
 import { defineSdkFeature, FeatureError, type SdkFeatureContext } from '@deveye/types/sdk/server';
 
-import { pdfPrefs, pdfPrefsSet, pdfSignatureRemove, pdfSignatures, pdfSignatureSave } from '../contracts/commands';
+import { sealedKid } from '@deveye/types/crypto';
+
+import {
+    pdfPrefs,
+    pdfPrefsSet,
+    pdfSignatureCount,
+    pdfSignatureRemove,
+    pdfSignatures,
+    pdfSignatureSave
+} from '../contracts/commands';
 import { DEFAULT_PREFS, prefsSchema } from '../contracts/prefs';
-import { SIGNATURES_MAX, storedSignatureSchema, type SavedSignature } from '../contracts/signatures';
+import { SIGNATURES_MAX } from '../contracts/signatures';
 import type { PdfRepo } from './repo';
 
 type Ctx = SdkFeatureContext<PdfRepo>;
@@ -15,31 +24,24 @@ const now = (): number => Math.floor(Date.now() / 1000);
 /** La clé des réglages dans le magasin de l'espace personnel. */
 const PREFS_KEY = 'prefs';
 
-/** Les signatures lisibles d'un compte ; une ligne qui ne se déchiffre plus (clé changée) est passée. */
-async function savedSignatures(ctx: Ctx): Promise<SavedSignature[]> {
-    const cipher = ctx.cipher();
-    const out: SavedSignature[] = [];
-    for (const row of await ctx.repo.signatures(ctx.userId)) {
-        const plain = await cipher.tryDecrypt(row.data_enc);
-        if (plain === null) continue;
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(plain);
-        } catch {
-            continue;
-        }
-        const data = storedSignatureSchema.safeParse(parsed);
-        if (!data.success) continue;
-        out.push({ id: row.id, role: row.role, data: data.data, createdAt: Number(row.created) });
-    }
-    return out;
-}
-
+/** Chaque signature est une cellule que le navigateur a scellée : rien ici ne l'ouvre, ni n'en juge le contenu. */
 export const pdfHandlers = [
     defineSdkFeature({
         ...pdfSignatures,
         access: ACCOUNT,
-        handler: async (ctx: Ctx) => ({ signatures: await savedSignatures(ctx) })
+        handler: async (ctx: Ctx) => ({
+            signatures: (await ctx.repo.signatures(ctx.userId)).map((row) => ({
+                id: row.id,
+                role: row.role,
+                sealed: sealedKid(row.data_enc) === null ? null : row.data_enc,
+                createdAt: Number(row.created)
+            }))
+        })
+    }),
+    defineSdkFeature({
+        ...pdfSignatureCount,
+        access: ACCOUNT,
+        handler: async (ctx: Ctx) => ({ count: await ctx.repo.countSignatures(ctx.userId) })
     }),
     defineSdkFeature({
         ...pdfSignatureSave,
@@ -52,15 +54,16 @@ export const pdfHandlers = [
                     `Vous gardez déjà ${SIGNATURES_MAX} signatures : retirez-en une pour en garder une nouvelle.`
                 );
             }
+            await ctx.clientTier.assertFresh(input.sealed);
             const at = now();
             const id = await ctx.repo.insertSignature({
                 workspaceId: ctx.workspaceId,
                 userId: ctx.userId,
                 role: input.role,
-                dataEnc: await ctx.cipher().encrypt(JSON.stringify(input.data)),
+                dataEnc: input.sealed,
                 at
             });
-            return { signature: { id, role: input.role, data: input.data, createdAt: at } };
+            return { signature: { id, role: input.role, sealed: input.sealed, createdAt: at } };
         }
     }),
     defineSdkFeature({

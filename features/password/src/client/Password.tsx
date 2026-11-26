@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Button,
+    PlainHttpNotice,
+    Term,
     copyText,
     errorNote,
     ErrorNote,
@@ -35,6 +37,9 @@ interface VaultState {
     waiting: number;
     zeroKnowledge: boolean;
 }
+
+/** Ce cas s'écrit avec son terme du glossaire, pas en chaîne. */
+const ZERO_KNOWLEDGE = Symbol('zero knowledge');
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n > 1 ? many : one}`;
 
@@ -310,7 +315,7 @@ function Password({ closeFeature }: FeatureViewProps) {
               : vault === null
                 ? null
                 : vault.zeroKnowledge
-                  ? 'Chiffré dans ce navigateur : le serveur ne peut pas lire ce coffre.'
+                  ? ZERO_KNOWLEDGE
                   : 'Ce coffre finit de passer sous la clé de ce navigateur : d’ici là, le serveur garde de quoi en lire une partie.';
     const hidden = [
         vault && vault.unreadable > 0
@@ -331,7 +336,15 @@ function Password({ closeFeature }: FeatureViewProps) {
                             {allPasswords.length} entrée{allPasswords.length !== 1 ? 's' : ''} enregistrée
                             {allPasswords.length !== 1 ? 's' : ''}
                         </p>
-                        {whoReads && <p className={styles.subtitle}>{whoReads}</p>}
+                        {whoReads === ZERO_KNOWLEDGE ? (
+                            <p className={styles.subtitle}>
+                                <Term id='browserEncryption'>Chiffré dans votre navigateur</Term> : le serveur ne peut
+                                pas lire ce coffre.
+                            </p>
+                        ) : (
+                            whoReads && <p className={styles.subtitle}>{whoReads}</p>
+                        )}
+                        <PlainHttpNotice className={styles.subtitle} />
                         {hidden.map((line) => (
                             <p key={line} className={styles.subtitle}>
                                 {line}

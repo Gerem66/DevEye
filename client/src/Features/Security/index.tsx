@@ -83,7 +83,8 @@ function showEncryptionInfo() {
                     Votre mot de passe reste dans votre navigateur, qui n&apos;envoie que des clés qu&apos;il en tire :
                     à la connexion, au déverrouillage, et pour confirmer un geste sensible. Celle du déverrouillage
                     ouvre la DEK, que le serveur garde en mémoire le temps de la session déverrouillée : pendant ce
-                    temps-là il déchiffre pour vous afficher vos données.
+                    temps-là il déchiffre ce que votre mot de passe protège, pour vous l&apos;afficher. Une autre ne
+                    part jamais : elle sert à ce que votre navigateur chiffre lui-même.
                 </p>
                 <p>
                     Deux exceptions, le temps que tous les comptes de ce serveur se soient reconnectés une fois : un
@@ -91,10 +92,15 @@ function showEncryptionInfo() {
                     passe refusé à la connexion est renvoyé tel quel.
                 </p>
                 <p>
-                    Ce mode protège l&apos;étage gardé (notes privées, coffre, projets confidentiels, boîtes mail
-                    protégées), dans votre espace personnel. Ce qu&apos;une tâche de fond doit lire sans vous (relevés
-                    Uptime, identifiants de bases, de sauvegardes et de dépôts, CloudSync) reste chiffré au repos mais
-                    lisible par le serveur, comme tout ce que contient un espace partagé.
+                    Dans votre espace personnel, ce mode donne trois niveaux.{' '}
+                    <strong>Chiffré dans votre navigateur</strong> : votre coffre de mots de passe et vos signatures de
+                    l&apos;atelier PDF. Le serveur les range sans jamais recevoir de quoi les lire, même pendant que
+                    vous vous en servez. <strong>Protégé par votre mot de passe</strong> : vos notes privées, vos
+                    projets confidentiels, vos boîtes mail et vos bases protégées. Le serveur ne les lit que pendant que
+                    votre session est déverrouillée. <strong>Lisible par le serveur</strong> : tout le reste, dont ce
+                    qu&apos;une tâche de fond doit lire sans vous (relevés Uptime, identifiants de bases, de sauvegardes
+                    et de dépôts, CloudSync), chiffré au repos sous une clé que le serveur garde. Tout ce que contient
+                    un espace partagé est à ce dernier niveau.
                 </p>
                 <p>
                     Le <strong>code de récupération</strong> chiffre une seconde copie de la DEK via une clé Argon2id

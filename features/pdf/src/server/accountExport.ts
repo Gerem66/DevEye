@@ -9,6 +9,7 @@ export const pdfAccountExport: FeatureAccountExport<PdfRepo> = {
             where: 'workspace_id = ?',
             key: ['id'],
             sealed: ['data_enc'],
+            json: ['data_enc'],
             dates: { created: 's' }
         }
     }

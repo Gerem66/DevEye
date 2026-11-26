@@ -23,7 +23,8 @@ vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Deux
 exceptions : un partage CloudSync **chiffré de bout en bout**, dont seuls les
 appareils ont la clé (voir la section CloudSync), et l'**étage navigateur**, ce
 que le navigateur scelle lui-même sous une clé que le serveur ne reçoit pas
-(le coffre de mots de passe, voir [L'étage navigateur](#létage-navigateur)).
+(le coffre de mots de passe et les signatures gardées de l'atelier PDF, voir
+[L'étage navigateur](#létage-navigateur)).
 
 L'étage de session n'est donc pas du « zero knowledge » : le mot promet un
 serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit la clé qui ouvre
@@ -273,7 +274,8 @@ clé         = 32 octets tirés dans le navigateur, emballés par clientKek (`K1
 Limites à connaître :
 
 - Une page servie en http n'a pas WebCrypto : le repli en JavaScript tient les
-  clés en octets ordinaires, lisibles par un script de la page.
+  clés en octets ordinaires, lisibles par un script de la page. L'écran du
+  coffre le dit, et conseille le https (`PlainHttpNotice`).
 - Le serveur sert le code du navigateur. Un serveur qui le modifierait pourrait
   lui faire remettre ses clés : cet étage protège d'une base volée, d'une
   sauvegarde et d'un serveur honnête mais curieux, pas d'un serveur qui
@@ -284,7 +286,12 @@ Limites à connaître :
 Ce que le navigateur scelle sous une clé du navigateur, et que le serveur range
 sans l'ouvrir. Le coffre de mots de passe y est en entier : une entrée
 (catégorie, service, identifiant, mot de passe, statut) est une seule cellule,
-et le serveur n'en sait que le rang, l'espace et la date.
+et le serveur n'en sait que le rang, l'espace et la date. Les signatures
+gardées de l'atelier PDF y sont aussi, sous les clés du compte quel que soit
+l'espace d'où l'atelier est ouvert : le serveur sait qu'une cellule est une
+signature ou un paraphe, pas ce qu'elle dessine. L'atelier s'ouvre sans rien
+demander ; c'est la bibliothèque de signatures qui demande le mot de passe, à
+un onglet qui n'a pas ses clés.
 
 - **Qui lit.** Dans un espace personnel dont le compte a activé le chiffrement
   par mot de passe : le navigateur seul. La clé n'existe qu'emballée par une
@@ -1081,7 +1088,8 @@ Ce que le serveur ne peut pas déchiffrer, session verrouillée : l'étage de se
 d'un espace personnel dont le compte a activé le chiffrement par mot de passe
 (notes privées, projets confidentiels, boîtes mail protégées, secrets des bases
 protégées). Ce qu'il ne peut déchiffrer à aucun moment : l'étage navigateur du
-même espace (le coffre), et un partage CloudSync chiffré de bout en bout.
+même espace (le coffre, les signatures de l'atelier PDF), et un partage
+CloudSync chiffré de bout en bout.
 
 ## Ce qui reste en clair
 
@@ -1186,12 +1194,13 @@ Au sens strict, celui où ni la clé ni le clair ne lui parviennent :
 - **Un document travaillé dans l'atelier PDF.** Pages, signature, annotations,
   caviardage et mot de passe se font dans le navigateur, qui n'envoie rien.
   Deux exceptions : reconnaître le texte et alléger passent par le
-  Convertisseur, donc par le serveur. Les signatures enregistrées, elles, sont
-  gardées à l'étage ouvert.
+  Convertisseur, donc par le serveur. Les signatures gardées sur le compte
+  sont à l'étage navigateur : hors de portée du serveur pour un compte chiffré
+  par mot de passe, sous une clé qu'il garde sinon.
 - **Le moyen de paiement**, saisi chez le prestataire de paiement.
-- **Le coffre de mots de passe d'un espace personnel**, quand son compte a
-  activé le chiffrement par mot de passe (voir
-  [L'étage navigateur](#létage-navigateur)). Le nombre d'entrées, leur date et
+- **Le coffre de mots de passe d'un espace personnel et les signatures gardées
+  de l'atelier PDF**, quand le compte a activé le chiffrement par mot de passe
+  (voir [L'étage navigateur](#létage-navigateur)). Le nombre d'entrées, leur date et
   leur taille restent lisibles. Le coffre d'un espace partagé, et celui d'un
   compte sans chiffrement par mot de passe, n'en font pas partie : le serveur
   garde leur clé.

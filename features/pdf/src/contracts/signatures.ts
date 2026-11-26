@@ -1,10 +1,11 @@
+import { sealedCellSchema } from '@deveye/types';
 import { z } from 'zod';
 
 /**
  * Les signatures gardées sur le compte : ce que l'atelier PDF a dessiné,
- * écrit ou importé, pour le retrouver sur tous ses appareils. Scellées en
- * base sous le codec de l'espace personnel, comme le nom d'un fichier
- * converti.
+ * écrit ou importé, pour le retrouver sur tous ses appareils. Le navigateur
+ * scelle chacune dans une cellule de l'étage navigateur : le serveur la range,
+ * sans voir ni le tracé ni l'image, et n'en sait que le rôle et la date.
  */
 
 /** Combien un compte en garde au plus, signatures et paraphes confondus. */
@@ -39,10 +40,28 @@ export type StoredSignature = z.infer<typeof storedSignatureSchema>;
 export const signatureRoleSchema = z.enum(['signature', 'initials']);
 export type SignatureRole = z.infer<typeof signatureRoleSchema>;
 
-export const savedSignatureSchema = z.object({
+/** Le nom de la cellule d'une signature : ce que le client passe à `cipher.seal` et `cipher.open`. */
+export const SIGNATURE_CELL = 'signature';
+
+/** Une signature scellée : sa plus grande forme est une image de 400 000 caractères, plus l'enveloppe. */
+export const sealedSignatureSchema = sealedCellSchema.max(600_000);
+
+/**
+ * Une signature telle que le serveur la rend. `sealed: null` : elle n'a pas
+ * encore rejoint l'étage navigateur, l'hôte l'y amène au déverrouillage.
+ */
+export const keptSignatureSchema = z.object({
     id: z.number().int().positive(),
     role: signatureRoleSchema,
-    data: storedSignatureSchema,
+    sealed: sealedSignatureSchema.nullable(),
     createdAt: z.number().int().nonnegative()
 });
-export type SavedSignature = z.infer<typeof savedSignatureSchema>;
+export type KeptSignature = z.infer<typeof keptSignatureSchema>;
+
+/** Une signature ouverte, telle que l'atelier la tient. */
+export interface SavedSignature {
+    id: number;
+    role: SignatureRole;
+    data: StoredSignature;
+    createdAt: number;
+}

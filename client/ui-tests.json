@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 629,
+  "ceiling": 628,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -504,7 +504,6 @@
     "features/pdf/src/client/SavedPreview.tsx",
     "features/pdf/src/client/SelectionBar.tsx",
     "features/pdf/src/client/SignatureDialog.tsx",
-    "features/pdf/src/client/SignatureLibrary.tsx",
     "features/pdf/src/client/SignaturePad.tsx",
     "features/pdf/src/client/Stage.tsx",
     "features/pdf/src/client/TextTab.tsx",

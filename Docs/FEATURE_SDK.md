@@ -463,7 +463,15 @@ clientTier: {
   parcours E2E reçoit `ctx.clientCipher()`, le chiffre que l'appareil du compte
   d'essai tiendrait.
 
-Le coffre (`features/password`) est le module de référence ; le détail de ce
+- **À l'écran** : `<Term id='browserEncryption'>` explique « chiffré dans
+  votre navigateur » et sa limite, et `<PlainHttpNotice className=… />` se pose
+  là où le module montre ces données : il ne rend rien, sauf sur une page
+  servie en http, où le navigateur chiffre sans ses protections.
+
+Le coffre (`features/password`) est le module de référence, les signatures de
+l'atelier PDF (`features/pdf`) celui d'une donnée du compte
+(`scope: 'account'`, et une bibliothèque qui attend qu'on la déverrouille au
+lieu d'ouvrir l'invite d'office) ; le détail de ce
 que l'étage garantit est dans
 [SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur).
 

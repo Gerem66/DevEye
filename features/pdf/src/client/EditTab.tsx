@@ -5,6 +5,7 @@ import {
     errorNote,
     invalidate,
     pickFiles,
+    UnlockCancelledError,
     type ConfirmRequest,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
@@ -35,6 +36,7 @@ import { displayedSize, newId } from './model';
 import styles from './pdf.module.css';
 import { usePrefs } from './prefs';
 import { fromStored, toStored, useSavedSignatures } from './savedSignatures';
+import { sealSignature } from './signatureCells';
 import { handTextAspect } from './signatureImage';
 import { SignatureDialog } from './SignatureDialog';
 import { Stage } from './Stage';
@@ -153,23 +155,29 @@ export function EditTab({ workshop }: EditTabProps) {
         const stored = toStored(data);
         if (!stored) return null;
         try {
-            const { signature } = await api.send('pdf.signatureSave', { role, data: stored });
+            // Le compte la garde scellée : c'est ici que le mot de passe est demandé, si l'onglet n'a pas ses clés.
+            const sealed = await sealSignature(await api.clientCipher({ scope: 'account' }), stored);
+            const { signature } = await api.send('pdf.signatureSave', { role, sealed });
+            saved.added({ id: signature.id, role, data: stored, createdAt: signature.createdAt });
             return signature.id;
         } catch (e) {
             setError(errorNote(e, 'La signature n’a pas pu être gardée sur votre compte.'));
             return null;
         } finally {
             invalidate('pdf.signatures');
+            invalidate('pdf.signatureCount');
         }
     };
 
     const removeSaved = async (id: number): Promise<void> => {
         try {
             await api.send('pdf.signatureRemove', { id });
+            saved.removed(id);
         } catch (e) {
             setError(errorNote(e, 'Cette signature n’a pas pu être retirée.'));
         } finally {
             invalidate('pdf.signatures');
+            invalidate('pdf.signatureCount');
         }
         // Retirée du compte, elle n'est plus en main : le prochain clic en fait une autre.
         for (const role of ['signature', 'initials'] as const) {
@@ -414,6 +422,13 @@ export function EditTab({ workshop }: EditTabProps) {
                     onRemove={() => selected && remove(selected.id)}
                     library={{
                         saved: saved.signatures,
+                        locked: saved.locked,
+                        onUnlock: () =>
+                            void saved.unlock().catch((e: unknown) => {
+                                if (!(e instanceof UnlockCancelledError)) {
+                                    setError(errorNote(e, 'Vos signatures gardées n’ont pas pu être ouvertes.'));
+                                }
+                            }),
                         current: {
                             signature: signatures.signature?.savedId ?? null,
                             initials: signatures.initials?.savedId ?? null
@@ -428,7 +443,7 @@ export function EditTab({ workshop }: EditTabProps) {
             </div>
             <SignatureDialog
                 role={dialog}
-                savedCount={saved.signatures?.length ?? 0}
+                savedCount={saved.count}
                 onClose={() => {
                     pendingStamp.current = null;
                     setDialog(null);

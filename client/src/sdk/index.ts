@@ -125,6 +125,8 @@ export { get as httpGet, httpFetch } from '@/api/http';
 export { default as ReadOnlyNotice } from '@/Components/FeatureSettings/ReadOnlyNotice';
 /** La phrase d'un identifiant que le serveur relit seul, à poser dans l'aide de son champ. */
 export { default as ServerHeldNote } from '@/Components/ServerHeldNote';
+/** Là où l'écran montre ce que le navigateur chiffre : la phrase qui conseille le https, sur une page servie en http. */
+export { default as PlainHttpNotice } from '@/Components/PlainHttpNotice';
 export { default as SecurityTierChoice } from '@/Components/SecurityTierChoice';
 export type { SecurityTier, SecurityTierChoiceProps } from '@/Components/SecurityTierChoice';
 /** Le bandeau de ce qui ne prévient personne, et le bouton vers son onglet Notifications. */

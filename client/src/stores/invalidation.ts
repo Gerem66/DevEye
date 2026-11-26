@@ -65,6 +65,7 @@ export type ResourceKey =
     | 'convert.rates'
     | 'convert.settings'
     | 'pdf.signatures'
+    | 'pdf.signatureCount'
     | 'pdf.prefs'
     | 'workspace.roleList'
     /** L'état de l'espace actif tel que `workspace.activate` le rend : droits, apparence, disposition. */

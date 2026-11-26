@@ -6,7 +6,7 @@ navigateur, les fichiers ne montent pas, et rien ne coûte au serveur, donc
 aucun quota. pdf.js affiche les pages, lit le texte et les champs ; pdf-lib (le
 fork maintenu de Cantoo) assemble le document dans un worker ; le résultat se
 télécharge depuis une adresse `blob:`. Le serveur ne garde que les signatures
-du compte. Ce que le navigateur ne sait pas faire, reconnaître le texte d'un
+du compte, que le navigateur a scellées. Ce que le navigateur ne sait pas faire, reconnaître le texte d'un
 scan (ocrmypdf), est confié au Convertisseur, qui a l'outil et les quotas.
 
 ## La carte
@@ -32,6 +32,7 @@ scan (ocrmypdf), est confié au Convertisseur, qui a l'outil et les quotas.
 | `documents.ts`                           | Les fichiers ouverts, hors de React : octets, document pdf.js, images posées                           |
 | `pdfjs.ts`, `thumbnails.ts`, `raster.ts` | pdf.js chargé à la demande, les vignettes en file, la page caviardée en image                          |
 | `savedSignatures.ts`, `prefs.ts`         | Les signatures gardées sur le compte, avec leur image en base64 ; les réglages du compte               |
+| `signatureCells.ts`                      | Sceller une signature avant de la garder, la rouvrir et en contrôler la forme                          |
 | `InkPicker.tsx`, `SignatureLibrary.tsx`  | Les encres (quatre du document, trois du compte) et les signatures gardées, à choisir                  |
 | `*Tab.tsx`, `Stage.tsx`                  | Les cinq onglets : Pages, Signer et annoter, Formulaire, Finitions, puis Texte                         |
 
@@ -66,9 +67,15 @@ scan (ocrmypdf), est confié au Convertisseur, qui a l'outil et les quotas.
   (celle que pdf.js embarque pour les PDF sans police) pour les textes, numéros
   et filigranes, Caveat pour une signature écrite. Helvetica, sans l'Unicode,
   n'intervient que si elles manquent.
-- **Une signature gardée sur le compte** l'est scellée sous le codec de l'espace
-  personnel, six au plus par compte, l'image en base64 : une signature dit qui
-  l'on est. Les commandes sont en `scope: 'account'` : le rôle dans un espace
+- **Une signature gardée sur le compte** est une cellule de l'étage
+  navigateur : le navigateur la scelle sous les clés du compte, le serveur la
+  range sans voir ni le tracé ni l'image, et n'en compte que six au plus. Une
+  signature dit qui l'on est. Le serveur ne juge plus sa forme : c'est le
+  navigateur qui la contrôle avant de sceller et après avoir rouvert
+  (`signatureCells.ts`). L'atelier s'ouvre sans rien demander : un onglet qui
+  n'a pas ses clés voit sa bibliothèque verrouillée, et le mot de passe n'est
+  demandé qu'à « Déverrouiller » ou au moment de garder une signature neuve.
+  Les commandes sont en `scope: 'account'` : le rôle dans un espace
   partagé ne décide pas. La dernière signature et le dernier paraphe choisis,
   et les trois encres personnalisées, sont des réglages du compte (`pdf.prefs`,
   dans le magasin de l'espace personnel), relus sur chaque appareil.

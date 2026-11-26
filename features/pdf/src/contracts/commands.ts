@@ -1,19 +1,26 @@
 import { z } from 'zod';
 
 import { prefsSchema } from './prefs';
-import { savedSignatureSchema, signatureRoleSchema, storedSignatureSchema } from './signatures';
+import { keptSignatureSchema, sealedSignatureSchema, signatureRoleSchema } from './signatures';
 
-/** Les signatures gardées sur le compte, la plus récente d'abord. */
+/** Les signatures gardées sur le compte, scellées, la plus récente d'abord. */
 export const pdfSignatures = {
     command: 'pdf.signatures' as const,
     input: z.object({}),
-    output: z.object({ signatures: z.array(savedSignatureSchema) })
+    output: z.object({ signatures: z.array(keptSignatureSchema) })
+};
+
+/** Combien le compte en garde : ce que la carte d'accueil affiche, sans rien ouvrir. */
+export const pdfSignatureCount = {
+    command: 'pdf.signatureCount' as const,
+    input: z.object({}),
+    output: z.object({ count: z.number().int().nonnegative() })
 };
 
 export const pdfSignatureSave = {
     command: 'pdf.signatureSave' as const,
-    input: z.object({ role: signatureRoleSchema, data: storedSignatureSchema }),
-    output: z.object({ signature: savedSignatureSchema })
+    input: z.object({ role: signatureRoleSchema, sealed: sealedSignatureSchema }),
+    output: z.object({ signature: keptSignatureSchema })
 };
 
 export const pdfSignatureRemove = {
@@ -35,4 +42,11 @@ export const pdfPrefsSet = {
     output: z.object({ prefs: prefsSchema })
 };
 
-export const pdfCommands = [pdfSignatures, pdfSignatureSave, pdfSignatureRemove, pdfPrefs, pdfPrefsSet] as const;
+export const pdfCommands = [
+    pdfSignatures,
+    pdfSignatureCount,
+    pdfSignatureSave,
+    pdfSignatureRemove,
+    pdfPrefs,
+    pdfPrefsSet
+] as const;

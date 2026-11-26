@@ -93,7 +93,8 @@ test('dit que le serveur ne peut pas lire le coffre, là où le chiffre le dit',
     server.on('secrecy.status', () => ({ status: ENCRYPTED }));
     server.ciphers.zeroKnowledge = true;
     await mount([{ id: 1, sealed: cell(GITHUB) }]);
-    await screen.findByText('Chiffré dans ce navigateur : le serveur ne peut pas lire ce coffre.');
+    await screen.findByText(/le serveur ne peut\s+pas lire ce coffre/);
+    assert.ok(screen.getByText('Chiffré dans votre navigateur'));
 });
 
 test('dans un espace partagé, dit que le serveur garde de quoi lire', async () => {

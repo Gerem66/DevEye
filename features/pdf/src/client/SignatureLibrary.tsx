@@ -8,6 +8,9 @@ import { SavedPreview } from './SavedPreview';
 export interface LibraryProps {
     /** Celles gardées sur le compte, `null` tant qu'on ne les a pas. */
     saved: readonly SavedSignature[] | null;
+    /** Le compte en garde, chiffrées : seul son mot de passe les ouvre dans cet onglet. */
+    locked: boolean;
+    onUnlock: () => void;
     /** Celle en main pour chaque rôle, quand elle vient du compte. */
     current: Record<SignatureRole, number | null>;
     onPick: (role: SignatureRole, saved: SavedSignature) => void;
@@ -20,6 +23,8 @@ export interface LibraryProps {
 export function SignatureLibrary({
     role,
     saved,
+    locked,
+    onUnlock,
     current,
     onPick,
     onRemove,
@@ -29,7 +34,16 @@ export function SignatureLibrary({
     const initials = role === 'initials';
     return (
         <div className={styles.library}>
-            {mine.length === 0 ? (
+            {locked ? (
+                <>
+                    <p className={styles.inspectorNote}>
+                        Vos signatures gardées sont chiffrées dans votre navigateur : votre mot de passe les ouvre.
+                    </p>
+                    <Button variant='secondary' icon='key' onClick={onUnlock}>
+                        Déverrouiller
+                    </Button>
+                </>
+            ) : mine.length === 0 ? (
                 <p className={styles.inspectorNote}>
                     {initials ? 'Aucun paraphe gardé sur votre compte.' : 'Aucune signature gardée sur votre compte.'}
                 </p>

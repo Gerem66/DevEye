@@ -17,6 +17,14 @@ export const GLOSSARY = {
             'Deux contreparties. Rien ne peut travailler dessus en votre absence (pas de synchronisation ni d’alerte en arrière-plan). Et pendant que votre session est déverrouillée, le serveur les déchiffre en mémoire pour vous les afficher, puis oublie la clé.'
         ]
     },
+    browserEncryption: {
+        title: 'Chiffré dans votre navigateur',
+        body: [
+            'Ces données sont chiffrées et déchiffrées par votre navigateur, avec une clé tirée de votre mot de passe que le serveur ne reçoit jamais. Le serveur les range sans pouvoir les lire, même pendant que vous vous en servez. C’est ce qu’on appelle « zero knowledge ».',
+            'Deux limites. Cela ne vaut que dans votre espace personnel, une fois le chiffrement par mot de passe activé : sans lui, et dans un espace partagé, le serveur garde une copie de la clé. Et c’est le serveur qui fournit cette page à votre navigateur : la promesse tient face à une base de données volée ou à un administrateur curieux, pas face à un serveur modifié pour vous piéger.',
+            'Sans code de récupération, un mot de passe oublié rend ces données définitivement illisibles.'
+        ]
+    },
     encryption: {
         title: 'Chiffrement',
         body: [
