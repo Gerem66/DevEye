@@ -113,7 +113,7 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
                                 {Dem} reste ici. Un double est créé dans « {target.workspaceName} », chiffré sous la clé
                                 de cet espace. Les deux vivent ensuite chacun leur vie.
                             </p>
-                            {plan.tier === 'private' && target.tier === 'open' && (
+                            {plan.tier === 'session' && target.tier === 'open' && (
                                 <p>
                                     Ici, {dem} est chiffré par votre mot de passe. « {target.workspaceName} » est un
                                     espace partagé, qui n’a pas ce niveau de protection : ses membres pourront lire la

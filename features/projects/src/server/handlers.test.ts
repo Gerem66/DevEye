@@ -917,7 +917,7 @@ function windowTagging(ctx: TestContext<FakeRepo>, homeTag = 'home'): TestContex
 
 /** Chez lui : l'étage ouvert de l'espace d'origine porte `home:`. */
 function homeTagging(ctx: TestContext<FakeRepo>): TestContext<FakeRepo> {
-    ctx.cipher = (mode) => taggedCipher(mode === 'private' ? 'private' : 'home');
+    ctx.cipher = (mode) => taggedCipher(mode === 'session' ? 'session' : 'home');
     return ctx;
 }
 
@@ -1160,9 +1160,9 @@ describe('projects.add : les deux étages', () => {
         const ctx = tagging(contextWith(repo, { kind: 'personal' }));
         const added = await handlerFor(projectAdd)(ctx, { project: DRAFT, securityTier: 'guarded' });
         assert.equal(added.project.securityTier, 'guarded');
-        assert.ok(repo.rows.projects[0].content.startsWith('private:'));
-        assert.ok(repo.rows.columns.every((c) => c.content.startsWith('private:')));
-        assert.ok(repo.rows.events[0].content.startsWith('private:'));
+        assert.ok(repo.rows.projects[0].content.startsWith('session:'));
+        assert.ok(repo.rows.columns.every((c) => c.content.startsWith('session:')));
+        assert.ok(repo.rows.events[0].content.startsWith('session:'));
     });
 });
 
@@ -1288,7 +1288,7 @@ describe('projects.setSecurityTier : la conversion d’étage', () => {
             repo.rows.milestones[0].content
         ];
         assert.ok(
-            tree.every((c) => c.startsWith('private:')),
+            tree.every((c) => c.startsWith('session:')),
             tree.join('\n')
         );
 
@@ -1322,7 +1322,7 @@ describe('projects.setSecurityTier : la conversion d’étage', () => {
             'projects.deployUnlink',
             'projects.securityTier'
         ]);
-        assert.ok(repo.rows.events.every((e) => e.content.startsWith('private:')));
+        assert.ok(repo.rows.events.every((e) => e.content.startsWith('session:')));
         assert.equal(ctx.recorded.audits[0]?.action, 'projects.setSecurityTier');
     });
 
@@ -1364,13 +1364,13 @@ describe('projects.setSecurityTier : la conversion d’étage', () => {
 
     it('revenir en ouvert re-chiffre l’arbre sous le codec ouvert', async () => {
         const repo = fakeRepo();
-        repo.rows.projects.push(project({ id: 2, security_tier: 'guarded', content: `private:${body('Secret')}` }));
+        repo.rows.projects.push(project({ id: 2, security_tier: 'guarded', content: `session:${body('Secret')}` }));
         repo.rows.cards.push(
             card({
                 id: 21,
                 project_id: 2,
                 column_id: 20,
-                content: 'private:{"title":"T","description":"","checklist":[]}'
+                content: 'session:{"title":"T","description":"","checklist":[]}'
             })
         );
         const ctx = tagging(contextWith(repo, { kind: 'personal' }));

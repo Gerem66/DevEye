@@ -23,7 +23,7 @@ export const projectsTree: ItemTree = [
         orderColumn: 'sort_order',
         sealed: ['content'],
         omit: ['created', 'updated'],
-        tier: { column: 'security_tier', open: 'open', private: 'guarded' }
+        tier: { column: 'security_tier', open: 'open', session: 'guarded' }
     },
     {
         table: 'project_columns',

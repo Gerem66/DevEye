@@ -392,8 +392,8 @@ describe('mail.accountAdd : les deux paliers', () => {
         const added = await handlerFor(mailAccountAdd)(ctx, { draft: { ...DRAFT, securityTier: 'guarded' } });
         assert.equal(added.account.securityTier, 'guarded');
         assert.equal(added.account.displayName, 'Perso');
-        assert.ok(repo.accountRows[0].credentials_enc.startsWith('private:'));
-        assert.ok(repo.accountRows[0].email_address_enc.startsWith('private:'));
+        assert.ok(repo.accountRows[0].credentials_enc.startsWith('session:'));
+        assert.ok(repo.accountRows[0].email_address_enc.startsWith('session:'));
     });
 });
 
@@ -912,7 +912,7 @@ describe('le partage inter-espaces', () => {
         assert.equal(home.recorded.audits.at(-1)?.action, 'mail.accountDelete');
     });
 
-    it('un compte projeté qui passe au palier gardé chez lui perd ses projections ; rouvrir ne les rend pas', async () => {
+    it('un compte projeté qui passe au palier de session chez lui perd ses projections ; rouvrir ne les rend pas', async () => {
         const repo = fakeRepo({ 7: [1] });
         repo.accountRows.push(row({ id: 7, workspace_id: 42 }));
         const home = createTestContext({ repo, workspaceId: 42 });

@@ -129,7 +129,7 @@ function fakeHost() {
                     workspace_id: 1,
                     feature: ID,
                     k: 'secret',
-                    mode: 'private',
+                    mode: 'session',
                     value: 'blob',
                     updated: 0
                 })
@@ -515,7 +515,7 @@ describe('createServiceDeps : le reste, sans session', () => {
         assert.deepEqual(Object.keys(deps.deveyeFor(1)), ['notify']);
     });
 
-    it("storeFor est sessionless : lire une ligne 'private' lève locked", async () => {
+    it("storeFor est sessionless : lire une ligne 'session' lève locked", async () => {
         const deps = createServiceDeps(fakeHost().host, manifest(ID), null, NO_PROVIDERS, undefined);
         await assert.rejects(deps.storeFor(1).get('secret'), { name: 'FeatureError', code: 'locked' });
     });

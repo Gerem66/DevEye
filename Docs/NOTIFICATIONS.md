@@ -145,7 +145,7 @@ reste sur les déploiements, où est la latence.
 ## 4. Chiffrement
 
 Tout est à l'**étage ouvert** : ce sont les boucles de fond qui relisent les
-canaux, sans session ni mot de passe. Un secret rangé au palier gardé y serait
+canaux, sans session ni mot de passe. Un secret rangé au palier de session y serait
 illisible et l'alerte ne partirait jamais, en silence.
 
 `label_enc` est **nullable** : sans libellé, le serveur affiche la destination

@@ -24,7 +24,7 @@ export const serverEntry: FeatureServer<NotesRepo> = {
     items: {
         homeOf: async (repo, itemId, workspaceId) =>
             (await repo.findVisible(Number(itemId), workspaceId))?.workspace_id ?? null,
-        // Le titre vit dans le blob chiffré : une note privée (étage gardé),
+        // Le titre vit dans le blob chiffré : une note privée (étage de session),
         // un blob illisible ou une note disparue valent `null`.
         labelOf: async (repo, cipher, itemId, workspaceId) => {
             const row = await repo.findNote(Number(itemId), workspaceId);

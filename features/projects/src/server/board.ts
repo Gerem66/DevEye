@@ -155,7 +155,7 @@ export const projectBoardFeature = defineSdkFeature({
         const cipher = await projectCipher(ctx, project);
         const wantArchived = input.archived === true;
 
-        // Les titres d'un projet gardé sont sous l'étage gardé : mieux vaut lever
+        // Les titres d'un projet gardé sont sous l'étage de session : mieux vaut lever
         // `locked` que rendre un tableau entier de cartes sans titre.
         await assertProjectUnlocked(ctx, project);
 

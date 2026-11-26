@@ -102,7 +102,7 @@ export default function IssuerPanel({ canWrite }: SettingsPanelProps) {
 
     /**
      * Le compte qui vient d'apparaître devient l'expéditeur, sans le faire
-     * choisir une seconde fois. Une boîte créée à l'étage gardé n'expédie pas :
+     * choisir une seconde fois. Une boîte créée à l'étage de session n'expédie pas :
      * elle n'entre pas dans la liste, et rien n'est adopté.
      */
     const onAdded = useCallback(async () => {

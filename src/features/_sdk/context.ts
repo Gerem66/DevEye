@@ -28,6 +28,7 @@ import { moduleManifest } from './register';
 import { accountChanged } from './live';
 import { adminPending } from '@/Services/adminPending';
 import { safeFetch } from '@/Services/netFetch';
+import { cipherOfTier } from '@/Services/SecureStore';
 import { createQuota, quotaCounter } from './quota';
 import { createFeatureStore } from './store';
 
@@ -77,7 +78,7 @@ export function createSdkContext(
             open: ctx.secure.open,
             guarded: ctx.secure
         }),
-        cipher: (mode) => (mode === 'private' ? ctx.secure : ctx.secure.open),
+        cipher: (mode) => cipherOfTier(mode, { server: ctx.secure.open, session: ctx.secure }),
         deveye: createFacade({
             db: ctx.db,
             cipher: ctx.secure.open,

@@ -7,7 +7,7 @@ export interface FeatureKvRow {
     workspace_id: number;
     feature: string;
     k: string;
-    mode: 'server' | 'private' | 'none';
+    mode: 'server' | 'session' | 'none';
     value: string;
     updated: number;
 }

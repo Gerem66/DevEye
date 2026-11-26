@@ -2,7 +2,7 @@ import { CountWidget, useWorkspaceCount } from 'deveye-sdk-client';
 
 /**
  * Carte compacte de l'accueil : le nombre de dépôts de l'espace. Rien du git
- * n'est chiffré à l'étage gardé, donc la carte n'ouvre jamais l'invite de mot
+ * n'est chiffré à l'étage de session, donc la carte n'ouvre jamais l'invite de mot
  * de passe.
  */
 export function GitWidget() {

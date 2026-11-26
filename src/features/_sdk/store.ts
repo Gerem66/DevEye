@@ -8,7 +8,7 @@ import type { FeatureKvRepo } from '@/db/repos/featureKv';
 /**
  * Le FeatureStore du SDK : `feature_kv` + le bon cipher. Le mode est figé sur
  * la ligne à l'écriture ; la lecture le relit. `guarded: null` est la variante
- * sessionless : lire une ligne 'private' y lève `locked` plutôt que de rendre
+ * sessionless : lire une ligne 'session' y lève `locked` plutôt que de rendre
  * un blob illisible.
  */
 export function createFeatureStore(

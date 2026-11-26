@@ -21,7 +21,7 @@ const CELLS = movableCellsOf(uptimeTree);
 export const uptimeMove: FeatureItemsMove<UptimeRepo> = {
     async plan({ q, itemId }) {
         // Aucun refus à déclarer : un service est autonome. Ni source d'espace
-        // (il porte son URL), ni nom unique par espace, ni palier gardé.
+        // (il porte son URL), ni nom unique par espace, ni palier de session.
         const pages = await q.query<{ n: number }>(
             'SELECT COUNT(*) AS n FROM ft_uptime_page_services WHERE service_id = ?',
             [Number(itemId)]

@@ -24,18 +24,18 @@ export const WRITE = { level: 'write' } as const;
  * its home's, not necessarily this workspace's.
  */
 export function cipherFor(ctx: Ctx, isPrivate: boolean): SdkCipher {
-    return isPrivate ? ctx.cipher('private') : ctx.cipher();
+    return isPrivate ? ctx.cipher('session') : ctx.cipher();
 }
 
 /**
  * Le codec du corps d'une note existante, choisi ligne à ligne. Une note
- * privée est toujours chez elle : l'étage gardé d'ici. Une note ordinaire peut
+ * privée est toujours chez elle : l'étage de session d'ici. Une note ordinaire peut
  * être projetée depuis un autre espace : elle reste chiffrée sous la clé
  * ouverte de cet espace-là, que `scope.cipherFor` rend ; la déchiffrer avec la
  * clé d'ici donnerait une ligne illisible, prise pour corrompue.
  */
 export function bodyCipher(ctx: Ctx, scope: SdkShareScope, row: NoteRow): Promise<SdkCipher> {
-    return row.is_private === 1 ? Promise.resolve(ctx.cipher('private')) : scope.cipherFor(String(row.id));
+    return row.is_private === 1 ? Promise.resolve(ctx.cipher('session')) : scope.cipherFor(String(row.id));
 }
 
 /** Vrai quand la note vient d'un autre espace, qui la projette ici. */

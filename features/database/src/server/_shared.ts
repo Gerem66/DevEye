@@ -256,7 +256,7 @@ export async function secretsCipherFor(
             'Cette base est protégée par votre mot de passe : déverrouillez votre session pour la joindre.'
         );
     }
-    return ctx.cipher('private');
+    return ctx.cipher('session');
 }
 
 /**

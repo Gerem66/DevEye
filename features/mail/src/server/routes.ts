@@ -22,7 +22,7 @@ import { decryptCredentials, isOwnerSideMailError, persistRefreshedToken } from 
  * fenêtre de consentement revient de chez Google ou Microsoft. La pièce jointe
  * est autorisée par un ticket de session signé par l'hôte
  * (`deps.secrecy.redeem`) : il lie l'appelant, son espace et ce module, et se
- * rend contre ses codecs, l'étage gardé compris tant que sa session est
+ * rend contre ses codecs, l'étage de session compris tant que sa session est
  * déverrouillée. Le retour OAuth, lui, ne fait que rapporter le code et le
  * `state` à la session qui les termine (`mail.oauthFinish`).
  */
@@ -53,7 +53,7 @@ const oauthQuerySchema = z.object({
 /**
  * Le codec d'un compte visible depuis l'espace du ticket : l'étage ouvert de son
  * domicile pour un compte ouvert (jamais celui du ticket, qui ne lirait pas une
- * boîte projetée), l'étage gardé du ticket pour un compte gardé, qui ne se
+ * boîte projetée), l'étage de session du ticket pour un compte gardé, qui ne se
  * projette pas. `null` quand la session s'est verrouillée entre l'émission du
  * ticket et son usage.
  */
@@ -62,7 +62,7 @@ function ticketAccountCipher(
     ticket: SdkRedeemedTicket,
     account: MailAccountRow
 ): SdkCipher | null {
-    return account.security_tier === 'open' ? deps.cipherFor(account.workspace_id) : ticket.cipher.private;
+    return account.security_tier === 'open' ? deps.cipherFor(account.workspace_id) : ticket.cipher.session;
 }
 
 function escapeHtml(value: string): string {

@@ -15,8 +15,8 @@ import { isAllowedOutboundUrl, OUTBOUND_REFUSED_MESSAGE } from '@/Services/netFe
 /**
  * Les canaux d'alerte vus depuis un handler : la mécanique vit dans
  * `Services/notifications.ts`, que les boucles de fond appellent sans session.
- * L'étage ouvert, et pas le gardé : ces boucles relisent les canaux sans mot de
- * passe, un secret au palier gardé rendrait l'alerte muette (voir
+ * L'étage ouvert, et pas celui de session : ces boucles relisent les canaux sans mot de
+ * passe, un secret au palier de session rendrait l'alerte muette (voir
  * `Docs/SECURITY_MODEL.md`).
  */
 

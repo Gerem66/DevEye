@@ -279,15 +279,15 @@ secret partagé entre eux.
 
 ### Deux étages de chiffrement
 
-L'app distingue l'étage gardé (`ctx.secure`) de l'étage ouvert
-(`ctx.secure.open`) ; un module choisit par `ctx.cipher('private')` ou
+L'app distingue l'étage de session (`ctx.secure`) de l'étage ouvert
+(`ctx.secure.open`) ; un module choisit par `ctx.cipher('session')` ou
 `ctx.cipher('server')`. Les notes et Uptime écrivent dans l'étage ouvert, Mots
-de passe dans l'étage gardé. Dans un espace partagé la distinction disparaît :
+de passe dans l'étage de session. Dans un espace partagé la distinction disparaît :
 la WDK sert les deux.
 
 ### Un seul palier en espace partagé
 
-Dans un espace partagé, un palier « gardé » annoncerait une protection qu'il ne
+Dans un espace partagé, un palier de session annoncerait une protection qu'il ne
 donne pas : les deux étages y lisent la même clé, et une note privée, un compte
 mail protégé ou un projet confidentiel seraient lisibles par tout membre ayant la
 lecture de la fonctionnalité. **Le serveur le refuse**, avec le même message

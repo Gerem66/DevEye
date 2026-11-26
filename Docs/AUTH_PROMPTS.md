@@ -42,7 +42,7 @@ celle qui existe au lieu d'en écrire une.
   (plusieurs appels concurrents partagent la même invite).
 
 Il n'y a pas de mot de passe par espace : la protection réelle est le
-chiffrement de l'étage gardé, dans l'espace personnel d'un compte qui a activé
+chiffrement de l'étage de session, dans l'espace personnel d'un compte qui a activé
 le chiffrement par mot de passe. Un espace partagé se lit sans invite.
 
 ## 1 bis. `RemoteLogin` : connexion à une instance distante
@@ -138,7 +138,7 @@ connaître. Les formulaires des features (ajout d'un mot de passe, d'un compte
 mail) suivent eux le contrat du composant `client/src/Components/Popup` :
 `OpenPopup(id, input)` (résout à la fermeture) / `ClosePopup(id, result)`.
 
-Même réutilisation partout ailleurs : une boîte mail à l'étage gardé et une
+Même réutilisation partout ailleurs : une boîte mail à l'étage de session et une
 note privée passent toutes deux par `withSecrecy()` et donc par l'invite n°1. Il n'existe aucune autre invite de mot de passe dans l'app,
 hors des gestes de compte (n° 1 ter, mise en place de la 2FA dans Sécurité).
 

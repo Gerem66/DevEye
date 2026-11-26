@@ -20,6 +20,6 @@ export const clientEntry: FeatureClient = {
     },
     // Démonté dès la fermeture : les filtres du journal n'ont pas à survivre,
     // et les soldes en cache vieilliraient. Pas de `holdSecrecy` : rien n'est
-    // chiffré à l'étage gardé.
+    // chiffré à l'étage de session.
     cacheDurationMinutes: 0
 };

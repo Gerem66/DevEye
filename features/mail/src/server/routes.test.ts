@@ -73,7 +73,7 @@ async function unused(): Promise<never> {
 
 /** Un compte en base, tel que le vrai dépôt le rendrait (contenu étiqueté par le codec de son palier). */
 function account(over: Partial<MailAccountRow> & { id: number }): MailAccountRow {
-    const tag = over.security_tier === 'guarded' ? 'private' : 'server';
+    const tag = over.security_tier === 'guarded' ? 'session' : 'server';
     return {
         user_id: 1,
         workspace_id: 1,
@@ -258,7 +258,7 @@ function tagging(deps: TestServiceDeps<FakeRepo>): TestServiceDeps<FakeRepo> {
             if (!t) return null;
             return {
                 ...t,
-                cipher: { server: taggedCipher('server'), private: t.cipher.private ? taggedCipher('private') : null }
+                cipher: { server: taggedCipher('server'), session: t.cipher.session ? taggedCipher('session') : null }
             };
         }
     };

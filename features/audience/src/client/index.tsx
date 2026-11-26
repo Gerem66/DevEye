@@ -19,7 +19,7 @@ export const clientEntry: FeatureClient = {
     settingsPanels: { general: SiteGeneralPanel, traffic: SiteTrafficPanel, forms: SiteFormsPanel },
     // Démonté dès la fermeture : la fiche tient des agrégats bornés par une fenêtre de
     // temps, qui vieilliraient en silence dans une instance mise en cache. Pas de
-    // `holdSecrecy` : rien n'y est chiffré à l'étage gardé.
+    // `holdSecrecy` : rien n'y est chiffré à l'étage de session.
     cacheDurationMinutes: 0,
     /** Ce que Projets compose : la liste des sites, un site relié en entier, le dialogue. */
     providers: { [AUDIENCE_CLIENT_PROVIDER]: clientProvider }

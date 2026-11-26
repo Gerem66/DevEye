@@ -278,7 +278,7 @@ export const projectSetVersionFeature = defineSdkFeature({
             // fenêtre ne voit pas ; une version manuelle se pose d'où l'on est.
             assertAtHome(ctx, existing, 'le suivi des releases');
             // Le service de fond du module Git lit sans session : il n'atteindra
-            // jamais l'étage gardé. Refus explicite plutôt qu'un réglage sans effet.
+            // jamais l'étage de session. Refus explicite plutôt qu'un réglage sans effet.
             if (existing.security_tier === 'guarded') {
                 throw new FeatureError(
                     'validation',

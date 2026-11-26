@@ -64,7 +64,7 @@ export interface TaskOpening {
     workspaceId: number;
     tag: CommandTask;
     /**
-     * L'étage gardé de l'espace attend le mot de passe du compte. Un libellé ou
+     * L'étage de session de l'espace attend le mot de passe du compte. Un libellé ou
      * une réponse peut en citer le contenu : rien n'en est alors montré ni
      * retenu, le registre sait seulement, tant que la commande tourne, à quelle
      * socket répondre.

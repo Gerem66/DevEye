@@ -68,7 +68,7 @@ de tier par carte. C'est ce qui rend la bascule atomique
 (`reencryptProjectTree`) et évite d'avoir à raisonner ligne par ligne.
 
 Dans le module, l'étage est le codec du SDK : `cipherFor(ctx, tier)` rend
-`ctx.cipher()` (l'étage ouvert) ou `ctx.cipher('private')` (l'étage gardé), et
+`ctx.cipher()` (l'étage ouvert) ou `ctx.cipher('session')` (l'étage de session), et
 `assertProjectUnlocked` pose la question au verrou de la session
 (`ctx.secrecy.isUnlocked()`) avant toute écriture qui n'a pas besoin de lire.
 Choisir le codec **est** le contrôle d'accès.
@@ -90,7 +90,7 @@ Choisir le codec **est** le contrôle d'accès.
 Ni dépôt git, ni base, ni site suivi, ni cible de déploiement, ni service
 surveillé, ni dossier, ni tableau blanc, ni app. Deux raisons qui vont dans le
 même sens : le service de fond tourne **sans session** et n'atteindra jamais
-l'étage gardé ; et une liaison est une ligne **en clair**, qui rattacherait un
+l'étage de session ; et une liaison est une ligne **en clair**, qui rattacherait un
 projet confidentiel à un dépôt nommé : exactement ce que le palier est censé
 cacher.
 

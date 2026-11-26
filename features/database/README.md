@@ -99,7 +99,7 @@ assumées :
 
 Ses deux secrets suivent `security_tier`. **Ouverte** (le défaut), ils sont sous
 la même clé que le reste. **Protégée par mot de passe** (`guarded`), ils passent
-sous la clé que le mot de passe du compte garde (`ctx.cipher('private')`), et
+sous la clé que le mot de passe du compte garde (`ctx.cipher('session')`), et
 le serveur ne peut plus joindre la base seul :
 
 - `secretsCipherFor` rend le chiffre des secrets à une commande, et répond

@@ -10,7 +10,7 @@ export interface PasswordRepo {
     listByWorkspace(workspaceId: number): Promise<PasswordRow[]>;
     countByWorkspace(workspaceId: number): Promise<number>;
     findById(id: number, workspaceId: number): Promise<PasswordRow | null>;
-    /** `content` est déjà chiffré par l'appelant (`ctx.cipher('private')`). Le dépôt ne chiffre rien. */
+    /** `content` est déjà chiffré par l'appelant (`ctx.cipher('session')`). Le dépôt ne chiffre rien. */
     create(input: { userId: number; workspaceId: number; content: string }): Promise<PasswordRow>;
     update(id: number, workspaceId: number, content: string): Promise<PasswordRow | null>;
     delete(id: number, workspaceId: number): Promise<boolean>;

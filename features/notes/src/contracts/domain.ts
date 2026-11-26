@@ -151,7 +151,7 @@ export interface NoteRow {
     /** L'espace qui détient la note : celui dont la clé la déchiffre. */
     workspace_id: number;
     folder_id: number | null;
-    /** Encrypted JSON payload (title + blocks), keyed by the private DEK when `is_private`, by the open DEK otherwise. */
+    /** Encrypted JSON payload (title + blocks), keyed by the session tier's DEK when `is_private`, by the open DEK otherwise. */
     content: string;
     sort_order: number;
     is_private: number;

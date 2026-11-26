@@ -41,7 +41,7 @@ import { metricIntervalOf } from '@/agent/cadence';
 
 /**
  * Les dépendances d'un service d'arrière-plan de module : tout est résolu
- * SANS session, donc à l'étage ouvert exclusivement. Ce que l'étage gardé
+ * SANS session, donc à l'étage ouvert exclusivement. Ce que l'étage de session
  * exigerait n'existe simplement pas ici (voir `SessionlessFeatureStore`).
  */
 export interface ModuleServiceHost {
@@ -143,7 +143,7 @@ export function createServiceDeps(
             const r = await host.db.queryable.query<{ id: number }>('SELECT id FROM workspaces ORDER BY id');
             return r.rows.map((row) => row.id);
         },
-        // Variante sessionless du store : lire une ligne 'private' lève `locked`.
+        // Variante sessionless du store : lire une ligne 'session' lève `locked`.
         storeFor: (workspaceId) =>
             createFeatureStore(host.db.featureKv, manifest.id, workspaceId, {
                 open: cipherFor(workspaceId),
@@ -151,7 +151,7 @@ export function createServiceDeps(
             }),
         cipherFor,
         // Le ticket d'un module, rendu contre les codecs de son porteur : la
-        // session est relue par l'hôte, et l'étage gardé n'est tendu que si
+        // session est relue par l'hôte, et l'étage de session n'est tendu que si
         // elle est encore déverrouillée.
         secrecy: {
             redeem: async (ticket) => {
@@ -173,7 +173,7 @@ export function createServiceDeps(
                     userId: claims.userId,
                     workspaceId: claims.workspaceId,
                     payload: claims.payload,
-                    cipher: { server: cipherFor(claims.workspaceId), private: unlocked ? store : null }
+                    cipher: { server: cipherFor(claims.workspaceId), session: unlocked ? store : null }
                 };
             }
         },

@@ -8,7 +8,7 @@ import { createFeatureStore } from './store';
 
 /**
  * Le FeatureStore du SDK : le mode figé sur la ligne choisit le déchiffrement
- * à la lecture ; sans cipher gardé, une ligne 'private' lève `locked` ; le
+ * à la lecture ; sans cipher gardé, une ligne 'session' lève `locked` ; le
  * schéma zod produit deux erreurs typées selon le côté fautif, jamais un
  * ZodError brut.
  */
@@ -102,10 +102,10 @@ describe('createFeatureStore : le mode figé sur la ligne', () => {
         assert.deepEqual(guarded.calls, { encrypt: 0, decrypt: 0 });
     });
 
-    it("'private' : scellé par le cipher gardé, jamais l'ouvert", async () => {
+    it("'session' : scellé par le cipher gardé, jamais l'ouvert", async () => {
         const { store, kv, open, guarded } = setup();
-        await store.put('secret', 's3cr3t', { encryption: 'private' });
-        assert.equal(kv.rowOf('secret')?.mode, 'private');
+        await store.put('secret', 's3cr3t', { encryption: 'session' });
+        assert.equal(kv.rowOf('secret')?.mode, 'session');
         assert.equal(kv.rowOf('secret')?.value, 'guarded(s3cr3t)');
         assert.equal(await store.get('secret'), 's3cr3t');
         assert.deepEqual(guarded.calls, { encrypt: 1, decrypt: 1 });
@@ -134,16 +134,16 @@ describe('createFeatureStore : le mode figé sur la ligne', () => {
 });
 
 describe('createFeatureStore : sans cipher gardé (services)', () => {
-    it("lire une ligne 'private' lève locked plutôt que de rendre le blob", async () => {
+    it("lire une ligne 'session' lève locked plutôt que de rendre le blob", async () => {
         const { store, kv } = setup({ guarded: false });
-        kv.seed('secret', 'private', 'guarded(s3cr3t)');
+        kv.seed('secret', 'session', 'guarded(s3cr3t)');
         await assert.rejects(store.get('secret'), featureError('locked'));
     });
 
-    it("écrire en 'private' lève locked aussi, et rien n'est écrit", async () => {
+    it("écrire en 'session' lève locked aussi, et rien n'est écrit", async () => {
         // Le type sessionless l'interdit déjà ; la garde tient aussi au runtime.
         const { store, kv } = setup({ guarded: false });
-        await assert.rejects(store.put('secret', 'x', { encryption: 'private' }), featureError('locked'));
+        await assert.rejects(store.put('secret', 'x', { encryption: 'session' }), featureError('locked'));
         assert.equal(kv.rowOf('secret'), undefined);
     });
 

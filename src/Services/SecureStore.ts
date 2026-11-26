@@ -481,7 +481,7 @@ function openDekOf(keys: SecretKeyService, scope: WorkspaceKeyScope): Promise<Bu
  * `ctx.secure`: features never see the DEK, the server key or the password.
  *
  * Scoped to one (workspace, session), two tiers: the store itself is the
- * guarded tier (in a personal workspace, keyed by the owner's main DEK, which
+ * session tier (in a personal workspace, keyed by the owner's main DEK, which
  * requires a live unlock when password encryption is on); {@link open} is keyed
  * by a DEK the server can always unwrap. In a shared workspace both tiers
  * resolve the workspace's own server-wrapped key: nothing to unlock.
@@ -506,7 +506,7 @@ export class SecureStore implements Cipher {
         private readonly sessionId: string
     ) {}
 
-    /** La ligne de clés du propriétaire : l'étage gardé d'un espace personnel. */
+    /** La ligne de clés du propriétaire : l'étage de session d'un espace personnel. */
     private async row(): Promise<UserSecretKeyRow> {
         if (!this.cachedRow) this.cachedRow = await this.keys.ensureRow(this.scope.owner_user_id);
         return this.cachedRow;
@@ -540,7 +540,7 @@ export class SecureStore implements Cipher {
      *  - feature ON, locked → `FeatureError('locked')` so the client prompts.
      */
     private async resolveDek(): Promise<Buffer> {
-        // La clé d'un espace partagé sert aussi l'étage gardé : un second
+        // La clé d'un espace partagé sert aussi l'étage de session : un second
         // niveau serait déballable de la même façon et n'apporterait rien.
         if (this.scope.kind === 'shared') return this.resolveOpenDek();
         const row = await this.row();
@@ -555,7 +555,7 @@ export class SecureStore implements Cipher {
     }
 
     /**
-     * L'étage gardé est-il lisible sans invite ? Toujours dans un espace
+     * L'étage de session est-il lisible sans invite ? Toujours dans un espace
      * partagé ; dans un espace personnel, dès que la clé n'est pas emballée par
      * le mot de passe, sinon selon `probe` (le déverrouillage de session).
      */
@@ -563,7 +563,7 @@ export class SecureStore implements Cipher {
         return !(await this.isPasswordGated()) || probe(this.sessionId);
     }
 
-    /** L'étage gardé attend-il le mot de passe du compte ? Jamais dans un espace partagé. */
+    /** L'étage de session attend-il le mot de passe du compte ? Jamais dans un espace partagé. */
     async isPasswordGated(): Promise<boolean> {
         if (this.scope.kind === 'shared') return false;
         return this.keys.isPasswordWrapped(await this.row());
@@ -617,9 +617,20 @@ export function createSecureStore(
 }
 
 /**
+ * Le chiffre de l'étage qu'un module nomme. Un nom inconnu lève : rendre
+ * l'étage ouvert à un module écrit pour un autre SDK scellerait sous la clé du
+ * serveur ce qu'il croit garder sous celle de la session.
+ */
+export function cipherOfTier<C>(mode: string | undefined, ciphers: { server: C; session: C }): C {
+    if (mode === undefined || mode === 'server') return ciphers.server;
+    if (mode === 'session') return ciphers.session;
+    throw new Error(`Étage de chiffrement inconnu : « ${mode} »`);
+}
+
+/**
  * L'étage ouvert d'un espace, sans session derrière : pour les tâches de fond
  * et pour servir un élément projeté depuis son espace d'origine. Seul cet étage
- * est atteignable ainsi : le gardé exige un déverrouillage de session.
+ * est atteignable ainsi : celui de session exige un déverrouillage.
  */
 export function createOpenCipher(db: Database, crypt: Encryption, workspaceId: number): Cipher {
     const keys = new SecretKeyService(db, crypt);

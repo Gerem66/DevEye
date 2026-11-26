@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "license": "AGPL-3.0-only",
-  "description": "Mots de passe : le coffre de l'espace, à l'étage gardé du chiffrement.",
+  "description": "Mots de passe : le coffre de l'espace, à l'étage de session du chiffrement.",
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",

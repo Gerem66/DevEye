@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "license": "AGPL-3.0-only",
-  "description": "Notes et dossiers : des notes par espace, à l'étage ouvert ou gardé du chiffrement, projetables entre espaces.",
+  "description": "Notes et dossiers : des notes par espace, à l'étage ouvert ou de session du chiffrement, projetables entre espaces.",
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",

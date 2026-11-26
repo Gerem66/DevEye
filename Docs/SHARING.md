@@ -29,7 +29,7 @@ fonctionnalité, un élément ne bouge pas, et l'écran ne le propose pas. Voir 
 ## 2. Ce que ça coûte, et qu'il faut assumer
 
 Seule la clé de l'étage **ouvert** est résoluble par le serveur seul (elle est
-toujours emballée par la clé serveur). Un élément de l'étage gardé ne peut donc
+toujours emballée par la clé serveur). Un élément de l'étage de session ne peut donc
 pas être projeté : ce n'est pas une prudence, c'est une impossibilité mécanique.
 
 Le registre (`src/domain/featureRegistry.ts` de `@deveye/types`) et le manifest
@@ -43,7 +43,7 @@ de chaque module portent la règle dans `shareTier` :
 
 Deux `never` méritent leur justification :
 
-- **Mots de passe** vivent toujours à l'étage gardé. Le serveur sait les lire
+- **Mots de passe** vivent toujours à l'étage de session. Le serveur sait les lire
   quand le chiffrement par mot de passe est éteint, mais un partage dont la
   survie dépend d'un réglage de sécurité qu'on encourage n'est pas un partage.
 - **CloudSync** range ses contenus dans un magasin de blobs, chiffrés par la BMK
@@ -62,7 +62,7 @@ la raison pour laquelle les cases d'un élément sont inertes.
 Toute fonctionnalité dont le `shareTier` n'est pas `'never'` est branchée :
 l'étage `'open'` et les trois `'perItem'`, avec le test de palier ligne à
 ligne. Pour Notes et Mail, `items.shareable` refuse à l'entrée la note privée ou
-le compte gardé, et la bascule vers le palier gardé chez soi appelle
+le compte gardé, et la bascule vers le palier de session chez soi appelle
 `ctx.items.forget`, de sorte qu'aucune projection ne survit à un élément devenu
 illisible ailleurs. Pour Projets : un assigné ou un auteur n'est nommé que s'il
 est membre de l'espace qu'on charge (sinon « Membre hors de cet espace ») ; un
@@ -126,7 +126,7 @@ liste qui l'affiche. Chez lui, le rang reste porté par la table de la feature.
 son espace**. Deux gardes le rendent sûr, et il faut les deux :
 
 1. **l'étage ouvert seulement.** `cipherFor` n'expose que le codec ouvert.
-   L'étage gardé d'un autre espace serait de toute façon illisible sans le mot
+   L'étage de session d'un autre espace serait de toute façon illisible sans le mot
    de passe de son propriétaire, mais l'exposer laisserait croire le contraire.
 2. **la projection doit exister.** Le codec n'est rendu que pour un espace
    d'origine présent dans les lignes `item_shares` chargées pour cet espace et
@@ -468,11 +468,11 @@ l'empêche), `admit` (destination, avant d'écrire : affirmer un quota, amender
 une ligne, comme la clé publique d'un site Audience, régénérée), `settle`
 (destination, après).
 
-### Le palier gardé
+### Le palier de session
 
 Un élément chiffré par mot de passe ne se projette ni ne se déplace, mais il se
-**copie**. L'export prend le chiffre gardé : coffre fermé, la source répond
-`locked`, l'écran rouvre le coffre et rappelle. À l'arrivée, le palier est gardé
+**copie**. L'export prend le chiffre de cet étage : coffre fermé, la source répond
+`locked`, l'écran rouvre le coffre et rappelle. À l'arrivée, le palier reste le même
 si l'espace est personnel (le `locked` de là-bas ouvre l'invite de **ce**
 coffre-là, le second mot de passe, `ensureUnlockedOn`), et **ouvert** dans un
 espace partagé, qui n'a pas ce palier : la confirmation le dit avant, ses membres

@@ -114,12 +114,17 @@ describe('createSdkContext : la projection', () => {
         assert.equal(sdk.requestId, 'req-1');
     });
 
-    it("cipher() est l'étage ouvert, cipher('private') l'étage gardé", () => {
+    it("cipher() est l'étage ouvert, cipher('session') l'étage de session", () => {
         const f = fakeCtx();
         const sdk = createSdkContext(f.ctx, manifest(), null, NO_PROVIDERS, undefined);
         assert.equal(sdk.cipher(), f.open);
         assert.equal(sdk.cipher('server'), f.open);
-        assert.equal(sdk.cipher('private'), f.secure);
+        assert.equal(sdk.cipher('session'), f.secure);
+    });
+
+    it('cipher() refuse un étage qu’il ne connaît pas', () => {
+        const sdk = createSdkContext(fakeCtx().ctx, manifest(), null, NO_PROVIDERS, undefined);
+        assert.throws(() => sdk.cipher('private' as never), /Étage de chiffrement inconnu/);
     });
 
     it("audit transmet l'entrée telle quelle, metadata rabattu sur null", () => {

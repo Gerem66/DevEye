@@ -135,7 +135,7 @@ test('un mot de passe refusé s’efface du champ, et l’invite reste ouverte',
     assert.equal(server.calls('secrecy.unlock').length, 1);
 });
 
-test('ce qui demande l’étage gardé pendant le déverrouillage de la connexion l’attend, sans invite', async () => {
+test('ce qui demande l’étage de session pendant le déverrouillage de la connexion l’attend, sans invite', async () => {
     let status = LOCKED;
     server.on('secrecy.status', () => ({ status }));
     await server.connect();

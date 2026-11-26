@@ -8,7 +8,7 @@ import JobGeneralPanel from './JobGeneralPanel';
 
 /**
  * Démonté dès la fermeture : la fiche d'un travail suit une exécution en vol.
- * Pas de `holdSecrecy` : rien n'est chiffré à l'étage gardé.
+ * Pas de `holdSecrecy` : rien n'est chiffré à l'étage de session.
  */
 export const clientEntry: FeatureClient = {
     Widget: BackupWidget,

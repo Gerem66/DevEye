@@ -10,6 +10,7 @@ import {
     holdSessionDek,
     peekDekExpiry,
     rememberSessionDek,
+    cipherOfTier,
     claimExportCipher,
     discardExportDek,
     lendExportDek,
@@ -140,6 +141,20 @@ describe('Encryption.encryptWithKey', () => {
     it('refuse une clé effacée plutôt que de sceller sous des zéros', () => {
         assert.throws(() => Encryption.encryptWithKey(Buffer.alloc(32), 'x'), /wiped/);
         assert.throws(() => Encryption.decryptWithKeyRaw(Buffer.alloc(32), 'AAAA'), /wiped/);
+    });
+});
+
+describe('le chiffre d’un étage nommé par un module', () => {
+    const ciphers = { server: 'ouvert', session: 'session' };
+
+    it('sans nom ou « server » : l’étage ouvert ; « session » : celui de la session', () => {
+        assert.equal(cipherOfTier(undefined, ciphers), 'ouvert');
+        assert.equal(cipherOfTier('server', ciphers), 'ouvert');
+        assert.equal(cipherOfTier('session', ciphers), 'session');
+    });
+
+    it('un nom inconnu lève, au lieu de rendre l’étage ouvert', () => {
+        assert.throws(() => cipherOfTier('private', ciphers), /Étage de chiffrement inconnu/);
     });
 });
 

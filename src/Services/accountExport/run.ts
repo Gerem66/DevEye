@@ -12,7 +12,7 @@ import {
 
 import type { Database } from '@/db';
 import type Encryption from '@/Services/Encryption';
-import { createOpenCipher, type Cipher } from '@/Services/SecureStore';
+import { cipherOfTier, createOpenCipher, type Cipher } from '@/Services/SecureStore';
 import { phoneContext } from '@/Services/sealContexts';
 import { SecretKeyService } from '@/Services/SecretKeyService';
 import { NameBook, safeSegment } from './names';
@@ -41,7 +41,7 @@ export interface ExportRequest {
     userId: number;
     /** Les parties optionnelles laissées de côté, `<featureId>.<clé>`. */
     leaveOut: ReadonlySet<string>;
-    /** L'étage gardé du compte : la clé prêtée à cet export. */
+    /** L'étage de session du compte : la clé prêtée à cet export. */
     guarded: Cipher;
     signal: AbortSignal;
     /** Relu entre deux fonctionnalités : un compte supprimé ou une session révoquée arrête l'export. */
@@ -308,7 +308,7 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
         }
         return cipher;
     };
-    /** L'étage gardé d'un espace : la clé prêtée dans l'espace personnel, la clé de l'espace ailleurs. */
+    /** L'étage de session d'un espace : la clé prêtée dans l'espace personnel, la clé de l'espace ailleurs. */
     const guardedOf = (workspaceId: number): SdkCipher =>
         workspaceId === personal?.id ? req.guarded : openCipher(workspaceId);
     const opener = (workspaceId: number) => async (blob: string) =>
@@ -426,7 +426,8 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
                     signal: req.signal,
                     logger: host.logger,
                     workspace: { id: workspace.id, kind: workspace.kind, name: workspace.name },
-                    cipher: (mode) => (mode === 'private' ? guardedOf(workspace.id) : openCipher(workspace.id)),
+                    cipher: (mode) =>
+                        cipherOfTier(mode, { server: openCipher(workspace.id), session: guardedOf(workspace.id) }),
                     open: opener(workspace.id)
                 });
             } catch (e) {
@@ -474,7 +475,7 @@ async function storeRows(
     json: (path: string, value: unknown) => Promise<void>
 ): Promise<void> {
     const omitted = new Set(m.entry?.store?.omit ?? []);
-    const kv = await host.q.query<{ k: string; mode: 'server' | 'private' | 'none'; value: string }>(
+    const kv = await host.q.query<{ k: string; mode: 'server' | 'session' | 'none'; value: string }>(
         'SELECT k, mode, value FROM feature_kv WHERE workspace_id = ? AND feature = ? ORDER BY k',
         [workspaceId, m.id]
     );
@@ -482,7 +483,7 @@ async function storeRows(
     for (const row of kv) {
         if (omitted.has(row.k)) continue;
         const plain =
-            row.mode === 'none' ? row.value : await (row.mode === 'private' ? guarded : open).tryDecrypt(row.value);
+            row.mode === 'none' ? row.value : await (row.mode === 'session' ? guarded : open).tryDecrypt(row.value);
         out[row.k] = plain === null ? null : parseJson(plain);
     }
     if (Object.keys(out).length > 0) await json(`${root}/preferences.json`, out);

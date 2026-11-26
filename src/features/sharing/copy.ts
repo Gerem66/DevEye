@@ -142,7 +142,7 @@ const exportFeature = defineFeature({
 
         // Le chiffre du palier : `ctx.secure` lève `locked` tant que le coffre
         // est fermé, et l'écran le rouvre puis rappelle.
-        const rows = await copy.read(input.itemId, tier === 'private' ? ctx.secure : ctx.secure.open);
+        const rows = await copy.read(input.itemId, tier === 'session' ? ctx.secure : ctx.secure.open);
         const json = JSON.stringify({
             format: BUNDLE_FORMAT,
             feature: input.feature,
@@ -189,9 +189,9 @@ const chunkFeature = defineFeature({
 
 // ------------------------------------------------------------------ la destination
 
-/** Le palier que la copie aura ici : un espace partagé n'a pas de palier gardé. */
-const tierHere = (ctx: FeatureContext, wanted: 'open' | 'private'): 'open' | 'private' =>
-    wanted === 'private' && ctx.workspace.kind === 'personal' ? 'private' : 'open';
+/** Le palier que la copie aura ici : un espace partagé n'a pas de palier de session. */
+const tierHere = (ctx: FeatureContext, wanted: 'open' | 'session'): 'open' | 'session' =>
+    wanted === 'session' && ctx.workspace.kind === 'personal' ? 'session' : 'open';
 
 const targetFeature = defineFeature({
     ...itemCopyTarget,
@@ -301,10 +301,10 @@ const commitFeature = defineFeature({
         }
 
         const tier = tierHere(ctx, bundle.tier);
-        const cipher = tier === 'private' ? ctx.secure : ctx.secure.open;
+        const cipher = tier === 'session' ? ctx.secure : ctx.secure.open;
         // Coffre fermé, `locked` doit partir AVANT la transaction, paquet gardé :
         // l'écran rouvre le coffre et rappelle, sans rien retransférer.
-        if (tier === 'private') await cipher.encrypt('');
+        if (tier === 'session') await cipher.encrypt('');
 
         const itemId = await ctx.db.transaction((db) =>
             copy.write(db.queryable, bundle.rows, { workspaceId: ctx.workspaceId, userId: ctx.userId, cipher, tier })

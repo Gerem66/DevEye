@@ -123,7 +123,7 @@ let waiters: Waiter[] = [];
 
 /**
  * Le déverrouillage que le navigateur fait de lui-même à la connexion, tant
- * qu'il court. Ce qui demande l'étage gardé pendant ce temps l'attend, au lieu
+ * qu'il court. Ce qui demande l'étage de session pendant ce temps l'attend, au lieu
  * d'ouvrir une invite pour un mot de passe qui vient d'être saisi.
  */
 let loginUnlock: Promise<void> | null = null;

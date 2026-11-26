@@ -30,7 +30,7 @@ import styles from './style.module.css';
 /**
  * Les bases de données de l'espace actif. La liste lit le dernier relevé sans
  * joindre aucun serveur ; c'est la fiche d'une base qui la relève
- * (`DatabaseOverview`). Rien n'est chiffré à l'étage gardé : jamais d'invite
+ * (`DatabaseOverview`). Rien n'est chiffré à l'étage de session : jamais d'invite
  * de mot de passe.
  */
 export function FeatureDatabase(_props: FeatureViewProps) {

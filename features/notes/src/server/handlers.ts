@@ -182,7 +182,7 @@ export const notesHandlers = [
             // tiers. Une note ordinaire est réécrite sous la clé ouverte de son
             // domicile : la chiffrer avec celle d'ici la rendrait illisible chez elle.
             const scope = await ctx.sharing.scope();
-            const cipher = input.note.private ? ctx.cipher('private') : await scope.cipherFor(String(input.noteId));
+            const cipher = input.note.private ? ctx.cipher('session') : await scope.cipherFor(String(input.noteId));
             const content = await encryptPayload(cipher, toPayload(input.note));
             const updated = await ctx.repo.updateNote(input.noteId, existing.workspace_id, {
                 folderId,

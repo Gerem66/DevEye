@@ -46,7 +46,7 @@ export const mailTree: ItemTree = [
         sealed: ['display_name_enc', 'email_address_enc', 'last_sync_error_enc', 'credentials_enc'],
         redact: { credentials_enc: withoutSecrets },
         omit: ['last_sync_at', 'last_sync_status', 'last_error_at', 'last_sync_error_enc', 'created'],
-        tier: { column: 'security_tier', open: 'open', private: 'guarded' }
+        tier: { column: 'security_tier', open: 'open', session: 'guarded' }
     },
     { table: 'mail_folders', idColumn: 'id', ownerColumn: 'account_id', sealed: ['name_enc'], cache: true },
     // Les messages pendent au compte par leur dossier : d'où le sous-parcours,

@@ -42,7 +42,7 @@ publie la sienne.
 ## 2. Ce qui est chiffré, et sous quoi
 
 Tout se passe à l'étage **ouvert** : la remise d'un message arrive sans
-session, l'étage gardé lui serait fermé. C'est pourquoi `shareTier` vaut
+session, l'étage de session lui serait fermé. C'est pourquoi `shareTier` vaut
 `'open'`.
 
 - Le nom affiché, l'enveloppe et la structure d'un message (`meta`), les pairs

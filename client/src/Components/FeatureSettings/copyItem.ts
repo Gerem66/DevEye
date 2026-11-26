@@ -108,7 +108,7 @@ export async function copyItem(
 
     hooks.signal?.throwIfAborted();
     onProgress('write', 1 - WRITE_SHARE);
-    // Le palier gardé de l'arrivée veut SON coffre ouvert : le second mot de
+    // Le palier de session de l'arrivée veut SON coffre ouvert : le second mot de
     // passe, celui du compte de là-bas. Le paquet attend côté serveur.
     const { itemId: copied } = await unlocking(
         () => target.send('share.copyCommit', { importId, feature }, { ...into, timeoutMs: LONG_MS }),

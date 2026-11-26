@@ -173,7 +173,7 @@ rend jamais la main.
 la commande repart sous le même id une fois l'invite passée.
 
 **Dans un espace personnel que le mot de passe garde**, le registre ne montre
-ni ne retient rien : un libellé ou une réponse peut citer ce que l'étage gardé
+ni ne retient rien : un libellé ou une réponse peut citer ce que l'étage de session
 protège. Il sait seulement, tant que la commande tourne, à quelle socket
 répondre. L'opération survit donc à une coupure si elle tourne encore au
 retour, mais ne paraît dans aucun autre onglet et ne revient pas après un

@@ -44,7 +44,7 @@ export const WRITE = { level: 'write' } as const;
  * avant de lire quoi que ce soit.
  */
 export function cipherFor(ctx: Ctx, tier: MailSecurityTier): SdkCipher {
-    return ctx.cipher(tier === 'open' ? 'server' : 'private');
+    return ctx.cipher(tier === 'open' ? 'server' : 'session');
 }
 
 /** Ce compte vit dans un autre espace, qui le projette ici. */

@@ -81,7 +81,7 @@ async function assertAccountPassword(ctx: FeatureContext, password: string, acti
 
 /**
  * Le mode d'emballage vient de changer : les autres connexions du compte gardent
- * leur `SecureStore`, donc l'ancienne ligne, et liraient encore l'étage gardé
+ * leur `SecureStore`, donc l'ancienne ligne, et liraient encore l'étage de session
  * sous la clé serveur. L'époque d'accès les force à tout rebâtir.
  */
 function wrapModeChanged(ctx: FeatureContext): void {

@@ -40,7 +40,7 @@ const SYNC_POLL_MAX_MS = 30_000;
  * Feature de premier rang et non un onglet des Projets : un dépôt appartient à
  * l'espace, plusieurs projets peuvent s'en servir, et certains n'en servent aucun.
  *
- * Rien ici n'est chiffré à l'étage gardé : le dépôt et son cache vivent sous la
+ * Rien ici n'est chiffré à l'étage de session : le dépôt et son cache vivent sous la
  * clé de l'espace, donc cette feature ne demande jamais de mot de passe.
  */
 export function FeatureGit(_props: FeatureViewProps) {

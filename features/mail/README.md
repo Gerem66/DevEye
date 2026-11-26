@@ -17,7 +17,7 @@ Documents voisins : [Docs/SECURITY_MODEL.md](../../Docs/SECURITY_MODEL.md) (les 
 ## 1. Le principe : deux paliers, choisis par compte
 
 C'est ce qui distingue Mail de tout le reste. Uptime est toujours à l'étage
-ouvert, Mots de passe toujours à l'étage gardé ; une **boîte mail choisit son
+ouvert, Mots de passe toujours à l'étage de session ; une **boîte mail choisit son
 palier** (`mail_accounts.security_tier`, une colonne en clair) :
 
 - **`open`** : identifiants, libellé, adresse, noms de dossiers et enveloppes
@@ -30,7 +30,7 @@ palier** (`mail_accounts.security_tier`, une colonne en clair) :
 
 Le palier étant une colonne en clair, le serveur choisit le codec **avant** de
 lire quoi que ce soit (`cipherFor(ctx, tier)` : `ctx.cipher()` pour une boîte
-ouverte, `ctx.cipher('private')` pour une boîte gardée ; et pour une boîte
+ouverte, `ctx.cipher('session')` pour une boîte gardée ; et pour une boîte
 projetée d'un autre espace, `accountCipher` prend le codec ouvert de son
 domicile, voir §6). Changer de palier
 (`mail.accountSetProfile`, `mail.accountUpdate`) rechiffre tout l'arbre du
@@ -98,7 +98,7 @@ Ce qui les autorise est un **ticket de session** du SDK : la commande le
 signe (`ctx.secrecy.ticket(payload, { ttlSeconds })`, deux minutes pour une
 pièce jointe, dix pour un consentement), le navigateur le porte (dans l'URL,
 ou dans le `state` OAuth), la route le rend (`deps.secrecy.redeem(ticket)`)
-contre **les codecs de l'appelant** : l'étage ouvert toujours, l'étage gardé
+contre **les codecs de l'appelant** : l'étage ouvert toujours, l'étage de session
 tant que sa session est déverrouillée, `null` sinon. Le module ne voit ni
 identifiant de session ni clé ; c'est l'hôte qui relit la session, et
 l'audience du jeton porte l'identifiant du module, de sorte qu'un ticket ne se
@@ -257,7 +257,7 @@ serveur sait relire seul. Une boîte gardée est chiffrée par le mot de passe
 de son auteur, illisible partout ailleurs : `items.shareable` répond `false`,
 `share.set` refuse en le disant, et la coquille n'offre pas l'onglet Partage
 (`shareable: false` sur la portée du bouton commun). Une boîte projetée qui
-passe au palier gardé chez elle **perd ses projections** : `rekeyTier`
+passe au palier de session chez elle **perd ses projections** : `rekeyTier`
 appelle `ctx.items.forget`, qui retire aussi les restrictions par élément, ce
 qui est juste puisqu'une boîte gardée n'existe que dans un espace personnel,
 où aucune restriction de rôle n'a de sens. La requête de projection ne
@@ -375,7 +375,7 @@ account.security_tier)` sur un compte projeté le lirait sous la clé d'ici,
   divergence est un refus opaque du fournisseur, pas une erreur de DevEye.
 - **Le rendu d'un ticket lit la session côté hôte.** Un test de route pose un
   ticket du harnais (`ticket:{...}`, `unlocked` compris) ; en production le
-  ticket est un JWT signé et l'étage gardé n'est tendu que si la session l'est
+  ticket est un JWT signé et l'étage de session n'est tendu que si la session l'est
   encore. Ne jamais faire passer un identifiant de session par la charge.
 - **Le cache des corps est un cache : il se jette, il ne se rechiffre pas.**
   Un changement de palier (`rekeyTier`) et un déplacement d'espace (`move.ts`)

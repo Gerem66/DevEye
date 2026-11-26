@@ -17,7 +17,7 @@ lancement sont dans le [README de la racine](../README.md#quick-start).
 | Doc                                            | Quoi                                                                                                       |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | [WORKSPACES.md](./WORKSPACES.md)               | les espaces : isolation, rôles, clés                                                                       |
-| [SECURITY_MODEL.md](./SECURITY_MODEL.md)       | le chiffrement : étages ouvert et gardé, DEK, mot de passe ; l'agent, CloudSync, Hébergement               |
+| [SECURITY_MODEL.md](./SECURITY_MODEL.md)       | le chiffrement : étages ouvert et de session, DEK, mot de passe ; l'agent, CloudSync, Hébergement          |
 | [KEY_ROTATION.md](./KEY_ROTATION.md)           | changer la clé serveur (`CRYPT_KEY_A/B`) : ce qu'elle emballe, ce qu'elle dérive, la procédure             |
 | [AUTH_PROMPTS.md](./AUTH_PROMPTS.md)           | l'invite de déverrouillage unique, et qui la réutilise                                                     |
 | [PERMISSIONS.md](./PERMISSIONS.md)             | les permissions : qui a le droit de quoi                                                                   |

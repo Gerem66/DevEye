@@ -92,7 +92,7 @@ export interface StoredProject {
  * conversion d'étage, deux gestes du domicile.
  */
 export function cipherFor(ctx: Ctx, tier: ProjectSecurityTier): SdkCipher {
-    return tier === 'guarded' ? ctx.cipher('private') : ctx.cipher();
+    return tier === 'guarded' ? ctx.cipher('session') : ctx.cipher();
 }
 
 /** Vrai quand le projet vient d'un autre espace, qui le projette ici. */

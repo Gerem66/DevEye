@@ -13,13 +13,13 @@ export type Ctx = SdkFeatureContext<PasswordRepo>;
 export const WRITE = { level: 'write' } as const;
 
 /**
- * Un seul chiffre, toujours l'étage gardé : le serveur ne lit une entrée que si
+ * Un seul chiffre, toujours l'étage de session : le serveur ne lit une entrée que si
  * le chiffrement par mot de passe est éteint ou la session déverrouillée. Une
  * lecture sur une session scellée répond `locked`, et le client rouvre l'invite
  * (`withSecrecy`).
  */
 export function vaultCipher(ctx: Ctx): SdkCipher {
-    return ctx.cipher('private');
+    return ctx.cipher('session');
 }
 
 /**

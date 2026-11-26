@@ -303,7 +303,7 @@ export default function NotificationsSection({ scope, onManageChannels }: Props)
 
     /**
      * Une boîte est sortie du dialogue Mail : relire les expéditeurs et adopter
-     * la nouvelle. Une boîte au palier gardé n'est pas un expéditeur : rien à
+     * la nouvelle. Une boîte au palier de session n'est pas un expéditeur : rien à
      * adopter alors.
      */
     const onMailAddSaved = useCallback((): void => {

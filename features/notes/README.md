@@ -67,7 +67,7 @@ claires, pour lister, grouper et classer sans rien déchiffrer.
 
 - une note **ordinaire** vit à l'étage **ouvert** : la clé de l'espace, que le
   serveur sait relire seul. La feature s'ouvre sans invite ;
-- une note **privée** (`is_private = 1`) a son corps à l'étage **gardé** : la
+- une note **privée** (`is_private = 1`) a son corps à l'étage **de session** : la
   DEK emballée par le mot de passe. Il n'y a aucun contrôle d'accès par-dessus,
   c'est le chiffrement qui protège ; session scellée, la liste la rend
   **masquée** (métadonnées claires, ni titre ni aperçu) et ses écritures

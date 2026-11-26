@@ -46,7 +46,7 @@ par son manifest ; le registre natif ne les porte pas.
    définitions SDK en `FeatureDefinition` natives (accès de LA feature + extras
    en enveloppe) : le dispatcheur ne sait pas qu'un module existe. `context.ts`
    est la frontière exacte de ce qu'un handler voit ; `store.ts` porte la règle
-   de chiffrement du magasin clé-valeur (mode figé sur la ligne, `'private'`
+   de chiffrement du magasin clé-valeur (mode figé sur la ligne, `'session'`
    inexprimable côté services) ; `facade.ts` garde chaque appel aux natives
    derrière `nativeCapabilities` ; `service.ts` construit les
    `FeatureServiceDeps`. Migrations de modules : deuxième passe du runner
@@ -194,8 +194,8 @@ retour OAuth, l'envoi d'un fichier) passe par
 (`signModuleTicket`, `src/auth/jwt.ts`), lié à la session de l'appelant, à
 l'espace et au module, deux minutes par défaut. Une route publique du service
 le rend par `deps.secrecy.redeem(ticket)` en
-`{ userId, workspaceId, payload, cipher: { server, private | null } }` :
-l'étage gardé tant que la session est déverrouillée, `null` sinon, et `null`
+`{ userId, workspaceId, payload, cipher: { server, session | null } }` :
+l'étage de session tant que la session est déverrouillée, `null` sinon, et `null`
 pour un ticket périmé, d'un autre module, ou dont la session a pris fin. Mail
 (pièces jointes), Convertisseur (envoi et récupération d'un fichier) et
 Hébergement s'en servent.
@@ -578,7 +578,7 @@ module externe partage sous les mêmes règles qu'un module in-repo (Hébergemen
 est `'open'`).
 
 Les trois `'perItem'` (Notes, Mail, Projets) répondent par `items.shareable` :
-un élément sous l'étage gardé ne se projette pas, et le refus le dit. `move`
+un élément sous l'étage de session ne se projette pas, et le refus le dit. `move`
 est l'unique opération qui rechiffre (`plan` puis `apply` dans la transaction
 de l'app, `resealCells` du SDK) ; son absence est la réponse sûre, pas un
 oubli. `copy` décrit l'élément par un arbre (`ItemTree`, `movableCellsOf` pour
@@ -766,7 +766,7 @@ REFERENCE du template.
 `origins`...) enregistre ce que le handler a fait (`recorded`, dont
 `liveMessages`) ; `createTestServiceDeps` fait de même pour un service, `redeem`
 et verrou compris ; `createTestDomainsContext`, `memoryObjectStore`,
-`testDevice`, `testDomain` complètent. Un cipher `'private'` scellé
+`testDevice`, `testDomain` complètent. Un cipher `'session'` scellé
 (`unlocked: false`) lève `locked` comme le vrai.
 
 **Propriétés.** Ce qui lit une entrée écrite par quelqu'un d'autre (un fichier
@@ -920,7 +920,7 @@ Par requête (`SdkFeatureContext`, construit dans `_sdk/context.ts`) :
   administrateur), une qui agit sur le compte plutôt que sur un espace par
   `access: { scope: 'account' }` ; le dispatcheur applique les trois ;
 - `repo`, `store` (magasin clé-valeur chiffrable,
-  `'server' | 'private' | 'none'`), `cipher(mode)` ;
+  `'server' | 'session' | 'none'`), `cipher(mode)` ;
 - `deveye`, la façade gardée par `nativeCapabilities` : `notify` (`hasRoute`,
   `send`, `liveChannels`, `postLive`), `mail.listAccounts`, `members.list`,
   `devices` (`authorize`, `list`, `isOnline`), `workspaces.list`,
@@ -935,7 +935,7 @@ Par requête (`SdkFeatureContext`, construit dans `_sdk/context.ts`) :
   délai de l'appelant, et alimente son opération longue quand il en a ouvert
   une, que les autres onglets de son compte suivent alors aussi
   ([TASKS.md](./TASKS.md)) ;
-- `secrecy.isUnlocked()`, `secrecy.isPasswordProtected()` (l'étage gardé
+- `secrecy.isUnlocked()`, `secrecy.isPasswordProtected()` (l'étage de session
   est-il vraiment sous le mot de passe du compte : espace personnel,
   chiffrement par mot de passe activé ; à demander avant de laisser dire un
   élément « protégé ») et `secrecy.ticket(payload, { ttlSeconds })` ;

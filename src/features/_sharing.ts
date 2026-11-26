@@ -9,7 +9,7 @@ import { isModuleShareWired } from './_sdk/register';
  * Lire un élément qui n'habite pas l'espace où on le regarde : le seul point du
  * code qui déchiffre hors de son espace ({@link ShareScope.cipherFor}).
  *
- * Deux gardes, et il faut les deux : l'étage ouvert seulement (le gardé d'un
+ * Deux gardes, et il faut les deux : l'étage ouvert seulement (celui de session d'un
  * autre espace exigerait le mot de passe de son propriétaire), et la projection
  * doit exister dans les lignes `item_shares` chargées pour cet espace et cette
  * feature ; sans cette seconde garde, ce module lirait l'étage ouvert de

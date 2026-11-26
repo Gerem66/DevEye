@@ -20,7 +20,7 @@ export type Ctx = SdkFeatureContext<InvoicingRepo>;
  * session.
  */
 export interface CipherIo {
-    cipher(mode?: 'server' | 'private'): SdkCipher;
+    cipher(mode?: 'server' | 'session'): SdkCipher;
 }
 
 /** Le même, plus de quoi lire : ce dont une projection a besoin. */

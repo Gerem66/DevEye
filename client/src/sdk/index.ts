@@ -262,7 +262,7 @@ export type { HandedFile } from '@/stores/handoff';
 // ── Le chiffrement par mot de passe ────────────────────────────────────────
 // L'état de verrou de la session, l'invite globale, et le patron « réessaie une
 // fois après déverrouillage » : ce qu'exige toute feature dont une commande peut
-// répondre `locked` (contrats en `'private'` côté serveur).
+// répondre `locked` (contrats en `'session'` côté serveur).
 export {
     ensureUnlocked as ensureSecrecyUnlocked,
     touchSecrecy,

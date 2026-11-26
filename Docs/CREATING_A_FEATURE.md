@@ -199,7 +199,7 @@ schémas zod : pas de validation manuelle à écrire.
 Voir [SECURITY_MODEL.md](./SECURITY_MODEL.md). Dans un handler natif :
 
 - la donnée au repos passe par `ctx.secure` (`src/Services/SecureStore.ts`, un
-  `Cipher` : `encrypt`, `decrypt`, `tryDecrypt`), l'étage gardé, illisible par
+  `Cipher` : `encrypt`, `decrypt`, `tryDecrypt`), l'étage de session, illisible par
   le serveur quand l'utilisateur a activé le chiffrement par mot de passe et que
   sa session est scellée ; `ctx.secure.open` est l'étage ouvert, un choix
   explicite, assumé comme lisible par un serveur vivant ;
@@ -210,7 +210,7 @@ Voir [SECURITY_MODEL.md](./SECURITY_MODEL.md). Dans un handler natif :
   trier ou garder sans déchiffrer (`sort_order`, `folder_id`, `workspace_id`…).
 
 Côté module, la même règle s'écrit `ctx.cipher()` (étage ouvert) et
-`ctx.cipher('private')` (étage gardé) : voir le guide
+`ctx.cipher('session')` (étage de session) : voir le guide
 `04-storage-and-encryption` du template.
 
 ---

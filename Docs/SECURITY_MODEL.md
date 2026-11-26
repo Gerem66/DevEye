@@ -7,7 +7,7 @@ chaque étage garantit, et ce qu'il ne garantit pas.
 
 Les contenus sont chiffrés au repos, sous une clé par utilisateur. Par défaut,
 le serveur détient de quoi déballer cette clé : il lit. Quand l'utilisateur
-active le **chiffrement par mot de passe**, l'étage gardé de son espace
+active le **chiffrement par mot de passe**, l'étage de session de son espace
 personnel ne s'ouvre plus qu'avec son mot de passe : la base de données et la
 clé du serveur ne suffisent plus, et un serveur dont la session est verrouillée
 ne lit pas. Un serveur en marche reçoit pourtant ce mot de passe à chaque
@@ -22,7 +22,7 @@ appareils ont la clé (voir la section CloudSync).
 
 Le chiffrement par mot de passe n'est donc pas du « zero knowledge » : le mot
 promet un serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit le mot
-de passe à la connexion, puis la clé qui ouvre l'étage gardé. Ce qu'il
+de passe à la connexion, puis la clé qui ouvre l'étage de session. Ce qu'il
 garantit se dit autrement : illisible dans la base de
 données, et tant que la session est verrouillée. Un partage CloudSync créé de
 bout en bout, lui, tient la promesse pour ses contenus : sa clé ne quitte pas
@@ -105,21 +105,24 @@ Détail et procédure de passage dans [KEY_ROTATION.md](./KEY_ROTATION.md).
 Chaque contexte expose **deux** codecs (`Cipher`), chacun adossé à une clé
 différente : c'est le choix du codec qui fait le contrôle d'accès :
 
-| Étage  | Côté module (SDK)       | Contexte natif    | Clé                | Emballage                  | Lisible sans mot de passe ?                           |
-| ------ | ----------------------- | ----------------- | ------------------ | -------------------------- | ----------------------------------------------------- |
-| gardé  | `ctx.cipher('private')` | `ctx.secure`      | `dek_wrapped`      | `server` **ou** `password` | non quand la feature est ON, dans un espace personnel |
-| ouvert | `ctx.cipher()` (défaut) | `ctx.secure.open` | `open_dek_wrapped` | **toujours** `server`      | oui, toujours                                         |
+| Étage      | Côté module (SDK)       | Contexte natif    | Clé                | Emballage                  | Lisible sans mot de passe ?                           |
+| ---------- | ----------------------- | ----------------- | ------------------ | -------------------------- | ----------------------------------------------------- |
+| de session | `ctx.cipher('session')` | `ctx.secure`      | `dek_wrapped`      | `server` **ou** `password` | non quand la feature est ON, dans un espace personnel |
+| ouvert     | `ctx.cipher()` (défaut) | `ctx.secure.open` | `open_dek_wrapped` | **toujours** `server`      | oui, toujours                                         |
 
 Dans un **espace partagé**, les deux étages utilisent la clé de l'espace (WDK),
-toujours emballée par la clé serveur : l'étage gardé y est lisible par le
+toujours emballée par la clé serveur : l'étage de session y est lisible par le
 serveur et par tout membre, feature ON ou non (`SecureStore.resolveDek`). C'est
 pourquoi une note privée, un projet confidentiel et une boîte mail protégée y
 sont refusés. Le coffre, lui, y existe : c'est le coffre de l'espace, lisible
 par le serveur, et son écran le dit.
 
-Un module écrit par le SDK : `ctx.cipher()` et `ctx.cipher('private')` pour les
+Un module écrit par le SDK : `ctx.cipher()` et `ctx.cipher('session')` pour les
 codecs, `ctx.secrecy.isUnlocked()` pour l'état de verrou. `ctx.secure` est le
 contexte natif du cœur, que `src/features/_sdk/context.ts` projette sur le SDK.
+Tout autre nom d'étage lève (`cipherOfTier`, `SecureStore.ts`) : un module écrit
+pour un autre SDK ne reçoit jamais l'étage ouvert à la place de celui qu'il
+demande.
 
 La DEK ouverte est une seconde clé aléatoire par utilisateur, créée
 paresseusement à la première écriture ouverte et **jamais** ré-emballée par les
@@ -128,7 +131,7 @@ verrouiller cet étage. Elle sert aux données qu'une feature doit pouvoir servi
 sans le moindre prompt tout en restant chiffrées au repos, au prix assumé que
 le serveur vivant peut les lire (même garantie que la BMK CloudSync).
 
-Par défaut une feature écrit dans l'étage gardé ; `open` est un choix explicite.
+Par défaut une feature écrit dans l'étage de session ; `open` est un choix explicite.
 
 ## "Chiffrement par mot de passe" (la feature UI)
 
@@ -186,7 +189,7 @@ Du même calcul sort la clé qui ouvre les clés du navigateur, que l'onglet gar
   mail, application, SMS), puis s'oublie : à l'ouverture de la session, à
   l'annulation, ou quand la connexion en cours expire
   (`client/src/auth/AuthProvider.tsx`).
-- Tant que ce déverrouillage court, ce qui demande l'étage gardé l'attend au
+- Tant que ce déverrouillage court, ce qui demande l'étage de session l'attend au
   lieu d'ouvrir l'invite (`holdForLoginUnlock`, `client/src/stores/secrecy.ts`).
   S'il échoue, l'invite reprend la main à la première action qui en a besoin.
 - Rien ne se passe pour un compte sans chiffrement par mot de passe, ni pour
@@ -268,7 +271,7 @@ Limites à connaître :
 ## La DEK prêtée à une exportation
 
 L'export des données d'un compte ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md))
-écrit l'étage gardé en clair : il lui faut la DEK, sans déverrouiller la
+écrit l'étage de session en clair : il lui faut la DEK, sans déverrouiller la
 session. `user.exportPrepare` la déballe par le mot de passe qu'il vient de
 vérifier (ou par la clé serveur quand le mot de passe ne la protège pas), et
 la **prête** sous un jeton opaque (`lendExportDek`, `src/Services/SecureStore.ts`),
@@ -297,7 +300,7 @@ minutes au plus, pour la page qu'une coupure en a séparée.
   l'a lancée, sur présentation du `requestId` de la requête, qui n'est jamais
   diffusé. Une session révoquée perd les réponses qu'elle attendait.
 - **Rien quand le mot de passe garde l'espace.** Dans un espace personnel dont
-  l'étage gardé attend le mot de passe (`SecureStore.isPasswordGated`), un
+  l'étage de session attend le mot de passe (`SecureStore.isPasswordGated`), un
   libellé ou une réponse peut citer ce que cet étage protège : le registre ne
   les montre à aucun autre onglet et ne les retient pas au-delà de la commande.
   Il ne sait, tant qu'elle tourne, que la socket à qui répondre. Rien de
@@ -703,7 +706,7 @@ pendant qu'un onglet est ouvert et déverrouillé.
 ## Hébergement, lisible par le serveur par construction
 
 Le module Hébergement sert des fichiers à des visiteurs sans compte : le serveur
-doit donc pouvoir les lire, et ils ne passent pas par l'étage gardé.
+doit donc pouvoir les lire, et ils ne passent pas par l'étage de session.
 
 - Les octets vivent dans le magasin d'objets de l'hôte (disque, ou bucket
   `STORAGE_S3_*`), scellés au conteneur `DEVB` v2 par une clé du module.
@@ -777,7 +780,7 @@ serveur seul qui travaille, souvent alors que personne n'est connecté. Elle
 utilise donc systématiquement l'**étage ouvert** :
 
 - chiffrés (`ctx.cipher()` côté handlers, `deps.cipherFor()` côté ordonnanceur,
-  qui n'expose _que_ cet étage, l'étage gardé n'ayant aucun sens sans session) : le nom
+  qui n'expose _que_ cet étage, l'étage de session n'ayant aucun sens sans session) : le nom
   du service, son URL, le mot-clé attendu, la référence et le verdict
   d'intégrité, les messages d'erreur (ligne du service, ligne de chaque ping,
   ligne d'incident) et les canaux de notification
@@ -833,7 +836,7 @@ Google sans passer par DevEye. Voir [le README de Stores](../features/appstores/
 ## Projets : l'étage choisi par l'utilisateur
 
 Contrairement à Uptime (toujours ouvert) et au coffre (toujours à l'étage
-gardé, donc sous la clé de l'espace dans un espace partagé), les projets
+de session, donc sous la clé de l'espace dans un espace partagé), les projets
 laissent le choix **par projet** : `projects.security_tier` vaut `open` ou
 `guarded`, exactement comme `mail_accounts.security_tier`. Comme pour une note
 privée, la fenêtre de création ne propose le palier confidentiel qu'aux comptes
@@ -842,7 +845,7 @@ sans saisie et resterait lisible par le serveur.
 
 Les étages vivent dans le module (`features/projects/src/server/_shared.ts`) :
 `cipherFor(ctx, tier)` rend `ctx.cipher()` (l'étage ouvert) ou
-`ctx.cipher('private')` (l'étage gardé, qui n'existe que dans une session
+`ctx.cipher('session')` (l'étage de session, qui n'existe que dans une session
 déverrouillée), `assertProjectUnlocked` interroge `ctx.secrecy.isUnlocked()`
 avant une écriture qui n'a pas besoin de lire, et le service du module ne
 connaît que `deps.cipherFor(ws)`, l'étage ouvert : ce qu'il offre aux autres
@@ -863,7 +866,7 @@ Ce qui en découle :
   en s'annonçant confidentiel. Refus explicite plutôt que ce mensonge. Un
   espace partagé reste chiffré, sous la clé de l'espace, à l'étage ouvert.
 - **Un projet gardé perd ses intégrations.** La synchronisation git et le suivi
-  de déploiement tournent sans session : ils n'atteindront jamais l'étage gardé.
+  de déploiement tournent sans session : ils n'atteindront jamais l'étage de session.
   La règle est portée par la liaison elle-même : `projects.repoLink` et les
   autres commandes de liaison refusent un projet gardé, et passer un projet en
   gardé retire ses liaisons. Les services des modules Git et Déploiements n'ont
@@ -943,7 +946,7 @@ Deux de ces identifiants peuvent sortir du tableau, au choix de l'utilisateur,
 dans un espace personnel dont le compte a activé le chiffrement par mot de
 passe : ceux d'une **boîte mail protégée**, et le mot de passe et le secret
 d'accès d'une **base protégée par mot de passe**. Ils passent alors sous
-l'étage gardé, et le serveur ne s'en sert plus que pendant qu'une session est
+l'étage de session, et le serveur ne s'en sert plus que pendant qu'une session est
 déverrouillée. Le prix est dit à l'écran : une boîte protégée ne se relève que
 consultée et n'envoie aucune alerte ; une base protégée n'a ni relevé
 automatique ni alerte, et ne peut être la source ni d'une sauvegarde ni d'un
@@ -952,7 +955,7 @@ nom, son hôte, son compte et son dernier relevé restent à l'étage ouvert. Le
 serveur refuse l'étage protégé là où il ne protégerait rien (espace partagé,
 chiffrement par mot de passe éteint).
 
-Ce que le serveur ne peut pas déchiffrer, session verrouillée : l'étage gardé
+Ce que le serveur ne peut pas déchiffrer, session verrouillée : l'étage de session
 d'un espace personnel dont le compte a activé le chiffrement par mot de passe
 (coffre, notes privées, projets confidentiels, boîtes mail protégées, secrets
 des bases protégées), et un partage CloudSync chiffré de bout en bout.
@@ -1064,7 +1067,7 @@ Au sens strict, celui où ni la clé ni le clair ne lui parviennent :
   gardées à l'étage ouvert.
 - **Le moyen de paiement**, saisi chez le prestataire de paiement.
 
-Rien d'autre. L'étage gardé n'en fait pas partie : le serveur le déchiffre
+Rien d'autre. L'étage de session n'en fait pas partie : le serveur le déchiffre
 pendant qu'une session est déverrouillée.
 
 ## Ce qui est vérifié, et par qui

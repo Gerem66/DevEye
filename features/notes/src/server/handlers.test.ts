@@ -32,7 +32,7 @@ import type { NotesRepo } from './repo';
  * dossiers, le partage inter-espaces et les restrictions par élément.
  *
  * Le verrou se teste par `unlocked: false` : le harnais répond alors non à
- * `secrecy.isUnlocked()` ET scelle son cipher `'private'` (`decrypt` lève
+ * `secrecy.isUnlocked()` ET scelle son cipher `'session'` (`decrypt` lève
  * `locked`, `tryDecrypt` rend `null`), parce que c'est le cipher, et non une
  * garde, qui refuse `notes.get` sur une note privée scellée. L'étage ouvert
  * reste l'identité.
@@ -362,7 +362,7 @@ describe('la règle des espaces', () => {
         );
         assert.equal(repo.notes[0].is_private, 0);
 
-        // Dans l'espace personnel, la même bascule passe et re-chiffre à l'étage gardé.
+        // Dans l'espace personnel, la même bascule passe et re-chiffre à l'étage de session.
         const personal = createTestContext({ repo });
         const flipped = await handlerFor(notesEdit)(personal, {
             noteId: added.note.id,

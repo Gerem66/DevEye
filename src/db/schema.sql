@@ -474,7 +474,7 @@ CREATE TABLE `feature_kv` (
   `workspace_id` int NOT NULL,
   `feature` varchar(32) COLLATE utf8mb4_general_ci NOT NULL,
   `k` varchar(128) COLLATE utf8mb4_general_ci NOT NULL,
-  `mode` enum('server','private','none') COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'server',
+  `mode` enum('server','session','none') COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'server',
   `value` mediumtext COLLATE utf8mb4_general_ci NOT NULL,
   `updated` bigint NOT NULL,
   PRIMARY KEY (`workspace_id`,`feature`,`k`),
