@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { AesKey } from '@deveye/types/crypto';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+import type { KeySource } from '@/keys/keyAgent';
+import type { Keyring } from '@/keys/ring';
+import ClientKeysSection from './ClientKeysSection';
+
+const KEY = { provider: 'pure' } as AesKey;
+
+const ring = (over: Partial<Keyring> = {}): Keyring => ({
+    userId: 1,
+    current: 2,
+    keys: new Map([
+        [1, KEY],
+        [2, KEY]
+    ]),
+    held: false,
+    uncovered: false,
+    ...over
+});
+
+/** Un agent de papier : fermé, il s'ouvre sur `opened` à la première demande. */
+function agent(opened: Keyring | Error, source: KeySource = 'password') {
+    let held: { ring: Keyring; source: KeySource } | null = null;
+    const listeners = new Set<() => void>();
+    const set = (next: typeof held): void => {
+        held = next;
+        for (const fn of listeners) fn();
+    };
+    return {
+        keyring: () => {
+            if (opened instanceof Error) return Promise.reject(opened);
+            set({ ring: opened, source });
+            return Promise.resolve(opened);
+        },
+        held: () => held,
+        forget: () => set(null),
+        subscribe: (fn: () => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+        }
+    };
+}
+
+const cell = (label: string): string => screen.getByText(label).closest('tr')?.lastElementChild?.textContent ?? '';
+const instanceId = (): null => null;
+
+test('fermé, puis ouvert : d’où viennent les clés, et ce que le serveur en sait', async () => {
+    const user = userEvent.setup();
+    render(<ClientKeysSection agent={agent(ring())} instanceId={instanceId} probe={() => Promise.resolve(true)} />);
+    assert.equal(cell('Trousseau'), 'Fermé dans cet onglet');
+    assert.ok(!screen.queryByRole('button', { name: 'Oublier' }));
+
+    await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
+
+    assert.ok(await screen.findByText('Réussi'));
+    assert.equal(cell('Trousseau'), 'Ouvert par le mot de passe saisi dans cet onglet');
+    assert.equal(cell('Clé courante'), 'n° 2, hors de portée du serveur');
+    assert.equal(cell('Clés en retrait'), '1');
+    assert.equal(cell('Copie sous le code de récupération'), 'Chaque clé a la sienne');
+});
+
+test('des clés gardées par le serveur le disent, sans parler de code de récupération', async () => {
+    const user = userEvent.setup();
+    const held = ring({ current: 1, keys: new Map([[1, KEY]]), held: true });
+    render(
+        <ClientKeysSection agent={agent(held, 'server')} instanceId={instanceId} probe={() => Promise.resolve(true)} />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
+
+    assert.ok(await screen.findByText('Remis par le serveur, qui garde ces clés'));
+    assert.equal(cell('Clé courante'), 'n° 1, gardée par le serveur');
+    assert.equal(cell('Clés en retrait'), 'Aucune');
+    assert.ok(!screen.queryByText('Copie sous le code de récupération'));
+});
+
+test('une clé sans copie sous le code, et une clé qui ne rouvre pas ce qu’elle scelle, se voient', async () => {
+    const user = userEvent.setup();
+    render(
+        <ClientKeysSection
+            agent={agent(ring({ uncovered: true }), 'tab')}
+            instanceId={instanceId}
+            probe={() => Promise.resolve(false)}
+        />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
+
+    assert.ok(await screen.findByText('Échoué'));
+    assert.equal(cell('Trousseau'), 'Reçu d’un autre onglet de la session');
+    assert.equal(cell('Copie sous le code de récupération'), 'Il en manque');
+});
+
+test('« Oublier » referme le trousseau de l’onglet', async () => {
+    const user = userEvent.setup();
+    render(<ClientKeysSection agent={agent(ring())} instanceId={instanceId} probe={() => Promise.resolve(true)} />);
+    await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
+    await user.click(await screen.findByRole('button', { name: 'Oublier' }));
+
+    assert.equal(cell('Trousseau'), 'Fermé dans cet onglet');
+    assert.ok(!screen.queryByText('Réussi'));
+});
+
+test('une invite annulée et une panne se disent, le trousseau reste fermé', async () => {
+    const user = userEvent.setup();
+    const cancelled = Object.assign(new Error('cancelled'), { code: 'locked' });
+    const { unmount } = render(<ClientKeysSection agent={agent(cancelled)} instanceId={instanceId} />);
+    await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
+    assert.ok(await screen.findByText('Mot de passe non saisi : le trousseau reste fermé.'));
+    assert.equal(cell('Trousseau'), 'Fermé dans cet onglet');
+    unmount();
+
+    render(<ClientKeysSection agent={agent(new Error('Cette instance est déconnectée.'))} instanceId={instanceId} />);
+    await user.click(screen.getByRole('button', { name: 'Ouvrir' }));
+    assert.ok(await screen.findByText('Cette instance est déconnectée.'));
+});

@@ -9,6 +9,7 @@ import { logsFeatures } from './logs';
 import { notifyFeatures } from './notify';
 import { domainFeatures } from './domain';
 import { sharingFeatures } from './sharing';
+import { clientKeysFeatures } from './clientKeys';
 import { secrecyFeatures } from './secrecy';
 import { loginChecksFeatures } from './loginChecks';
 import { stepUpFeatures } from './stepup';
@@ -97,6 +98,7 @@ export const featureHandlers: ReadonlyArray<FeatureDefinition<string, any, any>>
     ...taskFeatures,
     ...loginChecksFeatures,
     ...secrecyFeatures,
+    ...clientKeysFeatures,
     ...logsFeatures,
     ...feedbackFeatures,
     ...adminFeatures,

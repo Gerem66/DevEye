@@ -57,6 +57,8 @@ const COMMAND_PREFIX_TOPIC: Record<string, LiveTopic | null> = {
     // Relier un élément à un projet change le portefeuille ; la liste de la
     // feature visée se ravive par le sujet que Projets bat dans l'espace du
     // projet, qui n'est pas forcément l'actif.
+    // Les clés du navigateur d'un compte ne regardent que lui.
+    clientKeys: 'account',
     links: 'projects',
     logs: null,
     loginChecks: 'account',

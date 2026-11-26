@@ -1,14 +1,17 @@
 import { randomBytes } from 'node:crypto';
 
+import type { RecoveryMaterial, SecrecyKdf } from '@deveye/types';
 import type { FeatureService, SdkAccountMailMessage } from '@deveye/types/sdk/server';
 
 import { hashPassword } from '@/auth/argon';
 import type { Database } from '@/db';
 import { assertAttemptAllowed, clearAttempts, recordFailedAttempt } from '@/Services/attempts';
+import { recoveryCopies, restoreClientKeys } from '@/Services/clientKeys';
 import type Encryption from '@/Services/Encryption';
 import type { Mailer } from '@/Services/mailer';
 import { renderAccountMail } from '@/Services/mailLayout';
 import { SecretKeyService, WrongSecretError } from '@/Services/SecretKeyService';
+import { FeatureError } from '@/features/_define';
 import { sha256hex } from '@/Utils/hash';
 import { passwordResetImpossibleMail, passwordResetMail } from './mails';
 
@@ -22,7 +25,7 @@ interface ResetLogger {
 }
 
 export interface PasswordResetDeps {
-    db: Pick<Database, 'users' | 'userSecretKeys' | 'passwordResets' | 'transaction'>;
+    db: Pick<Database, 'users' | 'userSecretKeys' | 'userClientKeys' | 'passwordResets' | 'transaction'>;
     crypt: Encryption;
     mailer: Mailer;
     logger: ResetLogger;
@@ -32,21 +35,43 @@ export interface PasswordResetDeps {
 }
 
 export type PasswordResetCompleteResult =
-    | { ok: true; userId: number; username: string; recoveryCode: string | null }
+    | { ok: true; userId: number; username: string; byRecoveryCode: boolean; lostClientKeys: number }
     | { ok: false; reason: 'wrong_code'; userId: number; username: string }
-    | { ok: false; reason: 'not_found' | 'recovery_required' | 'impossible' };
+    | { ok: false; reason: 'not_found' | 'recovery_required' | 'impossible' | 'stale_keys' };
+
+/** Ce que la page du lien reçoit : de quoi étirer le code de récupération, et les clés qu'il peut sauver. */
+export interface PasswordResetOpened {
+    username: string;
+    recoveryRequired: boolean;
+    recovery: SecrecyKdf | null;
+    userId: number;
+    clientKeys: { kid: number; recoveryWrapped: string }[];
+}
+
+/** Ce que la page du lien envoie avec le nouveau mot de passe d'un compte chiffré. */
+export interface PasswordResetCompleteInput {
+    token: string;
+    password: string;
+    recoverySessionKey?: string;
+    recoveryCode?: string;
+    kdfSalt?: string;
+    newRecovery?: RecoveryMaterial;
+    clientKeys?: { kid: number; wrapped: string; recoveryWrapped: string }[];
+}
 
 export interface PasswordResetService extends FeatureService {
     /** Envoie le lien, s'il y a un compte à cette adresse. Ne dit jamais s'il y en a un. */
     request(email: string): Promise<void>;
     /** Le lien du mail vient d'être ouvert. `null` s'il ne mène plus à rien. */
-    open(token: string): Promise<{ username: string; recoveryRequired: boolean } | null>;
+    open(token: string): Promise<PasswordResetOpened | null>;
     /**
      * Pose le nouveau mot de passe. Un compte chiffré par son mot de passe exige
-     * son code de récupération (lève `LockedOutError` après trop d'échecs), et
-     * en reçoit un nouveau. Les sessions restent à fermer par l'appelant.
+     * la preuve de son code de récupération (lève `LockedOutError` après trop
+     * d'échecs), le remplace par celui que l'appareil vient de tirer, et reçoit
+     * ses clés de navigateur ré-emballées. Les sessions restent à fermer par
+     * l'appelant.
      */
-    complete(input: { token: string; password: string; recoveryCode?: string }): Promise<PasswordResetCompleteResult>;
+    complete(input: PasswordResetCompleteInput): Promise<PasswordResetCompleteResult>;
     sweep(): Promise<number>;
 }
 
@@ -108,13 +133,19 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
             const user = row ? await db.users.findById(row.user_id) : null;
             if (!user) return null;
             const keyRow = await db.userSecretKeys.get(user.id);
+            const recoveryRequired = keyRow !== null && secretKeys.isPasswordWrapped(keyRow);
+            const recovery = recoveryRequired ? secretKeys.recoveryKdfOf(keyRow) : null;
             return {
                 username: user.username,
-                recoveryRequired: keyRow !== null && secretKeys.isPasswordWrapped(keyRow)
+                recoveryRequired,
+                recovery,
+                userId: user.id,
+                // Sous un code que seul le serveur sait étirer, aucune clé n'a de copie.
+                clientKeys: recovery?.scheme === 'session' ? await recoveryCopies(db as Database, user.id) : []
             };
         },
 
-        async complete({ token, password, recoveryCode }) {
+        async complete({ token, password, recoveryCode, recoverySessionKey, kdfSalt, newRecovery, clientKeys }) {
             const row = await db.passwordResets.findLive(sha256hex(token), now());
             const user = row ? await db.users.findById(row.user_id) : null;
             if (!row || !user) return { ok: false, reason: 'not_found' };
@@ -128,18 +159,25 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
                     return true;
                 });
                 return done
-                    ? { ok: true, userId: user.id, username: user.username, recoveryCode: null }
+                    ? { ok: true, userId: user.id, username: user.username, byRecoveryCode: false, lostClientKeys: 0 }
                     : { ok: false, reason: 'not_found' };
             }
 
             // Le code a pu être retiré depuis l'envoi du lien.
-            if (!keyRow.recovery_wrapped) return { ok: false, reason: 'impossible' };
-            if (!recoveryCode) return { ok: false, reason: 'recovery_required' };
+            const scheme = secretKeys.recoveryKdfOf(keyRow)?.scheme;
+            if (!scheme) return { ok: false, reason: 'impossible' };
+            // La preuve du code, dans la forme que sa dérivation demande ; et de quoi
+            // refaire les emballages : le sel du nouveau mot de passe, et le code neuf.
+            const proof = scheme === 'session' ? recoverySessionKey : recoveryCode;
+            if (!proof || !kdfSalt || !newRecovery) return { ok: false, reason: 'recovery_required' };
             const attemptKey = String(user.id);
             assertAttemptAllowed('recover', attemptKey);
             let dek: Buffer;
             try {
-                dek = await secretKeys.unwrapWithRecovery(keyRow, recoveryCode);
+                dek =
+                    scheme === 'session'
+                        ? secretKeys.unwrapWithRecoverySessionKey(keyRow, Buffer.from(proof, 'base64url'))
+                        : await secretKeys.unwrapWithRecovery(keyRow, proof);
             } catch (e) {
                 if (!(e instanceof WrongSecretError)) throw e;
                 recordFailedAttempt('recover', attemptKey);
@@ -147,23 +185,40 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
             }
             clearAttempts('recover', attemptKey);
 
-            // Comme `secrecy.recover` : le code qui vient de servir est remplacé,
-            // un code tapé quelque part a pu être vu.
-            let prepared: Awaited<ReturnType<SecretKeyService['prepareWrapWithPassword']>>;
+            // Le code qui vient de servir est remplacé : un code tapé quelque part
+            // a pu être vu.
+            let state: Awaited<ReturnType<SecretKeyService['prepareWrapWithPassword']>>;
             try {
-                prepared = await secretKeys.prepareWrapWithPassword(dek, password, 'generate', keyRow);
+                state = await secretKeys.prepareWrapWithPassword(
+                    dek,
+                    password,
+                    {
+                        salt: Buffer.from(newRecovery.salt, 'base64url'),
+                        sessionKey: Buffer.from(newRecovery.sessionKey, 'base64url')
+                    },
+                    keyRow,
+                    Buffer.from(kdfSalt, 'base64url')
+                );
             } finally {
                 dek.fill(0);
             }
             const passwordHash = await hashPassword(password);
-            const done = await db.transaction(async (tx) => {
-                if (!(await tx.passwordResets.consume(row.id, now()))) return false;
-                await new SecretKeyService(tx, crypt).rewrapPasswordAndHash(user.id, prepared.state, passwordHash);
-                return true;
-            });
-            if (!done) return { ok: false, reason: 'not_found' };
-            if (!prepared.recoveryCode) throw new Error('recovery code was not generated');
-            return { ok: true, userId: user.id, username: user.username, recoveryCode: prepared.recoveryCode };
+            let lost = 0;
+            try {
+                const done = await db.transaction(async (tx) => {
+                    if (!(await tx.passwordResets.consume(row.id, now()))) return false;
+                    await tx.userSecretKeys.setWrap(user.id, state);
+                    await tx.users.updatePasswordHash(user.id, passwordHash);
+                    lost = (await restoreClientKeys(tx, user.id, clientKeys ?? [])).lost;
+                    return true;
+                });
+                if (!done) return { ok: false, reason: 'not_found' };
+            } catch (e) {
+                // Les clés du compte ne sont plus celles que la page a lues : rien n'a été écrit.
+                if (e instanceof FeatureError && e.code === 'conflict') return { ok: false, reason: 'stale_keys' };
+                throw e;
+            }
+            return { ok: true, userId: user.id, username: user.username, byRecoveryCode: true, lostClientKeys: lost };
         },
 
         async start() {

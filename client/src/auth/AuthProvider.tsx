@@ -13,7 +13,9 @@ import {
 import { startActivityBeacon } from '../api/activity';
 import { ws } from '../api/ws';
 import { setAdmission } from '../stores/admission';
-import { unlockAtLogin } from '../crypto/sessionKey';
+import { unlockAtLogin } from '../crypto/deviceKeys';
+import { keepDeviceKeys, keyAgent } from '../keys/agent';
+import { closeRecoveryCode } from '../stores/recoveryCode';
 import { holdForLoginUnlock, setUnlocked } from '../stores/secrecy';
 import { resetHomeReady } from '../stores/homeReady';
 import { resetTheme, syncThemeFromServer } from '../stores/theme';
@@ -165,6 +167,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ws.close();
         loginPassword.current = null;
         setUnlocked(false);
+        keyAgent.forget();
+        closeRecoveryCode();
         // The next sign-in must wait for the home's first data again rather than
         // inherit this session's "ready" flag.
         resetHomeReady();
@@ -249,7 +253,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const password = loginPassword.current;
             loginPassword.current = null;
             const opened = startSession(reply);
-            if (password !== null) holdForLoginUnlock(opened.then(() => unlockAtLogin(ws, password)));
+            if (password !== null) {
+                holdForLoginUnlock(
+                    opened
+                        .then(() => unlockAtLogin(ws, password))
+                        // La session est ouverte quoi qu'il arrive aux clés du navigateur : elles se redemanderont.
+                        .then((keys) =>
+                            keys ? keepDeviceKeys(getActiveInstanceId(), keys).catch(() => {}) : undefined
+                        )
+                );
+            }
             await opened;
             return null;
         },

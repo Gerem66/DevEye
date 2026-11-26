@@ -454,21 +454,6 @@
     color: var(--text-secondary);
 }
 
-.recoveryCodeBox {
-    display: block;
-    margin: var(--space-sm) 0;
-    padding: var(--space-md);
-    font-family: var(--font-mono, monospace);
-    font-size: 1.1rem;
-    letter-spacing: 0.05em;
-    text-align: center;
-    color: var(--text-primary);
-    background: var(--glass-bg-light);
-    border: 1px solid var(--glass-border-strong);
-    border-radius: var(--radius-md);
-    word-break: break-all;
-}
-
 /* Les deux étapes de l'enrôlement de l'application, dans leur dialogue. */
 .steps {
     display: flex;

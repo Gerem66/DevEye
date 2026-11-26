@@ -2,15 +2,36 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import argon2 from 'argon2';
 import type { SecrecyStatus, UserSecretKeyRow } from '@deveye/types';
-import { deriveSessionKey, webCryptoProvider } from '@deveye/types/crypto';
+import {
+    deriveSessionKey,
+    importHeldKey,
+    newClientKey,
+    openClientKey,
+    openSealed,
+    recoveryCopyOf,
+    seal,
+    surrenderClientKey,
+    webCryptoProvider,
+    type AesKey
+} from '@deveye/types/crypto';
 
+import { hashPassword } from '@/auth/argon';
 import type { Database } from '@/db';
+import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
 import type { WrapState } from '@/db/repos/userSecretKeys';
 import Encryption from '@/Services/Encryption';
 import { clearAttempts } from '@/Services/attempts';
+import { listClientKeys } from '@/Services/clientKeys';
+import { deviceCrypto, deviceKeys, freshKdf } from '@/Services/debug/e2e/device';
 import { createSecureStore, forgetSessionDek } from '@/Services/SecureStore';
 import { FeatureError, type FeatureContext } from '../_define';
-import { secrecyUnlockFeature } from './index';
+import {
+    secrecyDisableFeature,
+    secrecyEnableFeature,
+    secrecyRegenerateRecoveryFeature,
+    secrecyStatusFeature,
+    secrecyUnlockFeature
+} from './index';
 
 /**
  * Le déverrouillage tel qu'un appareil le demande : par la clé de session qu'il
@@ -57,11 +78,15 @@ async function passwordRow(userId: number, version: 2 | 3): Promise<UserSecretKe
     };
 }
 
+/** Le hachage du compte, que l'activation vérifie : calculé une fois. */
+const PASSWORD_HASH = hashPassword(PASSWORD);
+
 function setup(row: UserSecretKeyRow) {
     const userId = row.user_id;
     const sessionId = `session-${userId}`;
     let stored = row;
     const audits: string[] = [];
+    const clientKeys = memoryClientKeys();
     const db = {
         userSecretKeys: {
             get: async () => stored,
@@ -71,17 +96,44 @@ function setup(row: UserSecretKeyRow) {
                     dek_wrapped: state.dekWrapped,
                     wrap_mode: state.wrapMode,
                     kdf_salt: state.kdfSalt,
-                    version: state.version
+                    version: state.version,
+                    recovery_wrapped: state.recoveryWrapped,
+                    recovery_salt: state.recoverySalt,
+                    recovery_version: state.recoveryVersion
+                };
+            },
+            setRecovery: async (
+                _id: number,
+                state: Pick<WrapState, 'recoveryWrapped' | 'recoverySalt' | 'recoveryVersion'>
+            ) => {
+                stored = {
+                    ...stored,
+                    recovery_wrapped: state.recoveryWrapped,
+                    recovery_salt: state.recoverySalt,
+                    recovery_version: state.recoveryVersion
                 };
             }
         },
-        users: { findById: async () => ({ re_auth_interval: null }) }
+        userClientKeys: clientKeys.userClientKeys,
+        users: { findById: async () => ({ re_auth_interval: null, password_hash: await PASSWORD_HASH }) },
+        // Comme la vraie : ce qui a été écrit avant de lever est défait.
+        transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+            const before = { stored, keys: clientKeys.users.map((k) => ({ ...k })) };
+            try {
+                return await fn(db);
+            } catch (e) {
+                stored = before.stored;
+                clientKeys.users.splice(0, clientKeys.users.length, ...before.keys);
+                throw e;
+            }
+        }
     } as unknown as Database;
     const { store, keys } = createSecureStore(db, crypt, { id: 1, kind: 'personal', owner_user_id: userId }, sessionId);
     const ctx = {
         userId,
         sessionId,
         db,
+        crypt,
         secretKeys: keys,
         secure: store,
         audit: (entry: { action: string }) => void audits.push(entry.action)
@@ -90,7 +142,53 @@ function setup(row: UserSecretKeyRow) {
     forgetSessionDek(sessionId);
     const unlock = (input: { sessionKey: string } | { password: string }): Promise<{ status: SecrecyStatus }> =>
         secrecyUnlockFeature.handler(ctx, input);
-    return { unlock, audits, row: () => stored, store };
+    const clientKeysOf = () => listClientKeys(db, crypt, userId, keys.isPasswordWrapped(stored));
+    return { ctx, unlock, audits, row: () => stored, store, clientKeys: clientKeys.users, clientKeysOf };
+}
+
+/** Un compte dont le serveur garde tout : DEK sous sa clé, et sa clé du navigateur avec. */
+async function serverAccount(userId: number) {
+    const account = setup({
+        user_id: userId,
+        dek_wrapped: crypt.sealFor('user-dek', DEK, `user_secret_keys:dek:${userId}`),
+        open_dek_wrapped: null,
+        wrap_mode: 'server',
+        kdf_salt: null,
+        recovery_wrapped: null,
+        recovery_salt: null,
+        version: 3,
+        recovery_version: 3,
+        created: 0,
+        updated: 0
+    });
+    const [held] = await account.clientKeysOf();
+    return { ...account, held };
+}
+
+/** Ce que l'appareil envoie pour activer : son sel, sa clé neuve, et son code s'il en tire un. */
+async function enabling(userId: number, withCode: boolean) {
+    const [kdf, recoveryKdf] = [freshKdf(), freshKdf()];
+    const device = await deviceKeys(PASSWORD, kdf);
+    const code = await deviceKeys('K7H29QXM4ZPTRW8N', recoveryKdf);
+    const made = await newClientKey(deviceCrypto, { userId, kid: 2 }, device.kek, withCode ? code.kek : undefined);
+    return {
+        kdf,
+        recoveryKdf,
+        device,
+        code,
+        made,
+        input: {
+            password: PASSWORD,
+            kdfSalt: kdf.salt,
+            clientKey: { kid: 2, wrapped: made.wrapped, recoveryWrapped: made.recoveryWrapped },
+            recovery: withCode ? { salt: recoveryKdf.salt, sessionKey: code.sessionKey } : undefined
+        }
+    };
+}
+
+async function sameKey(expected: AesKey, actual: AesKey): Promise<void> {
+    const blob = await seal(deviceCrypto, expected, 1, 'la même');
+    assert.equal(await openSealed(deviceCrypto, () => actual, blob), 'la même');
 }
 
 const refused = (code: string) => (error: unknown) => error instanceof FeatureError && error.code === code;
@@ -155,5 +253,140 @@ describe('secrecy.unlock', () => {
         const key = Buffer.from(await deriveSessionKey(webCryptoProvider(), new Uint8Array(master)));
         assert.equal((await unlock({ sessionKey: key.toString('base64url') })).status.unlocked, true);
         await assert.rejects(unlock({ password: PASSWORD }), refused('conflict'));
+    });
+});
+
+describe('secrecy.enable', () => {
+    it('emballe la DEK sous le sel de l’appareil, et prend sa clé neuve à la place de celle que le serveur gardait', async () => {
+        const account = await serverAccount(201);
+        const sent = await enabling(201, true);
+        const { status } = await secrecyEnableFeature.handler(account.ctx, sent.input);
+
+        assert.equal(status.enabled, true);
+        assert.deepEqual(status.kdf, { scheme: 'session', ...sent.kdf });
+        assert.deepEqual(status.recovery, { scheme: 'session', ...sent.recoveryKdf });
+        // Les deux secrets rouvrent la DEK, chacun par sa clé de session.
+        forgetSessionDek('session-201');
+        assert.equal((await account.unlock({ sessionKey: sent.device.sessionKey })).status.unlocked, true);
+        assert.ok(
+            account.ctx.secretKeys
+                .unwrapWithRecoverySessionKey(account.row(), Buffer.from(sent.code.sessionKey, 'base64url'))
+                .equals(DEK)
+        );
+
+        const keys = await account.clientKeysOf();
+        assert.deepEqual(keys[0], { ...account.held, state: 'retiring' });
+        assert.deepEqual(
+            { ...keys[1], wrapped: '' },
+            { kid: 2, state: 'current', wrapped: '', held: null, recoveryCopy: true }
+        );
+        await sameKey(
+            sent.made.key,
+            await openClientKey(deviceCrypto, { userId: 201, kid: 2 }, sent.device.kek, keys[1].wrapped ?? '')
+        );
+    });
+
+    it('refuse un code sans sa copie de clé, une clé hors de son rang, un mot de passe faux, sans rien écrire', async () => {
+        const account = await serverAccount(202);
+        const sent = await enabling(202, true);
+        const before = JSON.stringify([account.row(), account.clientKeys]);
+
+        await assert.rejects(
+            secrecyEnableFeature.handler(account.ctx, { ...sent.input, recovery: undefined }),
+            refused('validation')
+        );
+        await assert.rejects(
+            secrecyEnableFeature.handler(account.ctx, {
+                ...sent.input,
+                clientKey: { ...sent.input.clientKey, kid: 3 }
+            }),
+            refused('conflict')
+        );
+        await assert.rejects(
+            secrecyEnableFeature.handler(account.ctx, { ...sent.input, password: 'faux' }),
+            refused('auth_invalid')
+        );
+        assert.equal(JSON.stringify([account.row(), account.clientKeys]), before);
+    });
+});
+
+describe('secrecy.disable', () => {
+    it('rend la DEK et les clés au serveur, et oublie le code', async () => {
+        const account = await serverAccount(203);
+        const sent = await enabling(203, true);
+        await secrecyEnableFeature.handler(account.ctx, sent.input);
+
+        const proof = { sessionKey: sent.device.sessionKey };
+        await assert.rejects(
+            secrecyDisableFeature.handler(account.ctx, { ...proof, clientKeys: [] }),
+            refused('conflict')
+        );
+        // La clé d'un autre secret ne prouve rien, même avec les bonnes clés.
+        await assert.rejects(
+            secrecyDisableFeature.handler(account.ctx, { sessionKey: sent.code.sessionKey, clientKeys: [] }),
+            refused('auth_invalid')
+        );
+        assert.equal(account.row().wrap_mode, 'password');
+
+        const key = await surrenderClientKey(deviceCrypto, { userId: 203, kid: 2 }, sent.device.kek, sent.made.wrapped);
+        const { status } = await secrecyDisableFeature.handler(account.ctx, {
+            ...proof,
+            clientKeys: [{ kid: 2, key }]
+        });
+        assert.deepEqual([status.enabled, status.kdf, status.recovery], [false, null, null]);
+        assert.ok(account.ctx.secretKeys.unwrapWithServer(account.row()).equals(DEK));
+
+        const keys = await account.clientKeysOf();
+        assert.deepEqual(
+            keys.map((k) => [k.kid, k.state, k.wrapped, k.recoveryCopy]),
+            [
+                [1, 'retiring', null, false],
+                [2, 'current', null, false]
+            ]
+        );
+        await sameKey(sent.made.key, await importHeldKey(deviceCrypto, keys[1].held ?? ''));
+    });
+});
+
+describe('secrecy.regenerateRecovery', () => {
+    it('passe la DEK et les clés au nouveau code, sans toucher à l’emballage du mot de passe', async () => {
+        const account = await serverAccount(204);
+        const sent = await enabling(204, false);
+        await secrecyEnableFeature.handler(account.ctx, sent.input);
+        assert.equal((await secrecyStatusFeature.handler(account.ctx, {})).status.recovery, null);
+        const wrapBefore = [account.row().dek_wrapped, account.row().kdf_salt];
+
+        const recoveryKdf = freshKdf();
+        const code = await deviceKeys('NOUVEAUCODE23456', recoveryKdf);
+        const recovery = { salt: recoveryKdf.salt, sessionKey: code.sessionKey };
+        const proof = { sessionKey: sent.device.sessionKey };
+        await assert.rejects(
+            secrecyRegenerateRecoveryFeature.handler(account.ctx, { ...proof, recovery, clientKeys: [] }),
+            refused('conflict')
+        );
+        assert.equal(account.row().recovery_wrapped, null);
+
+        const copy = await recoveryCopyOf(
+            deviceCrypto,
+            { userId: 204, kid: 2 },
+            sent.device.kek,
+            code.kek,
+            sent.made.wrapped
+        );
+        const { status } = await secrecyRegenerateRecoveryFeature.handler(account.ctx, {
+            ...proof,
+            recovery,
+            clientKeys: [{ kid: 2, recoveryWrapped: copy }]
+        });
+        assert.deepEqual(status.recovery, { scheme: 'session', ...recoveryKdf });
+        assert.equal(status.recoveryEnabled, true);
+        // Les clés du navigateur dépendent du sel du mot de passe : il n'a pas bougé.
+        assert.deepEqual([account.row().dek_wrapped, account.row().kdf_salt], wrapBefore);
+        assert.ok(
+            account.ctx.secretKeys
+                .unwrapWithRecoverySessionKey(account.row(), Buffer.from(code.sessionKey, 'base64url'))
+                .equals(DEK)
+        );
+        assert.equal((await account.clientKeysOf())[1].recoveryCopy, true);
     });
 });

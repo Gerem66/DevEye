@@ -25,6 +25,12 @@ import { trustedBrowsersRepo, type TrustedBrowsersRepo } from './repos/trustedBr
 import { userPhonesRepo, type UserPhonesRepo } from './repos/userPhones';
 import { twoFactorRepo, type TwoFactorRepo } from './repos/twoFactor';
 import { userSecretKeysRepo, type UserSecretKeysRepo } from './repos/userSecretKeys';
+import {
+    userClientKeysRepo,
+    workspaceClientKeysRepo,
+    type UserClientKeysRepo,
+    type WorkspaceClientKeysRepo
+} from './repos/clientKeys';
 import { usersRepo, type UsersRepo } from './repos/users';
 import {
     workspaceMembersRepo,
@@ -51,6 +57,7 @@ export interface Database {
     workspaceMembers: WorkspaceMembersRepo;
     workspaceInvitations: WorkspaceInvitationsRepo;
     workspaceSecretKeys: WorkspaceSecretKeysRepo;
+    workspaceClientKeys: WorkspaceClientKeysRepo;
     workspaceRoles: WorkspaceRolesRepo;
     refreshTokens: RefreshTokensRepo;
     remoteInstances: RemoteInstancesRepo;
@@ -77,6 +84,7 @@ export interface Database {
     quotaPauses: QuotaPausesRepo;
     twoFactor: TwoFactorRepo;
     userSecretKeys: UserSecretKeysRepo;
+    userClientKeys: UserClientKeysRepo;
     /** Le magasin clé-valeur des modules de features (SDK). */
     featureDomains: FeatureDomainsRepo;
     featureKv: FeatureKvRepo;
@@ -115,6 +123,7 @@ export function databaseOn(q: Queryable, begin: BeginTransaction): Database {
         workspaceMembers: workspaceMembersRepo(q),
         workspaceInvitations: workspaceInvitationsRepo(q),
         workspaceSecretKeys: workspaceSecretKeysRepo(q),
+        workspaceClientKeys: workspaceClientKeysRepo(q),
         workspaceRoles: workspaceRolesRepo(q),
         refreshTokens: refreshTokensRepo(q),
         remoteInstances: remoteInstancesRepo(q),
@@ -136,6 +145,7 @@ export function databaseOn(q: Queryable, begin: BeginTransaction): Database {
         quotaPauses: quotaPausesRepo(q),
         twoFactor: twoFactorRepo(q),
         userSecretKeys: userSecretKeysRepo(q),
+        userClientKeys: userClientKeysRepo(q),
         featureDomains: featureDomainsRepo(q),
         featureKv: featureKvRepo(q),
         itemSharing: itemSharingRepo(q),

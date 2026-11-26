@@ -30,15 +30,17 @@ déclare (voir « Un module et sa clé »). La rotation, le re-scellement et le
 contrôle au boot lisent les deux. Un test vérifie que chaque cible du socle
 figure dans le tableau ci-dessous.
 
-| Où                                                             | Étiquette         | Contexte                         | Quoi                                                                                                  |
-| -------------------------------------------------------------- | ----------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `user_secret_keys.dek_wrapped` (lignes `wrap_mode = 'server'`) | `user-dek`        | `user_secret_keys:dek:<id>`      | la DEK gardée d'un compte dont le chiffrement par mot de passe est OFF                                |
-| `user_secret_keys.open_dek_wrapped`                            | `user-open-dek`   | `user_secret_keys:open_dek:<id>` | la DEK ouverte de chaque compte                                                                       |
-| `workspace_secret_keys.dek_wrapped`                            | `workspace-dek`   | `workspace_secret_keys:dek:<id>` | la WDK de chaque espace partagé                                                                       |
-| `user_2fa.secret_enc`                                          | `totp`            | `user_2fa:secret:<id>`           | le secret TOTP, scellé (pas une clé, mais lisible avant toute session)                                |
-| `user_phones.phone_sealed`                                     | `phone`           | `user_phones:phone:<id>`         | le numéro du code par SMS, lisible à la connexion avant toute session                                 |
-| `server_ref_key.sealed`                                        | `ref-root`        | `server_ref_key:sealed`          | la racine des condensés à clé (`keys.ref`) : ré-emballée, elle laisse chaque condensé tel qu'il était |
-| chaque colonne qu'un module déclare                            | `module:<son id>` | celui qu'il passe, vide sinon    | son matériel de clé, là où il le range                                                                |
+| Où                                                             | Étiquette         | Contexte                            | Quoi                                                                                                  |
+| -------------------------------------------------------------- | ----------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `user_secret_keys.dek_wrapped` (lignes `wrap_mode = 'server'`) | `user-dek`        | `user_secret_keys:dek:<id>`         | la DEK gardée d'un compte dont le chiffrement par mot de passe est OFF                                |
+| `user_secret_keys.open_dek_wrapped`                            | `user-open-dek`   | `user_secret_keys:open_dek:<id>`    | la DEK ouverte de chaque compte                                                                       |
+| `workspace_secret_keys.dek_wrapped`                            | `workspace-dek`   | `workspace_secret_keys:dek:<id>`    | la WDK de chaque espace partagé                                                                       |
+| `user_client_keys.escrow`                                      | `client-key`      | `user_client_keys:escrow:<id>`      | la clé du navigateur d'un compte dont le chiffrement par mot de passe est OFF                         |
+| `workspace_client_keys.escrow`                                 | `client-key`      | `workspace_client_keys:escrow:<id>` | la clé du navigateur d'un espace partagé                                                              |
+| `user_2fa.secret_enc`                                          | `totp`            | `user_2fa:secret:<id>`              | le secret TOTP, scellé (pas une clé, mais lisible avant toute session)                                |
+| `user_phones.phone_sealed`                                     | `phone`           | `user_phones:phone:<id>`            | le numéro du code par SMS, lisible à la connexion avant toute session                                 |
+| `server_ref_key.sealed`                                        | `ref-root`        | `server_ref_key:sealed`             | la racine des condensés à clé (`keys.ref`) : ré-emballée, elle laisse chaque condensé tel qu'il était |
+| chaque colonne qu'un module déclare                            | `module:<son id>` | celui qu'il passe, vide sinon       | son matériel de clé, là où il le range                                                                |
 
 Parmi les modules : la BMK de CloudSync, les clés du Serveur mail (corps des
 boîtes, DKIM, certificat), la racine des clés et les signalements de

@@ -69,6 +69,10 @@
       "class": "account",
       "columns": ["user_id"]
     },
+    "user_client_keys": {
+      "class": "account",
+      "columns": ["user_id"]
+    },
     "user_phones": {
       "class": "account",
       "columns": ["user_id"]

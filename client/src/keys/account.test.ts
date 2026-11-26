@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { normalizeRecoveryCode, openSealed, seal, type AesKey } from '@deveye/types/crypto';
+
+import { unlockSession } from '@/crypto/deviceKeys';
+import { cryptoProvider } from '@/crypto/provider';
+import {
+    changeAccountPassword,
+    disablePasswordEncryption,
+    enablePasswordEncryption,
+    passwordResetMaterial,
+    prepareRecoveryCode,
+    type AccountConnection
+} from './account';
+import { derive, fakeAccount, type FakeAccount } from './account.fake';
+import { loadKeyring, StaleKekError, type KeyConnection } from './ring';
+
+const conn = (account: FakeAccount): AccountConnection & KeyConnection =>
+    account as unknown as AccountConnection & KeyConnection;
+
+const WITNESS = 'ce que seul l’appareil sait lire';
+
+/** Scelle un témoin sous la clé courante du compte : il dira si la même clé a survécu à chaque geste. */
+async function witnessUnder(key: AesKey, kid: number): Promise<string> {
+    return seal(await cryptoProvider(), key, kid, WITNESS);
+}
+
+async function reads(witness: string, key: AesKey | undefined): Promise<boolean> {
+    if (!key) return false;
+    return openSealed(await cryptoProvider(), () => key, witness).then(
+        (text) => text === WITNESS,
+        () => false
+    );
+}
+
+/** Le trousseau que ce mot de passe ouvre aujourd'hui, comme un onglet qui vient de le recevoir. */
+async function ringOf(account: FakeAccount, password: string) {
+    const keys = await unlockSession(conn(account), password, derive);
+    assert.ok(keys, 'le compte n’est pas chiffré par mot de passe');
+    const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+    assert.ok(ring);
+    return { keys, ring };
+}
+
+/** Un compte chiffré, avec son code, et un témoin scellé sous sa clé du navigateur. */
+async function encrypted(withRecovery = true) {
+    const account = fakeAccount();
+    const enabled = await enablePasswordEncryption(conn(account), account.password, withRecovery, derive);
+    const { ring } = await ringOf(account, account.password);
+    const witness = await witnessUnder(ring.keys.get(ring.current)!, ring.current);
+    return { account, witness, code: enabled.recoveryCode, kid: ring.current };
+}
+
+describe('allumer le chiffrement par mot de passe', () => {
+    it('tire une clé neuve hors de portée du serveur, et met en retrait celle qu’il gardait', async () => {
+        const account = fakeAccount();
+        const before = await loadKeyring(await cryptoProvider(), conn(account), null);
+        assert.equal(before?.held, true);
+
+        const { status, keys, recoveryCode } = await enablePasswordEncryption(
+            conn(account),
+            account.password,
+            true,
+            derive
+        );
+        assert.equal(status.enabled, true);
+        assert.match(recoveryCode ?? '', /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){3}$/);
+        assert.deepEqual(
+            account.keys.map((k) => [k.kid, k.state, k.held !== null, k.wrapped !== null, k.recoveryWrapped !== null]),
+            [
+                [1, 'retiring', true, false, false],
+                [2, 'current', false, true, true]
+            ]
+        );
+        // Le mot de passe part pour ce geste-là, mais ni le code ni rien qui en ouvre la clé.
+        const sent = JSON.stringify(account.sent);
+        assert.ok(!sent.includes(recoveryCode ?? '?') && !sent.includes(normalizeRecoveryCode(recoveryCode ?? '?')));
+
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+        assert.deepEqual([ring?.current, ring?.held, ring?.uncovered, ring?.keys.size], [2, false, false, 2]);
+    });
+
+    it('sans code, la clé n’a pas de copie', async () => {
+        const { account, code } = await encrypted(false);
+        assert.equal(code, null);
+        assert.equal(account.recovery, null);
+        assert.equal((await ringOf(account, account.password)).ring.uncovered, true);
+    });
+
+    it('refait la clé à son rang quand un autre onglet vient d’en prendre un', async () => {
+        const account = fakeAccount();
+        account.refuseNext.set('secrecy.enable', 'conflict');
+        await enablePasswordEncryption(conn(account), account.password, false, derive);
+        assert.equal(account.sent.filter(([command]) => command === 'clientKeys.mine').length, 2);
+        assert.equal(account.wrap !== null, true);
+    });
+
+    it('laisse remonter un mot de passe faux', async () => {
+        const account = fakeAccount();
+        await assert.rejects(enablePasswordEncryption(conn(account), 'faux', true, derive), { code: 'auth_invalid' });
+        assert.equal(account.wrap, null);
+    });
+});
+
+describe('éteindre le chiffrement par mot de passe', () => {
+    it('rend la même clé au serveur, sans envoyer le mot de passe', async () => {
+        const { account, witness, kid } = await encrypted();
+        account.sent.length = 0;
+        const status = await disablePasswordEncryption(conn(account), account.password, derive);
+
+        assert.equal(status.enabled, false);
+        assert.ok(!JSON.stringify(account.sent).includes(account.password));
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), null);
+        assert.deepEqual([ring?.current, ring?.held], [kid, true]);
+        assert.equal(await reads(witness, ring?.keys.get(kid)), true);
+    });
+
+    it('refuse un mot de passe faux avant de rien rendre', async () => {
+        const { account } = await encrypted();
+        await assert.rejects(disablePasswordEncryption(conn(account), 'faux', derive), { code: 'auth_invalid' });
+        assert.ok(account.wrap !== null);
+        assert.ok(!account.sent.some(([command]) => command === 'secrecy.disable'));
+    });
+});
+
+describe('refaire le code de récupération', () => {
+    it('ne pose rien avant la confirmation, puis couvre chaque clé', async () => {
+        const { account, code } = await encrypted(false);
+        const { keys } = await ringOf(account, account.password);
+        const renewal = await prepareRecoveryCode(conn(account), keys, derive);
+        assert.equal(account.recovery, null);
+        assert.equal(code, null);
+
+        const status = await renewal.commit();
+        assert.equal(status.recovery?.scheme, 'session');
+        assert.equal((await ringOf(account, account.password)).ring.uncovered, false);
+        assert.ok(!JSON.stringify(account.sent).includes(normalizeRecoveryCode(renewal.code)));
+    });
+
+    it('relit les clés quand elles ont changé entre le tirage et la confirmation', async () => {
+        const { account } = await encrypted();
+        const { keys } = await ringOf(account, account.password);
+        const renewal = await prepareRecoveryCode(conn(account), keys, derive);
+        account.refuseNext.set('secrecy.regenerateRecovery', 'conflict');
+        await renewal.commit();
+        assert.equal(account.sent.filter(([command]) => command === 'secrecy.regenerateRecovery').length, 2);
+    });
+});
+
+describe('changer de mot de passe', () => {
+    it('ré-emballe la clé sous le nouveau, dans la même requête', async () => {
+        const { account, witness, kid } = await encrypted();
+        const next = 'un autre mot de passe';
+        const { keys } = await changeAccountPassword(
+            conn(account),
+            { current: account.password, next },
+            (material) => account.changePassword({ currentPassword: account.password, newPassword: next, ...material }),
+            derive
+        );
+        assert.equal(account.password, next);
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), keys!.kek);
+        assert.equal(await reads(witness, ring?.keys.get(kid)), true);
+        // L'ancien mot de passe n'ouvre plus rien, le nouveau ouvre tout, d'un onglet neuf aussi.
+        await assert.rejects(unlockSession(conn(account), 'correct horse battery staple', derive), {
+            code: 'auth_invalid'
+        });
+        assert.equal(await reads(witness, (await ringOf(account, next)).ring.keys.get(kid)), true);
+    });
+
+    it('n’ajoute rien pour un compte sans chiffrement par mot de passe', async () => {
+        const account = fakeAccount();
+        const { keys } = await changeAccountPassword(
+            conn(account),
+            { current: account.password, next: 'nouveau mot de passe' },
+            (material) => {
+                assert.deepEqual(material, {});
+                return account.changePassword({
+                    currentPassword: account.password,
+                    newPassword: 'nouveau mot de passe'
+                });
+            },
+            derive
+        );
+        assert.equal(keys, null);
+    });
+
+    it('refuse un mot de passe actuel faux avant d’envoyer la requête', async () => {
+        const { account } = await encrypted();
+        let sent = false;
+        await assert.rejects(
+            changeAccountPassword(
+                conn(account),
+                { current: 'faux', next: 'peu importe' },
+                () => {
+                    sent = true;
+                    return Promise.resolve();
+                },
+                derive
+            ),
+            { code: 'auth_invalid' }
+        );
+        assert.equal(sent, false);
+    });
+
+    it('refait les emballages quand le serveur dit que les clés ont changé', async () => {
+        const { account } = await encrypted();
+        account.refuseNext.set('change-password', 'conflict');
+        const next = 'encore un autre';
+        await changeAccountPassword(
+            conn(account),
+            { current: account.password, next },
+            (material) => account.changePassword({ currentPassword: account.password, newPassword: next, ...material }),
+            derive
+        );
+        assert.equal(account.password, next);
+    });
+});
+
+describe('mot de passe oublié', () => {
+    it('le code rend la clé, sous le nouveau mot de passe et sous un code neuf', async () => {
+        const { account, witness, kid, code } = await encrypted();
+        const opened = account.resetOpen();
+        const password = 'mot de passe retrouvé';
+        const material = await passwordResetMaterial(opened, code!.toLowerCase().replace(/-/g, ' '), password, derive);
+        await account.resetComplete({ password, ...material.request });
+
+        assert.notEqual(material.recoveryCode, code);
+        assert.equal(material.request.recoveryCode, undefined);
+        assert.equal(await reads(witness, (await ringOf(account, password)).ring.keys.get(kid)), true);
+
+        // Le code neuf vaut à son tour, l'ancien plus du tout.
+        const again = account.resetOpen();
+        const stale = await passwordResetMaterial(again, code!, 'x'.repeat(12), derive);
+        await assert.rejects(account.resetComplete({ password: 'x'.repeat(12), ...stale.request }), {
+            code: 'auth_invalid'
+        });
+        const last = await passwordResetMaterial(again, material.recoveryCode!, 'le dernier en date', derive);
+        await account.resetComplete({ password: 'le dernier en date', ...last.request });
+        assert.equal(await reads(witness, (await ringOf(account, 'le dernier en date')).ring.keys.get(kid)), true);
+    });
+
+    it('un code faux part sans clé : le serveur le refuse, rien n’est écrit', async () => {
+        const { account } = await encrypted();
+        const before = JSON.stringify(account.keys);
+        const material = await passwordResetMaterial(account.resetOpen(), 'AAAA-AAAA-AAAA-AAAA', 'peu importe', derive);
+        assert.deepEqual(material.request.clientKeys, []);
+        await assert.rejects(account.resetComplete({ password: 'peu importe', ...material.request }), {
+            code: 'auth_invalid'
+        });
+        assert.equal(JSON.stringify(account.keys), before);
+    });
+
+    it('un code que le serveur avait tiré part en clair, et se remplace par un code de l’appareil', async () => {
+        const { account } = await encrypted(false);
+        account.recovery = 'legacy';
+        account.legacyCode = 'ABCD-EFGH-IJKL-MNOP';
+        const opened = account.resetOpen();
+        assert.deepEqual([opened.recovery, opened.clientKeys], [{ scheme: 'legacy' }, []]);
+
+        const material = await passwordResetMaterial(opened, 'ABCD-EFGH-IJKL-MNOP', 'nouveau mot de passe', derive);
+        assert.equal(material.request.recoveryCode, 'ABCD-EFGH-IJKL-MNOP');
+        assert.equal(material.request.recoverySessionKey, undefined);
+        await account.resetComplete({ password: 'nouveau mot de passe', ...material.request });
+        assert.notEqual(account.recovery, 'legacy');
+        // La clé n'avait pas de copie sous ce code : elle est perdue, et l'appareil en tire une autre.
+        const { ring } = await ringOf(account, 'nouveau mot de passe');
+        assert.deepEqual([ring.keys.size, ring.uncovered], [2, true]);
+    });
+
+    it('n’ajoute rien pour un compte sans chiffrement par mot de passe', async () => {
+        const material = await passwordResetMaterial(fakeAccount().resetOpen(), '', 'nouveau mot de passe', derive);
+        assert.deepEqual(material, { request: {}, recoveryCode: null });
+    });
+});
+
+describe('le trousseau', () => {
+    it('ne s’ouvre pas sans le mot de passe quand le serveur ne garde pas la clé', async () => {
+        const { account } = await encrypted();
+        assert.equal(await loadKeyring(await cryptoProvider(), conn(account), null), null);
+    });
+
+    it('refuse la clé d’un autre mot de passe', async () => {
+        const { account } = await encrypted();
+        const other = await derive('un autre', {
+            salt: 'AAAAAAAAAAAAAAAAAAAAAA',
+            memoryKiB: 8,
+            iterations: 1,
+            parallelism: 1
+        });
+        await assert.rejects(loadKeyring(await cryptoProvider(), conn(account), other.kek), StaleKekError);
+    });
+
+    it('tire la première clé d’un compte chiffré avant qu’elles existent, une seule même à deux onglets', async () => {
+        const account = fakeAccount();
+        account.wrap = 'legacy';
+        const keys = await unlockSession(conn(account), account.password, derive);
+        assert.ok(keys);
+        // Le mot de passe est parti une fois, pour faire monter le compte ; la clé de session ensuite.
+        assert.deepEqual(
+            account.sent
+                .filter(([command]) => command === 'secrecy.unlock')
+                .map(([, input]) => Object.keys(input as object)),
+            [['password'], ['sessionKey']]
+        );
+
+        account.refuseNext.set('clientKeys.create', 'conflict');
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+        assert.deepEqual([ring?.current, ring?.held, ring?.uncovered, account.keys.length], [1, false, true, 1]);
+    });
+});

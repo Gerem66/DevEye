@@ -36,6 +36,8 @@ export const CORE_EXPORT_TABLES: Readonly<Record<string, 'host' | { skip: string
     user_2fa_backup_codes: { skip: 'Les codes de secours ne sortent jamais.' },
     user_secret_keys: { skip: 'Les clés de chiffrement ne sortent jamais.' },
     workspace_secret_keys: { skip: 'Les clés de chiffrement ne sortent jamais.' },
+    user_client_keys: { skip: 'Les clés de chiffrement ne sortent jamais.' },
+    workspace_client_keys: { skip: 'Les clés de chiffrement ne sortent jamais.' },
     quota_pauses: { skip: 'L’état des pauses de l’offre appartient au service.' },
     quota_rechecks: { skip: 'L’état des pauses de l’offre appartient au service.' },
     pending_signups: { skip: 'Une inscription en attente n’est pas encore un compte.' },

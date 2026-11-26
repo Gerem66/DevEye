@@ -89,6 +89,10 @@ export async function passwordResetRoutes(
                         return reply.code(404).send(err('not_found', DEAD_LINK));
                     case 'recovery_required':
                         return reply.code(400).send(err('validation', 'Le code de récupération est demandé'));
+                    case 'stale_keys':
+                        return reply
+                            .code(409)
+                            .send(err('conflict', 'Les clés de ce compte ont changé : rouvrez le lien et recommencez'));
                     case 'wrong_code':
                         audit.record({
                             source: 'web',
@@ -112,7 +116,7 @@ export async function passwordResetRoutes(
                 }
             }
 
-            const { userId, username, recoveryCode } = result;
+            const { userId, username, byRecoveryCode, lostClientKeys } = result;
             // Qui tenait l'ancien mot de passe sort : toutes les sessions, leurs
             // DEK en mémoire, leurs sockets, et les navigateurs de confiance.
             await db.refreshTokens.revokeUser(userId);
@@ -129,12 +133,12 @@ export async function passwordResetRoutes(
                 level: 'warning',
                 uid: userId,
                 ip: req.ip,
-                description:
-                    recoveryCode !== null
-                        ? `Mot de passe réinitialisé par mail et code de récupération pour « ${username} » ; sessions fermées`
-                        : `Mot de passe réinitialisé par mail pour « ${username} » ; sessions fermées`
+                description: byRecoveryCode
+                    ? `Mot de passe réinitialisé par mail et code de récupération pour « ${username} » ; sessions fermées`
+                    : `Mot de passe réinitialisé par mail pour « ${username} » ; sessions fermées`,
+                ...(lostClientKeys > 0 ? { metadata: { lostClientKeys } } : {})
             });
-            return reply.send(ok(passwordResetCompleteResponseSchema.parse({ username, recoveryCode })));
+            return reply.send(ok(passwordResetCompleteResponseSchema.parse({ username })));
         }
     );
 }

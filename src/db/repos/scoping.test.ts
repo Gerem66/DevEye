@@ -152,6 +152,13 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             create: { args: [1, 'dek'] }
         }
     },
+    workspaceClientKeys: {
+        guard: WORKSPACE,
+        methods: {
+            list: { args: [1] },
+            insertHeld: { args: [1, 1, () => 'scellé'] }
+        }
+    },
     workspaceRoles: {
         guard: WORKSPACE,
         methods: {
@@ -402,11 +409,25 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             claimTotpCounter: { args: [1, 2] }
         }
     },
+    userClientKeys: {
+        guard: ACCOUNT,
+        methods: {
+            list: { args: [1] },
+            insertWrapped: { args: [1, 1, 'K1', null] },
+            insertHeld: { args: [1, 1, () => 'scellé'] },
+            retireOthers: { args: [1, 1] },
+            setWrapped: { args: [1, 1, 'K1'] },
+            setRecoveryCopy: { args: [1, 1, null] },
+            hold: { args: [1, 1, 'scellé'] },
+            remove: { args: [1, 1] }
+        }
+    },
     userSecretKeys: {
         guard: ACCOUNT,
         methods: {
             get: { args: [1] },
             create: { args: [1, 'dek'] },
+            setRecovery: { args: [1, { recoveryWrapped: null, recoverySalt: null, recoveryVersion: 3 }] },
             setWrap: {
                 args: [
                     1,

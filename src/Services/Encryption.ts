@@ -7,7 +7,7 @@ import crypto from 'crypto';
  * `module:<id>`, dérivé de la même façon.
  */
 export type SealLabel =
-    'user-dek' | 'user-open-dek' | 'workspace-dek' | 'totp' | 'phone' | 'ref-root' | `module:${string}`;
+    'user-dek' | 'user-open-dek' | 'workspace-dek' | 'client-key' | 'totp' | 'phone' | 'ref-root' | `module:${string}`;
 
 /** L'étiquette d'un module : celle de ses `keys.sealBytes`, et celle de ses colonnes déclarées. */
 export function moduleSealLabel(featureId: string): SealLabel {

@@ -3,28 +3,39 @@ import {
     passwordResetCompleteRequestSchema,
     passwordResetCompleteResponseSchema,
     passwordResetVerifyResponseSchema,
-    type PasswordResetCompleteResponse,
     type PasswordResetVerifyResponse
 } from '@deveye/types';
 
 import { ApiError, post } from '@/api/http';
 import TextInput from '@/Components/TextInput';
 import { copyText } from '@/copyText';
+import { passwordResetMaterial } from '@/keys/account';
 import { LoginScene } from '@/Pages/Login/Scene';
 import { TextLink } from '@/Pages/Login/TextLink';
 import { humanizeSignupError } from '@/Pages/Signup/errors';
 
 const MIN_PASSWORD = 8;
-/** `XXXX-XXXX-XXXX-XXXX` ; le serveur ignore tirets et espaces. */
+/** `XXXX-XXXX-XXXX-XXXX` ; tirets et espaces ne comptent pas. */
 const RECOVERY_LENGTH = 19;
 const RECOVERY_MIN = 16;
+
+/** Le compte dont le mot de passe vient de changer, et le code de récupération neuf s'il en fallait un. */
+interface Done {
+    username: string;
+    recoveryCode: string | null;
+}
 
 interface FormError {
     message: string;
     field: 'code' | 'password' | null;
 }
 
-/** Ouverte depuis le mail : le nouveau mot de passe, précédé du code de récupération pour un compte chiffré. */
+/**
+ * Ouverte depuis le mail : le nouveau mot de passe, précédé du code de
+ * récupération pour un compte chiffré. Le code ne quitte pas la page : elle en
+ * tire la preuve que le serveur attend, rouvre avec lui les clés du navigateur,
+ * et tire le code qui le remplace.
+ */
 export function PasswordResetForm({
     token,
     onLogin,
@@ -42,7 +53,7 @@ export function PasswordResetForm({
     const [confirm, setConfirm] = useState('');
     const [error, setError] = useState<FormError | null>(null);
     const [saving, setSaving] = useState(false);
-    const [done, setDone] = useState<PasswordResetCompleteResponse | null>(null);
+    const [done, setDone] = useState<Done | null>(null);
     const [copied, setCopied] = useState<boolean | null>(null);
 
     useEffect(() => {
@@ -62,17 +73,14 @@ export function PasswordResetForm({
         if (password !== confirm) {
             return setError({ message: 'Les mots de passe ne correspondent pas', field: 'password' });
         }
-        const parsed = passwordResetCompleteRequestSchema.safeParse({
-            token,
-            password,
-            recoveryCode: who.recoveryRequired ? code : undefined
-        });
-        if (!parsed.success) return setError({ message: 'Vérifiez les informations saisies', field: null });
-
         setError(null);
         setSaving(true);
-        post('/api/auth/password-reset/complete', parsed.data, passwordResetCompleteResponseSchema)
-            .then(setDone)
+        void (async () => {
+            const material = await passwordResetMaterial(who, code, password);
+            const body = passwordResetCompleteRequestSchema.parse({ token, password, ...material.request });
+            const reply = await post('/api/auth/password-reset/complete', body, passwordResetCompleteResponseSchema);
+            setDone({ username: reply.username, recoveryCode: material.recoveryCode });
+        })()
             .catch((e: unknown) => {
                 if (e instanceof ApiError && e.code === 'not_found') return setDead(true);
                 const field = e instanceof ApiError && e.code === 'auth_invalid' ? 'code' : null;
@@ -221,7 +229,7 @@ export function PasswordResetForm({
             </p>
 
             <button className='submit' type='submit' disabled={saving || !who}>
-                Changer le mot de passe
+                {saving ? 'Changement…' : 'Changer le mot de passe'}
             </button>
 
             {who?.recoveryRequired && (

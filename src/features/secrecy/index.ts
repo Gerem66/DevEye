@@ -3,29 +3,27 @@ import {
     secrecyEnable,
     secrecyHold,
     secrecyLock,
-    secrecyRecover,
     secrecyRegenerateRecovery,
     secrecySetReauth,
     secrecyStatus,
     secrecyTouch,
     secrecyUnlock,
+    type RecoveryMaterial,
     type SecrecyStatus
 } from '@deveye/types';
 
-import { hashPassword, verifyPassword } from '@/auth/argon';
+import { verifyPassword } from '@/auth/argon';
 import { clearAttempts, guardAttempt, recordFailedAttempt, type AttemptScope } from '@/Services/attempts';
-import { WrongSecretError } from '@/Services/SecretKeyService';
+import { addWrappedClientKey, holdClientKeys, setRecoveryCopies } from '@/Services/clientKeys';
+import { WrongSecretError, type RecoveryInput } from '@/Services/SecretKeyService';
 import {
     DEFAULT_DEK_GRACE_MS,
     forgetSessionDek,
-    forgetSessionsOf,
     holdSessionDek,
     peekDekExpiry,
     rememberSessionDek,
     touchSessionDek
 } from '@/Services/SecureStore';
-import { abandonLoginChallengesOf } from '@/auth/loginChallenge';
-import { forgetStepUpsOf } from '@/Services/stepUp';
 import { invalidateAccess } from '../_access';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
 
@@ -53,6 +51,7 @@ async function buildStatus(ctx: FeatureContext): Promise<SecrecyStatus> {
         unlocked: await ctx.secure.isUnlockedPassive(),
         recoveryEnabled: row.recovery_wrapped !== null,
         kdf: ctx.secretKeys.kdfOf(row),
+        recovery: ctx.secretKeys.recoveryKdfOf(row),
         reAuthInterval: await reAuthInterval(ctx),
         // Only meaningful while the feature is on and the session is unlocked with
         // a real (non single-use) cached DEK; null otherwise (see peekDekExpiry).
@@ -88,6 +87,41 @@ async function assertAccountPassword(ctx: FeatureContext, password: string, acti
 function wrapModeChanged(ctx: FeatureContext): void {
     ctx.secure.invalidate();
     invalidateAccess();
+}
+
+/** Ce que l'appareil a remis d'un code de récupération, en octets. */
+function recoveryInput(material: RecoveryMaterial): RecoveryInput {
+    return {
+        salt: Buffer.from(material.salt, 'base64url'),
+        sessionKey: Buffer.from(material.sessionKey, 'base64url')
+    };
+}
+
+/**
+ * La DEK du compte, ouverte par la clé de session que son appareil tire du mot
+ * de passe : la preuve des gestes qui touchent à l'emballage. Une clé fausse
+ * est comptée et refusée.
+ */
+function dekBySessionKey(
+    ctx: FeatureContext,
+    row: Awaited<ReturnType<FeatureContext['secretKeys']['ensureRow']>>,
+    sessionKey: string,
+    action: string
+): Buffer {
+    // Une ligne d'avant la clé de session ne s'ouvre que par le mot de passe :
+    // l'appareil déverrouille d'abord, ce qui la fait monter.
+    if (ctx.secretKeys.kdfOf(row)?.scheme === 'legacy') {
+        throw new FeatureError('conflict', 'La façon de déverrouiller ce compte a changé : réessayez');
+    }
+    guardAttempt('unlock', String(ctx.userId));
+    try {
+        const dek = ctx.secretKeys.unwrapWithSessionKey(row, Buffer.from(sessionKey, 'base64url'));
+        clearAttempts('unlock', String(ctx.userId));
+        return dek;
+    } catch (e) {
+        if (e instanceof WrongSecretError) refuseSecret(ctx, 'unlock', action, 'Mot de passe incorrect');
+        throw e;
+    }
 }
 
 export const secrecyStatusFeature: FeatureDefinition<
@@ -135,7 +169,7 @@ export const secrecyUnlockFeature: FeatureDefinition<
         // Le mot de passe est en main pour la dernière fois : la ligne passe sous
         // clé de session, que l'appareil tirera seul au prochain déverrouillage.
         if ('password' in input) {
-            await ctx.secretKeys.wrapWithPassword(ctx.userId, dek, input.password, 'keep', row);
+            await ctx.secretKeys.upgradeWrap(ctx.userId, dek, input.password, row);
             wrapModeChanged(ctx);
         }
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
@@ -160,16 +194,25 @@ export const secrecyEnableFeature: FeatureDefinition<
         if (ctx.secretKeys.isPasswordWrapped(row)) {
             throw new FeatureError('conflict', 'Le chiffrement par mot de passe est déjà activé');
         }
+        // Un code de récupération et la copie de la clé sous ce code vont ensemble.
+        if (Boolean(input.recovery) !== Boolean(input.clientKey.recoveryWrapped)) {
+            throw new FeatureError('validation', 'Le code de récupération et sa copie de clé vont ensemble');
+        }
 
         // Feature currently OFF → the DEK is server-wrapped and readable here.
         const dek = ctx.secretKeys.resolveServerDek(row);
-        const { recoveryCode } = await ctx.secretKeys.wrapWithPassword(
-            ctx.userId,
+        const state = await ctx.secretKeys.prepareWrapWithPassword(
             dek,
             input.password,
-            input.recovery ? 'generate' : 'none',
-            row
+            input.recovery ? recoveryInput(input.recovery) : 'none',
+            row,
+            Buffer.from(input.kdfSalt, 'base64url')
         );
+        // La DEK et la clé du navigateur changent de garde ensemble, ou pas du tout.
+        await ctx.db.transaction(async (tx) => {
+            await tx.userSecretKeys.setWrap(ctx.userId, state);
+            await addWrappedClientKey(tx, ctx.userId, input.clientKey);
+        });
 
         // Keep the session unlocked so the user isn't immediately prompted
         // (unless their window is 0, in which case rememberSessionDek wipes it).
@@ -181,7 +224,7 @@ export const secrecyEnableFeature: FeatureDefinition<
             description: 'Chiffrement par mot de passe activé',
             metadata: { recovery: Boolean(input.recovery) }
         });
-        return { status: await buildStatus(ctx), recoveryCode };
+        return { status: await buildStatus(ctx) };
     }
 });
 
@@ -198,18 +241,12 @@ export const secrecyDisableFeature: FeatureDefinition<
         if (!ctx.secretKeys.isPasswordWrapped(row)) {
             throw new FeatureError('conflict', "Le chiffrement par mot de passe n'est pas activé");
         }
-        // The password itself must unwrap the DEK — proves the user can read
-        // their own data before we hand it back to the server key.
-        guardAttempt('unlock', String(ctx.userId));
-        let dek;
-        try {
-            dek = await ctx.secretKeys.unwrapWithPassword(row, input.password);
-        } catch (e) {
-            if (e instanceof WrongSecretError) refuseSecret(ctx, 'unlock', 'secrecy.disable', 'Mot de passe incorrect');
-            throw e;
-        }
-        clearAttempts('unlock', String(ctx.userId));
-        await ctx.secretKeys.wrapWithServer(ctx.userId, dek);
+        // Qui rend ses données à la clé du serveur prouve d'abord qu'il sait les lire.
+        const dek = dekBySessionKey(ctx, row, input.sessionKey, 'secrecy.disable');
+        await ctx.db.transaction(async (tx) => {
+            await tx.userSecretKeys.setWrap(ctx.userId, ctx.secretKeys.serverWrap(ctx.userId, dek));
+            await holdClientKeys(tx, ctx.crypt, ctx.userId, input.clientKeys);
+        });
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
         wrapModeChanged(ctx);
         ctx.audit({
@@ -289,60 +326,6 @@ export const secrecyLockFeature: FeatureDefinition<
     }
 });
 
-export const secrecyRecoverFeature: FeatureDefinition<
-    typeof secrecyRecover.command,
-    typeof secrecyRecover.input,
-    typeof secrecyRecover.output
-> = defineFeature({
-    ...secrecyRecover,
-    mutates: true,
-    access: { scope: 'account' },
-    handler: async (ctx, input) => {
-        const row = await ctx.secretKeys.ensureRow(ctx.userId);
-        if (!ctx.secretKeys.isPasswordWrapped(row) || row.recovery_wrapped === null) {
-            throw new FeatureError('conflict', 'Aucun code de récupération configuré');
-        }
-        guardAttempt('recover', String(ctx.userId));
-        let dek;
-        try {
-            dek = await ctx.secretKeys.unwrapWithRecovery(row, input.recoveryCode);
-        } catch (e) {
-            if (e instanceof WrongSecretError) {
-                refuseSecret(ctx, 'recover', 'secrecy.recover', 'Code de récupération invalide');
-            }
-            throw e;
-        }
-        clearAttempts('recover', String(ctx.userId));
-        // Recovery is effectively a password reset: the new wrap and the account
-        // hash land together, and the code that just served is replaced (a code
-        // that has been typed somewhere is a code that may have been seen).
-        const { state, recoveryCode } = await ctx.secretKeys.prepareWrapWithPassword(
-            dek,
-            input.newPassword,
-            'generate',
-            row
-        );
-        await ctx.secretKeys.rewrapPasswordAndHash(ctx.userId, state, await hashPassword(input.newPassword));
-        // Whatever was open under the old password closes everywhere else.
-        await ctx.db.refreshTokens.revokeUserExcept(ctx.userId, ctx.sessionId);
-        forgetSessionsOf(ctx.userId, ctx.sessionId);
-        forgetStepUpsOf(ctx.userId, ctx.sessionId);
-        await ctx.db.trustedBrowsers.removeAllOf(ctx.userId);
-        await ctx.db.passwordResets.removeAllOf(ctx.userId);
-        abandonLoginChallengesOf(ctx.userId);
-        ctx.live?.closeSessionsOf(ctx.userId, ctx.sessionId);
-        rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
-        wrapModeChanged(ctx);
-        ctx.audit({
-            action: 'secrecy.recover',
-            level: 'warning',
-            description: 'Récupération par code : mot de passe réinitialisé, autres sessions fermées'
-        });
-        if (!recoveryCode) throw new Error('recovery code was not generated');
-        return { status: await buildStatus(ctx), recoveryCode };
-    }
-});
-
 /** Replace the recovery code: the old one stops opening the vault at once. */
 export const secrecyRegenerateRecoveryFeature: FeatureDefinition<
     typeof secrecyRegenerateRecovery.command,
@@ -357,24 +340,15 @@ export const secrecyRegenerateRecoveryFeature: FeatureDefinition<
         if (!ctx.secretKeys.isPasswordWrapped(row)) {
             throw new FeatureError('conflict', "Le chiffrement par mot de passe n'est pas activé");
         }
-        guardAttempt('unlock', String(ctx.userId));
-        let dek;
-        try {
-            dek = await ctx.secretKeys.unwrapWithPassword(row, input.password);
-        } catch (e) {
-            if (e instanceof WrongSecretError) {
-                refuseSecret(ctx, 'unlock', 'secrecy.regenerateRecovery', 'Mot de passe incorrect');
-            }
-            throw e;
-        }
-        clearAttempts('unlock', String(ctx.userId));
-        const { recoveryCode } = await ctx.secretKeys.wrapWithPassword(
-            ctx.userId,
-            dek,
-            input.password,
-            'generate',
-            row
-        );
+        const dek = dekBySessionKey(ctx, row, input.sessionKey, 'secrecy.regenerateRecovery');
+        // La copie de la DEK et celles des clés du navigateur passent au nouveau
+        // code ensemble. L'emballage par le mot de passe ne bouge pas : les clés
+        // du navigateur en dépendent.
+        const recovery = ctx.secretKeys.recoveryWrap(dek, recoveryInput(input.recovery));
+        await ctx.db.transaction(async (tx) => {
+            await tx.userSecretKeys.setRecovery(ctx.userId, recovery);
+            await setRecoveryCopies(tx, ctx.userId, input.clientKeys);
+        });
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
         wrapModeChanged(ctx);
         ctx.audit({
@@ -382,8 +356,7 @@ export const secrecyRegenerateRecoveryFeature: FeatureDefinition<
             level: 'warning',
             description: 'Code de récupération renouvelé'
         });
-        if (!recoveryCode) throw new Error('recovery code was not generated');
-        return { status: await buildStatus(ctx), recoveryCode };
+        return { status: await buildStatus(ctx) };
     }
 });
 
@@ -397,6 +370,5 @@ export const secrecyFeatures: FeatureDefinition<string, any, any>[] = [
     secrecyHoldFeature,
     secrecyTouchFeature,
     secrecyLockFeature,
-    secrecyRecoverFeature,
     secrecyRegenerateRecoveryFeature
 ];

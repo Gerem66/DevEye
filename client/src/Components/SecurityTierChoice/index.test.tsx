@@ -15,6 +15,7 @@ const WITH_PASSWORD: SecrecyStatus = {
     unlocked: true,
     recoveryEnabled: false,
     kdf: { scheme: 'legacy' },
+    recovery: null,
     reAuthInterval: null,
     unlockedUntil: Date.now() + 60_000
 };

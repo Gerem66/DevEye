@@ -3,7 +3,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 import { clearAttempts, recordFailedAttempt } from '@/Services/attempts';
 import type Encryption from '@/Services/Encryption';
+import { rewrapClientKeys } from '@/Services/clientKeys';
 import { SecretKeyService, WrongSecretError } from '@/Services/SecretKeyService';
+import { FeatureError } from '@/features/_define';
 import { forgetSessionDek, forgetSessionsOf } from '@/Services/SecureStore';
 import { forgetStepUp, forgetStepUpsOf } from '@/Services/stepUp';
 import { hashPassword, verifyPassword } from './argon';
@@ -167,7 +169,7 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
             if (!parsed.success) {
                 return reply.code(400).send(err('validation', 'Invalid password payload', parsed.error.flatten()));
             }
-            const { currentPassword, newPassword } = parsed.data;
+            const { currentPassword, newPassword, kdfSalt, clientKeys } = parsed.data;
 
             const row = await db.users.findById(Number(claims.sub));
             if (!row) return reply.code(401).send(err('auth_invalid', 'Unknown user'));
@@ -204,6 +206,14 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
             const keyRow = await db.userSecretKeys.get(row.id);
             const newHash = await hashPassword(newPassword);
             if (keyRow && secretKeys.isPasswordWrapped(keyRow)) {
+                // Le sel du nouveau mot de passe vient de l'appareil, qui a déjà
+                // ré-emballé sous lui ses clés de navigateur : les deux partent
+                // avec la DEK et le hachage, ou rien ne part.
+                if (!kdfSalt || !clientKeys) {
+                    return reply
+                        .code(400)
+                        .send(err('validation', 'Rechargez la page avant de changer votre mot de passe'));
+                }
                 let dek: Buffer;
                 try {
                     dek = await secretKeys.unwrapWithPassword(keyRow, currentPassword);
@@ -211,9 +221,24 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
                     if (e instanceof WrongSecretError) return refuse();
                     throw e;
                 }
-                const { state } = await secretKeys.prepareWrapWithPassword(dek, newPassword, 'keep', keyRow);
+                const state = await secretKeys.prepareWrapWithPassword(
+                    dek,
+                    newPassword,
+                    'keep',
+                    keyRow,
+                    Buffer.from(kdfSalt, 'base64url')
+                );
                 dek.fill(0);
-                await secretKeys.rewrapPasswordAndHash(row.id, state, newHash);
+                try {
+                    await secretKeys.rewrapPasswordAndHash(row.id, state, newHash, (tx) =>
+                        rewrapClientKeys(tx, row.id, clientKeys)
+                    );
+                } catch (e) {
+                    if (e instanceof FeatureError && e.code === 'conflict') {
+                        return reply.code(409).send(err('conflict', e.message));
+                    }
+                    throw e;
+                }
             } else {
                 await db.users.updatePasswordHash(row.id, newHash);
             }

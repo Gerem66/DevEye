@@ -6,16 +6,25 @@ import { Dialog } from '@/Components/Dialog';
 import ErrorNote, { type ErrorNoteInput } from '@/Components/ErrorNote';
 import { TextInput } from '@/Components';
 import Button from '@/Components/Button';
-import { sessionKeyOf, unlockSession } from '@/crypto/sessionKey';
+import { deviceKeysOf, unlockSession, type DeriveKeys } from '@/crypto/deviceKeys';
+import { keepDeviceKeys } from '@/keys/agent';
 import { cancelUnlock, resolveUnlock, useSecrecy, useUnlockTarget } from '@/stores/secrecy';
+import { getActiveInstanceId } from '@/stores/workspace';
 
 /**
  * App-level prompt for password-based encryption. Mounted once; opens whenever
  * a feature calls `ensureUnlocked()` (typically after a `locked` error). The
- * password is turned into the account's session key here and goes no further:
- * the server receives that key, and holds the DEK it opens for the session.
+ * password is turned into the account's keys here and goes no further: the
+ * server receives the session key, and holds the DEK it opens for the session;
+ * the tab keeps the key that opens the browser's own keys.
  */
-export default function SecrecyGate({ derive = sessionKeyOf }: { derive?: typeof sessionKeyOf }) {
+export default function SecrecyGate({
+    derive = deviceKeysOf,
+    keep = keepDeviceKeys
+}: {
+    derive?: DeriveKeys;
+    keep?: typeof keepDeviceKeys;
+}) {
     const { prompting } = useSecrecy();
     const promptFor = useUnlockTarget();
     const [password, setPassword] = useState('');
@@ -50,7 +59,11 @@ export default function SecrecyGate({ derive = sessionKeyOf }: { derive?: typeof
             // passe est celui du compte de là-bas, et ne passe que par elle.
             const conn = promptFor ? ws.connectionFor(promptFor.instanceId) : ws;
             if (!conn) throw new WsError('closed', 'Instance distante déconnectée');
-            await unlockSession(conn, password, derive);
+            const keys = await unlockSession(conn, password, derive);
+            // Les clés du navigateur d'ici seulement : celles d'une autre instance
+            // s'ouvriront quand on s'y trouvera. Un échec ne retient pas la session,
+            // qui est ouverte : elles se redemanderont au besoin.
+            if (keys && !promptFor) await keep(getActiveInstanceId(), keys).catch(() => {});
             reset();
             resolveUnlock();
         } catch (e) {

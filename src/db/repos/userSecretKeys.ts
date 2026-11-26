@@ -24,6 +24,11 @@ export interface UserSecretKeysRepo {
     create(userId: number, dekWrapped: string): Promise<void>;
     /** Replace the wrapping (and recovery material) in one statement. */
     setWrap(userId: number, state: WrapState): Promise<void>;
+    /** Remplace la copie de récupération seule : l'emballage par le mot de passe ne bouge pas. */
+    setRecovery(
+        userId: number,
+        state: Pick<WrapState, 'recoveryWrapped' | 'recoverySalt' | 'recoveryVersion'>
+    ): Promise<void>;
     /**
      * Store the user's open DEK on first use. Only ever writes when the column
      * is still NULL, so two concurrent first writes can't orphan each other's
@@ -64,6 +69,20 @@ export function userSecretKeysRepo(pool: Q): UserSecretKeysRepo {
                     state.recoverySalt,
                     state.recoveryVersion,
                     now,
+                    userId
+                ]
+            );
+        },
+        async setRecovery(userId, state) {
+            await pool.query(
+                `UPDATE user_secret_keys
+                    SET recovery_wrapped = ?, recovery_salt = ?, recovery_version = ?, updated = ?
+                  WHERE user_id = ?`,
+                [
+                    state.recoveryWrapped,
+                    state.recoverySalt,
+                    state.recoveryVersion,
+                    Math.floor(Date.now() / 1000),
                     userId
                 ]
             );

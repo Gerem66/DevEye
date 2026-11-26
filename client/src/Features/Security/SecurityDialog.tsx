@@ -6,10 +6,31 @@ import { Dialog } from '@/Components/Dialog';
 import { Checkbox, TextInput } from '@/Components';
 import Button from '@/Components/Button';
 import ErrorNote, { type ErrorNoteInput } from '@/Components/ErrorNote';
-import { copyText } from '@/copyText';
+import { unlockSession } from '@/crypto/deviceKeys';
+import { disablePasswordEncryption, enablePasswordEncryption, prepareRecoveryCode } from '@/keys/account';
+import { keepDeviceKeys, keyAgent } from '@/keys/agent';
+import { showRecoveryCode } from '@/stores/recoveryCode';
 import { setUnlocked } from '@/stores/secrecy';
+import { getActiveInstanceId } from '@/stores/workspace';
 
 import styles from './Security.module.css';
+
+/** Les gestes sur le chiffrement du compte, remplaçables dans un test. */
+export interface SecurityGestures {
+    enable: typeof enablePasswordEncryption;
+    disable: typeof disablePasswordEncryption;
+    unlock: typeof unlockSession;
+    prepareCode: typeof prepareRecoveryCode;
+    keep: typeof keepDeviceKeys;
+}
+
+const GESTURES: SecurityGestures = {
+    enable: enablePasswordEncryption,
+    disable: disablePasswordEncryption,
+    unlock: unlockSession,
+    prepareCode: prepareRecoveryCode,
+    keep: keepDeviceKeys
+};
 
 interface SecurityDialogProps {
     open: boolean;
@@ -22,9 +43,10 @@ interface SecurityDialogProps {
     onClose: () => void;
     /** Called after a successful enable/disable so the parent can refresh. */
     onChanged: () => void;
+    gestures?: SecurityGestures;
 }
 
-type Mode = 'enable' | 'disable' | 'recovery' | 'showRecovery';
+type Mode = 'enable' | 'disable' | 'recovery';
 
 function humanize(e: unknown, fallback: string): ErrorNoteInput {
     if (e instanceof WsError && e.code === 'auth_invalid') return { message: 'Mot de passe incorrect.', code: e.code };
@@ -37,29 +59,30 @@ const aboutPassword = (error: ErrorNoteInput | null): boolean =>
 
 /**
  * Manage password-based encryption from the profile: turn it on (optionally
- * generating a recovery code shown once) or off, or make a new recovery code.
- * Disabling re-wraps the data with the server key; the encrypted content itself
- * is never rewritten.
+ * with a recovery code, shown once) or off, or make a new recovery code. The
+ * device does the key work: it draws the code and the browser's key, and the
+ * server receives only what it cannot open. Toggling re-wraps keys; the
+ * encrypted content itself is never rewritten.
  */
-export function SecurityDialog({ open, enabled, intent, hasRecovery, onClose, onChanged }: SecurityDialogProps) {
+export function SecurityDialog({
+    open,
+    enabled,
+    intent,
+    hasRecovery,
+    onClose,
+    onChanged,
+    gestures = GESTURES
+}: SecurityDialogProps) {
     const [password, setPassword] = useState('');
     const [wantRecovery, setWantRecovery] = useState(true);
-    const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
     const [error, setError] = useState<ErrorNoteInput | null>(null);
     const [loading, setLoading] = useState(false);
 
-    const mode: Mode = recoveryCode
-        ? 'showRecovery'
-        : intent === 'recovery'
-          ? 'recovery'
-          : enabled
-            ? 'disable'
-            : 'enable';
+    const mode: Mode = intent === 'recovery' ? 'recovery' : enabled ? 'disable' : 'enable';
 
     const reset = () => {
         setPassword('');
         setWantRecovery(true);
-        setRecoveryCode(null);
         setError(null);
         setLoading(false);
     };
@@ -69,84 +92,53 @@ export function SecurityDialog({ open, enabled, intent, hasRecovery, onClose, on
         onClose();
     };
 
-    const onEnable = async () => {
+    /** Un geste sous le mot de passe saisi : un seul à la fois, et son refus sous le champ. */
+    const withPassword = async (fallback: string, run: () => Promise<void>): Promise<void> => {
         if (loading) return;
         if (!password) return setError({ message: 'Mot de passe requis.', code: 'validation' });
         setLoading(true);
         setError(null);
         try {
-            const res = await ws.send('secrecy.enable', { password, recovery: wantRecovery });
-            setUnlocked(true);
-            onChanged();
-            if (res.recoveryCode) {
-                setPassword('');
-                setRecoveryCode(res.recoveryCode);
-            } else {
-                close();
-            }
-        } catch (e) {
-            setError(humanize(e, "Échec de l'activation."));
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const onDisable = async () => {
-        if (loading) return;
-        if (!password) return setError({ message: 'Mot de passe requis.', code: 'validation' });
-        setLoading(true);
-        setError(null);
-        try {
-            await ws.send('secrecy.disable', { password });
-            setUnlocked(true);
-            onChanged();
+            await run();
             close();
         } catch (e) {
-            setError(humanize(e, 'Échec de la désactivation.'));
+            setError(humanize(e, fallback));
         } finally {
             setLoading(false);
         }
     };
 
-    const onRegenerate = async () => {
-        if (loading) return;
-        if (!password) return setError({ message: 'Mot de passe requis.', code: 'validation' });
-        setLoading(true);
-        setError(null);
-        try {
-            const res = await ws.send('secrecy.regenerateRecovery', { password });
+    const onEnable = () =>
+        withPassword("Échec de l'activation.", async () => {
+            const { keys, recoveryCode } = await gestures.enable(ws, password, wantRecovery);
+            // La clé du navigateur vient de changer : l'onglet lâche l'ancienne et prend la neuve.
+            keyAgent.forget(getActiveInstanceId());
+            await gestures.keep(getActiveInstanceId(), keys).catch(() => {});
             setUnlocked(true);
             onChanged();
-            setPassword('');
-            setRecoveryCode(res.recoveryCode);
-        } catch (e) {
-            setError(humanize(e, 'Échec de la création du code.'));
-        } finally {
-            setLoading(false);
-        }
-    };
+            if (recoveryCode) showRecoveryCode({ reason: 'enabled', code: recoveryCode, replaces: false });
+        });
 
-    if (mode === 'showRecovery') {
-        return (
-            <Dialog
-                open={open}
-                onClose={close}
-                title='Code de récupération'
-                onSubmit={close}
-                description='⚠️ Conservez ce code en lieu sûr. Il permet de récupérer vos données si vous oubliez votre mot de passe, et ne sera plus affiché.'
-                footer={
-                    <>
-                        <Button variant='secondary' onClick={() => void copyText(recoveryCode ?? '')}>
-                            Copier
-                        </Button>
-                        <Button onClick={close}>J&apos;ai sauvegardé mon code</Button>
-                    </>
-                }
-            >
-                <code className={styles.recoveryCodeBox}>{recoveryCode}</code>
-            </Dialog>
-        );
-    }
+    const onDisable = () =>
+        withPassword('Échec de la désactivation.', async () => {
+            await gestures.disable(ws, password);
+            keyAgent.forget(getActiveInstanceId());
+            setUnlocked(true);
+            onChanged();
+        });
+
+    const onRegenerate = () =>
+        withPassword('Échec de la création du code.', async () => {
+            const keys = await gestures.unlock(ws, password);
+            if (!keys) throw new WsError('conflict', "Le chiffrement par mot de passe n'est pas activé");
+            const renewal = await gestures.prepareCode(ws, keys);
+            setUnlocked(true);
+            const posed = (): void => {
+                onChanged();
+                void keyAgent.refresh(getActiveInstanceId()).catch(() => {});
+            };
+            showRecoveryCode({ reason: 'asked', replaces: hasRecovery, onDone: posed, ...renewal });
+        });
 
     if (mode === 'recovery') {
         return (
@@ -156,8 +148,8 @@ export function SecurityDialog({ open, enabled, intent, hasRecovery, onClose, on
                 title={hasRecovery ? 'Nouveau code de récupération' : 'Créer un code de récupération'}
                 description={
                     hasRecovery
-                        ? 'Le nouveau code remplace l’actuel, qui cessera aussitôt de servir. Saisissez votre mot de passe pour confirmer.'
-                        : 'Si vous oubliez votre mot de passe, ce code permettra d’en choisir un nouveau sans perdre vos données. Saisissez votre mot de passe pour confirmer.'
+                        ? 'Le nouveau code remplacera l’actuel une fois que vous l’aurez noté. Saisissez votre mot de passe pour le créer.'
+                        : 'Si vous oubliez votre mot de passe, ce code permettra d’en choisir un nouveau sans perdre vos données. Saisissez votre mot de passe pour le créer.'
                 }
                 onSubmit={() => void onRegenerate()}
                 footer={

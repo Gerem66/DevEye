@@ -49,10 +49,12 @@ décrit côté types dans `src/domain/secrecy.ts` de `@deveye/types`.
       `HKDF(Argon2id(mot de passe, sel), "deveye/session/v1")`. Le navigateur
       la tire seul (`secrecy.status` lui donne le sel et les coûts ; Argon2id
       tourne dans un worker, `client/src/crypto/`), et c'est elle que
-      `secrecy.unlock` reçoit : l'invite de déverrouillage n'envoie plus le mot
-      de passe. Le serveur sait la tirer aussi là où il reçoit encore le mot
-      de passe (activation, changement de mot de passe, récupération, export),
-      pour ré-emballer la DEK. Le profil est versionné par ligne
+      `secrecy.unlock` reçoit : l'invite de déverrouillage n'envoie pas le mot
+      de passe. Désactiver le chiffrement et refaire le code de récupération
+      se prouvent par cette même clé. Le serveur la tire lui-même là où il
+      reçoit le mot de passe (activation, changement de mot de passe,
+      réinitialisation, export) pour ré-emballer la DEK, sous le sel que
+      l'appareil a tiré pour le nouveau mot de passe. Le profil est versionné par ligne
       (`KDF_VERSIONS`) : une ligne d'avant la clé de session (profils 1 et 2,
       où la clé d'emballage est la sortie d'Argon2id, que seul le serveur sait
       employer) envoie le mot de passe une dernière fois à son premier
@@ -69,9 +71,16 @@ décrit côté types dans `src/domain/secrecy.ts` de `@deveye/types`.
 - Activer/désactiver la feature ou changer de mot de passe **ne réécrit jamais**
   le contenu chiffré : on ré-emballe seulement la DEK.
 - Un **code de récupération** optionnel peut aussi déballer la DEK (filet de
-  sécurité), stocké dans `recovery_wrapped`. La page Sécurité le crée ou le
-  refait sur le mot de passe (`secrecy.regenerateRecovery`) : l'ancien cesse
-  aussitôt de servir.
+  sécurité), par `recovery_wrapped`. C'est l'appareil qui le tire (80 bits,
+  `XXXX-XXXX-XXXX-XXXX`, sans 0, O, 1 ni I) et l'affiche une fois : le serveur
+  n'en reçoit que le sel et la clé de session qui en sort, comme pour le mot de
+  passe, et ne peut pas le retrouver. La page Sécurité le crée ou le refait
+  (`secrecy.regenerateRecovery`) : le code neuf se montre d'abord, et ne
+  remplace l'actuel qu'à « J'ai noté mon code ». Un code que le serveur avait
+  tiré lui-même (`recovery.scheme === 'legacy'` dans `secrecy.status`) reste
+  accepté à une réinitialisation, où il voyage en clair ; le compte en reçoit
+  un de l'appareil à son premier déverrouillage (voir
+  [Les clés du navigateur](#les-clés-du-navigateur)).
 
 **Conséquence :** ce qu'une feature chiffre n'est jamais stocké en clair en
 BDD. Même feature OFF, ces contenus sont chiffrés (DEK distincte par user) ;
@@ -169,8 +178,9 @@ Handlers dans `src/features/secrecy/index.ts`. Quand elle est **ON** :
 Une session s'ouvre **verrouillée** : la connexion ne déballe rien. C'est le
 navigateur qui la déverrouille, aussitôt la socket ouverte, avec le mot de
 passe qu'on vient de lui donner : il en tire la clé de session et l'envoie
-(`unlockAtLogin`, `client/src/crypto/sessionKey.ts`). D'où une connexion sans
+(`unlockAtLogin`, `client/src/crypto/deviceKeys.ts`). D'où une connexion sans
 seconde saisie, sans que le serveur ait eu à garder une clé entre deux étapes.
+Du même calcul sort la clé qui ouvre les clés du navigateur, que l'onglet garde.
 
 - Le mot de passe reste en mémoire de l'onglet le temps des étapes (code par
   mail, application, SMS), puis s'oublie : à l'ouverture de la session, à
@@ -183,9 +193,77 @@ seconde saisie, sans que le serveur ait eu à garder une clé entre deux étapes
   celui qui a réglé « à chaque action » (`reAuthInterval` à 0).
 - Au F5 et à la reprise d'une session, il n'y a pas de mot de passe : la
   session garde l'état que le serveur lui connaît, et l'invite s'ouvre quand
-  la fenêtre de grâce est passée.
+  la fenêtre de grâce est passée. Les clés du navigateur, elles, sont parties
+  avec la page : un autre onglet les repasse, sinon ce qui en a besoin
+  redemande le mot de passe.
 - Une instance distante se déverrouille de même, sur sa propre socket, après
   qu'on s'y est connecté (`client/src/stores/remoteInstances.ts`).
+
+## Les clés du navigateur
+
+Une seconde famille de clés, que le serveur range sans pouvoir s'en servir
+quand le chiffrement par mot de passe est actif. Elles scelleront ce que le
+navigateur chiffre lui-même (format `S1.<kid>.<…>`, `@deveye/types/crypto`) :
+aucune donnée n'est encore écrite sous elles, la hiérarchie et ses gestes sont
+en place.
+
+```
+masterKey   = Argon2id(mot de passe, sel du compte)      dans le navigateur
+sessionKey  = HKDF(masterKey, "deveye/session/v1")       envoyée au déverrouillage
+clientKek   = HKDF(masterKey, "deveye/client-kek/v1")    ne quitte pas le navigateur
+clé         = 32 octets tirés dans le navigateur, emballés par clientKek (`K1.<…>`)
+```
+
+- **Où elles sont** : `user_client_keys`, une ligne par clé d'un compte, avec
+  son rang (`kid`) et son état. `current` : celle sous laquelle on scelle.
+  `retiring` : encore nécessaire pour lire, le temps de tout resceller.
+- **Chiffrement par mot de passe actif** : la ligne porte la clé emballée par
+  `clientKek` (`wrapped`) et, si le compte a un code de récupération, une
+  seconde fois par la clé tirée de ce code (`recovery_wrapped`). Le serveur n'a
+  ni l'une ni l'autre de ces clés d'emballage. Chaque emballage est lié à son
+  compte, à son rang et à son usage : recopié ailleurs, il ne s'ouvre pas.
+- **Sans chiffrement par mot de passe**, et pour un **espace partagé**
+  (`workspace_client_keys`) : le serveur tire la clé, la garde scellée sous sa
+  propre clé (`escrow`, usage `client-key`) et la remet à qui y a droit
+  (`clientKeys.mine`, `clientKeys.workspace`). Le navigateur fait le même
+  travail, la promesse n'est pas la même : le serveur saurait lire.
+- **Activer** le chiffrement par mot de passe tire une clé neuve dans le
+  navigateur ; celle que le serveur gardait passe en retrait. **Désactiver**
+  remet les clés au serveur, qui les garde désormais.
+- **Aucun geste ne laisse une clé derrière lui.** Changer de mot de passe,
+  refaire le code, réinitialiser, désactiver : l'appareil ré-emballe chaque clé
+  et l'envoie avec le geste, écrit dans la même transaction que la DEK
+  (`src/Services/clientKeys.ts`). Le serveur refuse (`conflict`) un envoi qui
+  ne couvre pas exactement les clés du compte, et l'appareil relit puis
+  recommence (`client/src/keys/account.ts`).
+- **Mot de passe oublié** : le code de récupération rouvre les clés qui avaient
+  leur copie sous lui, dans la page du lien, qui les remet sous le nouveau mot
+  de passe et sous le code neuf. Une clé sans copie n'a plus rien qui l'ouvre :
+  elle est retirée, et ce qu'elle scellait est perdu. Sans code, un mot de
+  passe oublié perd cet étage.
+- **Le code qui ne couvre pas tout** : un code tiré par le serveur, ou une clé
+  sans copie sous le code, et le prochain déverrouillage par le mot de passe
+  ouvre une fenêtre avec un code neuf, qui ne se ferme que par « J'ai noté mon
+  code » (`client/src/stores/recoveryCode.ts`). L'ancien vaut jusque-là.
+- **Dans l'onglet** (`client/src/keys/`) : les clés ne vivent qu'en mémoire,
+  jamais dans `localStorage` ni IndexedDB, et ne sont pas extractibles quand le
+  navigateur fournit WebCrypto. Elles sont lâchées dès que le serveur dit la
+  session verrouillée, et à la déconnexion. Un onglet qui n'en a pas les
+  demande aux autres onglets de la même origine (`BroadcastChannel`) ; une clé
+  reçue ainsi n'est gardée que si elle ouvre les clés du compte. Sans réponse,
+  l'invite redemande le mot de passe. Un compte réglé « à chaque action » ne
+  garde rien : les clés ne servent qu'à l'action qui les a demandées.
+
+Limites à connaître :
+
+- Une page servie en http n'a pas WebCrypto : le repli en JavaScript tient les
+  clés en octets ordinaires, lisibles par un script de la page.
+- Le serveur sert le code du navigateur. Un serveur qui le modifierait pourrait
+  lui faire remettre ses clés : cet étage protège d'une base volée, d'une
+  sauvegarde et d'un serveur honnête mais curieux, pas d'un serveur qui
+  attaque activement ses utilisateurs.
+- Le mot de passe voyage encore à la connexion, à l'activation et au
+  changement de mot de passe.
 
 ## La DEK prêtée à une exportation
 
@@ -360,9 +438,11 @@ Application directe des deux étages ci-dessus (`features/notes/src/server/handl
       pas non plus l'existence du compte. Chaque demande compte contre
       l'adresse visée (portée `reset`), en plus de la limite par IP.
     - Un compte en chiffrement par mot de passe ne se réinitialise qu'avec son
-      code de récupération : la DEK est déballée par le code, ré-emballée par le
-      nouveau mot de passe, et un nouveau code remplace l'ancien, comme
-      `secrecy.recover`. Les essais comptent dans la portée `recover`, et un
+      code de récupération. Le code ne quitte pas la page : elle en tire la clé
+      de session que le serveur attend comme preuve, et la clé qui rouvre les
+      clés du navigateur. La DEK est déballée par cette preuve, ré-emballée par
+      le nouveau mot de passe, et le code que la page vient de tirer remplace
+      celui qui a servi. Les essais comptent dans la portée `recover`, et un
       mauvais code laisse le lien vivant. Sans code de récupération, aucun lien
       n'est créé : le mail explique que seul le mot de passe actuel ouvre le
       compte. Le serveur ne peut pas déballer cette DEK, et une réinitialisation

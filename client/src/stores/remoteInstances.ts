@@ -26,7 +26,8 @@ import {
     writeRemoteTrust
 } from '@/api/remoteVault';
 import { ws, wsUrlOf, WsUnauthorizedError } from '@/api/ws';
-import { unlockAtLogin } from '@/crypto/sessionKey';
+import { unlockAtLogin } from '@/crypto/deviceKeys';
+import { keepDeviceKeys, keyAgent } from '@/keys/agent';
 import { getLocalUser, setActingUser } from './currentUser';
 import { requestSelectWorkspace } from './viewRequest';
 import { holdForLoginUnlock } from './secrecy';
@@ -352,6 +353,7 @@ async function openSession(
 function dropSession(instanceId: number): void {
     if (!sessions.delete(instanceId)) return;
     ws.detachRemote(instanceId);
+    keyAgent.forget(instanceId);
     const me = getLocalUser();
     if (me) void deleteRemoteToken(me.id, instanceId);
     const wasActive = getActiveInstanceId() === instanceId;
@@ -371,7 +373,8 @@ const loginPasswords = new Map<number, string>();
 async function unlockRemote(instanceId: number, password: string): Promise<void> {
     if (!(await ensureRemoteReady(instanceId))) return;
     const conn = ws.connectionFor(instanceId);
-    if (conn) await unlockAtLogin(conn, password);
+    const keys = conn ? await unlockAtLogin(conn, password) : null;
+    if (keys) await keepDeviceKeys(instanceId, keys).catch(() => {});
 }
 
 async function settleRemote(instanceId: number, res: LoginResponse, remember: boolean): Promise<RemoteLoginStep> {

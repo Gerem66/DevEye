@@ -79,9 +79,9 @@ function showEncryptionInfo() {
                     la base de données, même volée avec la clé du serveur, ne suffit pas à lire ces données.
                 </p>
                 <p>
-                    Le serveur reçoit votre mot de passe à la connexion et au déverrouillage, en tire la clé, et garde
-                    la DEK en mémoire le temps de la session déverrouillée : pendant ce temps-là, il déchiffre pour vous
-                    afficher vos données.
+                    Le serveur reçoit votre mot de passe à la connexion. Au déverrouillage, votre navigateur ne lui
+                    envoie que la clé qu&apos;il en tire : le serveur garde alors la DEK en mémoire le temps de la
+                    session déverrouillée, et pendant ce temps-là il déchiffre pour vous afficher vos données.
                 </p>
                 <p>
                     Ce mode protège l&apos;étage gardé (notes privées, coffre, projets confidentiels, boîtes mail
@@ -91,8 +91,9 @@ function showEncryptionInfo() {
                 </p>
                 <p>
                     Le <strong>code de récupération</strong> chiffre une seconde copie de la DEK via une clé Argon2id
-                    distincte. Si vous oubliez votre mot de passe, ce code déverrouille la DEK et permet de redéfinir un
-                    mot de passe : sans lui, les données chiffrées sont définitivement perdues.
+                    distincte. Il est créé par votre appareil et affiché une seule fois : le serveur ne le connaît pas.
+                    Si vous oubliez votre mot de passe, ce code déverrouille la DEK et permet de redéfinir un mot de
+                    passe : sans lui, les données chiffrées sont définitivement perdues.
                 </p>
             </>
         )

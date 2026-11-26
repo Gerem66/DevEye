@@ -9,11 +9,16 @@ celle qui existe au lieu d'en écrire une.
   au niveau de l'app.
 - Commande WS : `secrecy.unlock`, entrée `{ sessionKey }` : la clé de session
   que le navigateur tire du mot de passe saisi (`unlockSession`,
-  `client/src/crypto/sessionKey.ts`, d'après le `kdf` de `secrecy.status`). Le
+  `client/src/crypto/deviceKeys.ts`, d'après le `kdf` de `secrecy.status`). Le
   mot de passe ne part pas. Seul un compte dont l'emballage date d'avant
   (`kdf.scheme === 'legacy'`) envoie `{ password }`, une fois : le serveur le
   fait alors monter. L'espace visé voyage sur l'enveloppe, comme pour toute
   commande.
+- Du même calcul sort la clé qui ouvre les clés du navigateur : l'invite la
+  remet à l'agent de clés de l'onglet (`keepDeviceKeys`,
+  `client/src/keys/agent.ts`). C'est aussi cette invite qui s'ouvre, session
+  déjà déverrouillée, pour un onglet à qui ces clés manquent
+  (`promptPassword()` du store, appelé par l'agent).
 - Rôle : déverrouille la **DEK gardée** de la session quand « Chiffrement par
   mot de passe » est actif (le `SecureStore` est verrouillé).
 - Portée : la session (DEK en cache côté serveur, fenêtre de grâce glissante ;
@@ -68,6 +73,23 @@ le chiffrement par mot de passe. Un espace partagé se lit sans invite.
   (voir [SECURITY_MODEL.md](./SECURITY_MODEL.md#la-dek-prêtée-à-une-exportation)),
   la session reste verrouillée.
 
+## 1 ter bis. Les gestes sur le chiffrement du compte
+
+- Fichiers : `client/src/Features/Security/SecurityDialog.tsx` (allumer,
+  éteindre, refaire le code) et `client/src/Features/Profile/PasswordDialog.tsx`
+  (changer de mot de passe), sur `client/src/keys/account.ts`.
+- Le mot de passe saisi sert d'abord dans le navigateur : il en tire les clés
+  qui ré-emballent celles du navigateur. Ce qui part : le mot de passe pour
+  allumer (`secrecy.enable`) et pour le changer (`POST
+/api/auth/change-password`), la seule clé de session pour éteindre
+  (`secrecy.disable`) et pour refaire le code (`secrecy.regenerateRecovery`).
+- Un code de récupération se montre dans `RecoveryCodeDialog`
+  (`client/src/Components/RecoveryCodeDialog`, monté une fois dans l'app,
+  store `client/src/stores/recoveryCode.ts`). La fenêtre ne se ferme que par
+  ses boutons ; un code pas encore posé l'est à « J'ai noté mon code ». Elle
+  s'ouvre d'elle-même, après un déverrouillage, pour un compte dont le code ne
+  couvre pas toutes ses clés.
+
 ## 1 quater. `StepUpGate` : le code avant de piloter une machine
 
 - Fichier : `client/src/Components/StepUpGate/StepUpGate.tsx`, monté une fois
@@ -93,10 +115,12 @@ le chiffrement par mot de passe. Un espace partagé se lit sans invite.
 - Appels : `POST /api/auth/password-reset`, `/verify` puis `/complete`, sans
   session. Voir [SECURITY_MODEL.md](./SECURITY_MODEL.md#authentification).
 - Un compte chiffré y donne son code de récupération (`XXXX-XXXX-XXXX-XXXX`) en
-  plus du nouveau mot de passe, et reçoit le code qui le remplace, affiché une
-  fois. Ce n'est ni `SecrecyGate` ni `secrecy.recover` : rien n'est déverrouillé,
-  la connexion qui suit ouvre la session, que le navigateur déverrouille
-  aussitôt.
+  plus du nouveau mot de passe. Le code reste dans la page, qui en tire la
+  preuve envoyée au serveur, rouvre les clés du navigateur et tire le code qui
+  le remplace, affiché une fois (`passwordResetMaterial`,
+  `client/src/keys/account.ts`). Ce n'est pas `SecrecyGate` : rien n'est
+  déverrouillé, la connexion qui suit ouvre la session, que le navigateur
+  déverrouille aussitôt.
 
 ## 2. Notes privées : aucune invite dédiée
 

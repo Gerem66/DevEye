@@ -3,7 +3,15 @@ import type { FeatureSealedColumn } from '@deveye/types/sdk/server';
 import type { Queryable } from '@/db/pool';
 import { moduleSealLabel, SEAL_VERSION, type SealLabel } from './Encryption';
 import { REF_ROOT_CONTEXT } from './refKeys';
-import { phoneContext, totpContext, userDekContext, userOpenDekContext, workspaceDekContext } from './sealContexts';
+import {
+    phoneContext,
+    totpContext,
+    userClientKeyContext,
+    userDekContext,
+    userOpenDekContext,
+    workspaceClientKeyContext,
+    workspaceDekContext
+} from './sealContexts';
 
 /**
  * Une colonne que la clé serveur scelle : avec quelle étiquette, et sous quel
@@ -45,6 +53,20 @@ export const CORE_SEAL_TARGETS: readonly SealTarget[] = [
         id: 'workspace_id',
         label: 'workspace-dek',
         context: (id) => workspaceDekContext(Number(id))
+    },
+    {
+        table: 'user_client_keys',
+        column: 'escrow',
+        id: 'id',
+        label: 'client-key',
+        context: (id) => userClientKeyContext(Number(id))
+    },
+    {
+        table: 'workspace_client_keys',
+        column: 'escrow',
+        id: 'id',
+        label: 'client-key',
+        context: (id) => workspaceClientKeyContext(Number(id))
     },
     { table: 'user_2fa', column: 'secret_enc', id: 'user_id', label: 'totp', context: (id) => totpContext(Number(id)) },
     {

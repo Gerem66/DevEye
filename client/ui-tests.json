@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 632,
+  "ceiling": 630,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -119,7 +119,6 @@
     "client/src/Features/Maintenance/index.tsx",
     "client/src/Features/Profile/DeleteAccountDialog.tsx",
     "client/src/Features/Profile/ExportDataDialog.tsx",
-    "client/src/Features/Profile/PasswordDialog.tsx",
     "client/src/Features/Profile/SchemeHint.tsx",
     "client/src/Features/Profile/UsernameDialog.tsx",
     "client/src/Features/Profile/index.tsx",
@@ -127,7 +126,6 @@
     "client/src/Features/Security/MinutesEditor.tsx",
     "client/src/Features/Security/PhoneDialog.tsx",
     "client/src/Features/Security/Row.tsx",
-    "client/src/Features/Security/SecurityDialog.tsx",
     "client/src/Features/Security/index.tsx",
     "client/src/Features/Users/index.tsx",
     "client/src/Features/Workspace/RoleDialog.tsx",

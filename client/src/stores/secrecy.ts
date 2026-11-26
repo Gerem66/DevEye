@@ -140,6 +140,21 @@ export function holdForLoginUnlock(task: Promise<unknown>): void {
     loginUnlock = settled;
 }
 
+const lockListeners = new Set<() => void>();
+
+/**
+ * Prévenu chaque fois que la session active est tenue pour verrouillée (le
+ * serveur l'a dit, ou la déconnexion) : qui garde des clés en mémoire les lâche.
+ */
+export function onSecrecyLocked(fn: () => void): () => void {
+    lockListeners.add(fn);
+    return () => lockListeners.delete(fn);
+}
+
+function locked(): void {
+    for (const fn of lockListeners) fn();
+}
+
 function emit(): void {
     for (const fn of listeners) fn();
 }
@@ -183,6 +198,7 @@ export function setSingleUse(on: boolean): void {
     if (on) {
         clearGraceTimer();
         set({ unlocked: false, unlockedUntil: null, alwaysPrompt: true });
+        locked();
     } else {
         set({ alwaysPrompt: false });
     }
@@ -204,6 +220,7 @@ export function setUnlocked(unlocked: boolean, untilMs?: number | null): void {
     } else {
         clearGraceTimer();
         set({ unlocked: false, unlockedUntil: null });
+        locked();
     }
 }
 
@@ -339,6 +356,19 @@ export function ensureUnlockedOn(instanceId: number | null, label: string): Prom
         waiters.push({ resolve, reject });
         unlockTarget = { instanceId, label };
         set({ prompting: true });
+    });
+}
+
+/**
+ * Redemande le mot de passe, que la session soit ouverte ou non : pour un
+ * onglet à qui manquent les clés du navigateur, que seul le mot de passe
+ * redonne. Pendant le déverrouillage d'une connexion, c'est lui qu'on attend.
+ */
+export function promptPassword(): Promise<void> {
+    if (loginUnlock) return loginUnlock;
+    return new Promise<void>((resolve, reject) => {
+        waiters.push({ resolve, reject });
+        if (!state.prompting) set({ prompting: true });
     });
 }
 

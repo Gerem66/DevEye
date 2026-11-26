@@ -8,6 +8,7 @@ import StickyHeader from '@/Components/StickyHeader';
 import { useResourceVersion } from '@/stores/invalidation';
 import Gallery from './Gallery/Gallery';
 import BenchSection from './sections/BenchSection';
+import ClientKeysSection from './sections/ClientKeysSection';
 import CryptoSection from './sections/CryptoSection';
 import E2eSection from './sections/E2eSection';
 import LoadSection from './sections/LoadSection';
@@ -111,7 +112,12 @@ export default function FeatureDebug() {
                 <div className={styles.panel}>
                     {section === 'e2e' && <E2eSection activeRunId={active?.kind === 'e2e' ? active.id : null} />}
                     {section === 'bench' && <BenchSection activeRunId={active?.kind === 'bench' ? active.id : null} />}
-                    {section === 'crypto' && <CryptoSection />}
+                    {section === 'crypto' && (
+                        <>
+                            <CryptoSection />
+                            <ClientKeysSection />
+                        </>
+                    )}
                     {section === 'load' && (
                         <LoadSection
                             activeRunId={active?.kind === 'load' ? active.id : null}

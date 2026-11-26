@@ -2,15 +2,71 @@ import { randomBytes } from 'node:crypto';
 
 import { maintenance } from '@/Services/maintenance';
 import { passwordResetMail } from '@/Services/passwordReset/mails';
-import { sessionKeyOf, type TestSession } from '../accounts';
+import type { ClientKey, SecrecyStatus } from '@deveye/types';
+import {
+    importHeldKey,
+    newClientKey,
+    newRecoveryCode,
+    normalizeRecoveryCode,
+    openClientKey,
+    openSealed,
+    passwordCopyFromRecovery,
+    recoveryCopyOf,
+    rewrapClientKey,
+    rewrapRecoveryCopy,
+    seal,
+    surrenderClientKey,
+    type AesKey,
+    type KdfSpec,
+    type SecretKeys
+} from '@deveye/types/crypto';
+
+import type { TestSession } from '../accounts';
+import { deviceCrypto, deviceKeys, freshKdf } from '../device';
 import { check, expectRefusal, type E2eContext, type E2eScenario } from '../scenario';
 
 const RESET_SUBJECT = passwordResetMail('', '', false).subject;
 const RESET_LINK = /\/reset-password#([\w-]+)/;
 
 type LoginReply = { status: string; step?: string };
-type Verified = { username: string; recoveryRequired: boolean };
-type Completed = { username: string; recoveryCode: string | null };
+type Verified = {
+    username: string;
+    recoveryRequired: boolean;
+    recovery: SecrecyStatus['recovery'];
+    userId: number;
+    clientKeys: { kid: number; recoveryWrapped: string }[];
+};
+type Status = { status: SecrecyStatus };
+type Mine = { userId: number; keys: ClientKey[] };
+
+/**
+ * Ce que l'appareil du compte a en main, et que le serveur n'a jamais : le
+ * mot de passe et le code, les clés qu'il en tire, sa clé du navigateur, et un
+ * témoin scellé sous elle. Le témoin dit si la clé a survécu à chaque geste.
+ */
+interface Device {
+    userId: number;
+    kid: number;
+    password: SecretKeys;
+    code: string;
+    recovery: SecretKeys;
+    witness: string;
+}
+
+const WITNESS = 'ce que seul l’appareil sait lire';
+
+/** Les clés d'un secret neuf : la dérivation que l'appareil tire, et ce qui en sort. */
+async function fresh(secret: string): Promise<{ kdf: KdfSpec; keys: SecretKeys }> {
+    const kdf = freshKdf();
+    return { kdf, keys: await deviceKeys(secret, kdf) };
+}
+
+async function readsWitness(device: Device, key: AesKey): Promise<boolean> {
+    return openSealed(deviceCrypto, () => key, device.witness).then(
+        (text) => text === WITNESS,
+        () => false
+    );
+}
 
 const newPassword = (): string => randomBytes(24).toString('base64url');
 
@@ -64,11 +120,7 @@ export const passwordReset: E2eScenario = {
                 const [account] = ctx.accounts;
                 const token = ctx.state.get('token') as string;
                 const password = newPassword();
-                const done = await account.client.api<Completed>('/api/auth/password-reset/complete', {
-                    token,
-                    password
-                });
-                check(done.recoveryCode === null, 'Un code de récupération est revenu sans chiffrement');
+                await account.client.api('/api/auth/password-reset/complete', { token, password });
                 await expectRefusal(
                     account.client.api('/api/auth/password-reset/complete', { token, password: newPassword() }),
                     'not_found'
@@ -88,100 +140,299 @@ export const passwordReset: E2eScenario = {
             }
         },
         {
-            label: 'Chiffrer le compte : le lien demande le code de récupération',
+            label: 'Chiffrer le compte : la clé du navigateur passe hors de portée du serveur',
             run: async (ctx) => {
                 const [account] = ctx.accounts;
-                const { recoveryCode } = await account.client.send<{ recoveryCode?: string }>('secrecy.enable', {
-                    password: account.password,
-                    recovery: true
-                });
-                check(recoveryCode, 'Le chiffrement n’a pas remis de code de récupération');
-                ctx.state.set('recoveryCode', recoveryCode);
+                // Sans chiffrement par mot de passe, le serveur tire et garde la clé du navigateur.
+                const before = await account.client.send<Mine>('clientKeys.mine', {});
+                check(
+                    before.keys.length === 1 && before.keys[0].held !== null,
+                    'Le serveur ne garde pas la première clé'
+                );
 
-                const { token, text } = await mailedToken(ctx, account);
-                check(text.includes('code de récupération'), 'Le mail ne prévient pas que le code sera demandé');
-                const who = await account.client.api<Verified>('/api/auth/password-reset/verify', { token });
-                check(who.recoveryRequired, 'Le lien d’un compte chiffré ne demande pas le code');
-                await expectRefusal(
-                    account.client.api('/api/auth/password-reset/complete', { token, password: newPassword() }),
-                    'validation'
+                const password = await fresh(account.password);
+                const code = newRecoveryCode(deviceCrypto);
+                const recovery = await fresh(normalizeRecoveryCode(code));
+                const ref = { userId: before.userId, kid: 2 };
+                const made = await newClientKey(deviceCrypto, ref, password.keys.kek, recovery.keys.kek);
+                const { status } = await account.client.send<Status>('secrecy.enable', {
+                    password: account.password,
+                    kdfSalt: password.kdf.salt,
+                    clientKey: { kid: 2, wrapped: made.wrapped, recoveryWrapped: made.recoveryWrapped },
+                    recovery: { salt: recovery.kdf.salt, sessionKey: recovery.keys.sessionKey }
+                });
+                check(
+                    status.enabled && status.recovery?.scheme === 'session',
+                    'Le chiffrement n’est pas actif avec son code'
                 );
-                await expectRefusal(
-                    account.client.api('/api/auth/password-reset/complete', {
-                        token,
-                        password: newPassword(),
-                        recoveryCode: 'AAAA-AAAA-AAAA-AAAA'
-                    }),
-                    'auth_invalid'
+
+                const { keys } = await account.client.send<Mine>('clientKeys.mine', {});
+                check(keys[0].state === 'retiring' && keys[0].held !== null, 'L’ancienne clé n’est pas en retrait');
+                check(
+                    keys[1].state === 'current' && keys[1].held === null && keys[1].recoveryCopy,
+                    'La clé neuve n’est pas hors de portée du serveur, avec sa copie sous le code'
                 );
-                ctx.state.set('token', token);
+                const device: Device = {
+                    ...ref,
+                    password: password.keys,
+                    code,
+                    recovery: recovery.keys,
+                    witness: await seal(deviceCrypto, made.key, 2, WITNESS)
+                };
+                ctx.state.set('device', device);
             }
         },
         {
-            label: 'Le bon code garde les données et en remet un nouveau',
+            label: 'Changer de mot de passe : la clé du navigateur suit',
             run: async (ctx) => {
                 const [account] = ctx.accounts;
-                const previous = ctx.state.get('recoveryCode') as string;
+                const device = ctx.state.get('device') as Device;
+                const { keys } = await account.client.send<Mine>('clientKeys.mine', {});
+                const wrapped = keys.find((k) => k.kid === device.kid)?.wrapped ?? '';
                 const password = newPassword();
-                const done = await account.client.api<Completed>('/api/auth/password-reset/complete', {
-                    token: ctx.state.get('token') as string,
-                    password,
-                    recoveryCode: previous
+                const next = await fresh(password);
+                const change = {
+                    currentPassword: account.password,
+                    newPassword: password,
+                    kdfSalt: next.kdf.salt
+                };
+                // Sans la clé ré-emballée, le changement est refusé en entier.
+                await expectRefusal(
+                    account.client.api('/api/auth/change-password', { ...change, clientKeys: [] }),
+                    'conflict'
+                );
+                await account.client.api('/api/auth/change-password', {
+                    ...change,
+                    clientKeys: [
+                        {
+                            kid: device.kid,
+                            wrapped: await rewrapClientKey(
+                                deviceCrypto,
+                                device,
+                                device.password.kek,
+                                next.keys.kek,
+                                wrapped
+                            )
+                        }
+                    ]
                 });
-                check(done.recoveryCode && done.recoveryCode !== previous, 'Le code de récupération n’a pas changé');
-                ctx.state.set('recoveryCode', done.recoveryCode);
                 account.password = password;
+                device.password = next.keys;
 
                 const login = await logIn(account, password);
                 check(login.status === 'signedIn', 'Le nouveau mot de passe n’a pas ouvert la session');
                 await account.client.connect();
-                type Status = { status: { enabled: boolean; unlocked: boolean } };
-                const opened = await account.client.send<Status>('secrecy.status', {});
-                check(opened.status.enabled, 'Le chiffrement par mot de passe n’a pas survécu au changement');
-                check(!opened.status.unlocked, 'La connexion a ouvert les données sans que l’appareil le demande');
+                const after = await account.client.send<Mine>('clientKeys.mine', {});
+                const key = await openClientKey(
+                    deviceCrypto,
+                    device,
+                    device.password.kek,
+                    after.keys.find((k) => k.kid === device.kid)?.wrapped ?? ''
+                );
+                check(
+                    await readsWitness(device, key),
+                    'La clé du navigateur n’a pas suivi le changement de mot de passe'
+                );
+            }
+        },
+        {
+            label: 'Le lien d’un compte chiffré demande la preuve du code',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                const device = ctx.state.get('device') as Device;
+                const { token, text } = await mailedToken(ctx, account);
+                check(text.includes('code de récupération'), 'Le mail ne prévient pas que le code sera demandé');
+                const who = await account.client.api<Verified>('/api/auth/password-reset/verify', { token });
+                check(
+                    who.recoveryRequired && who.recovery?.scheme === 'session',
+                    'Le lien ne dit pas comment étirer le code'
+                );
+                check(who.userId === device.userId, 'Le lien ne nomme pas le compte dont il rend les clés');
+                check(
+                    who.clientKeys.length === 1 && who.clientKeys[0].kid === device.kid,
+                    'Le lien ne rend pas la copie de la clé du navigateur'
+                );
+                await expectRefusal(
+                    account.client.api('/api/auth/password-reset/complete', { token, password: newPassword() }),
+                    'validation'
+                );
+                if (who.recovery?.scheme !== 'session') return;
+                const wrong = await deviceKeys('AAAAAAAAAAAAAAAA', who.recovery);
+                const next = await fresh(newPassword());
+                await expectRefusal(
+                    account.client.api('/api/auth/password-reset/complete', {
+                        token,
+                        password: newPassword(),
+                        recoverySessionKey: wrong.sessionKey,
+                        kdfSalt: next.kdf.salt,
+                        newRecovery: { salt: next.kdf.salt, sessionKey: next.keys.sessionKey },
+                        clientKeys: []
+                    }),
+                    'auth_invalid'
+                );
+                ctx.state.set('token', token);
+                ctx.state.set('opened', who);
+            }
+        },
+        {
+            label: 'Le bon code rend les données et la clé du navigateur, et se remplace',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                const device = ctx.state.get('device') as Device;
+                const opened = ctx.state.get('opened') as Verified;
+                if (opened.recovery?.scheme !== 'session') return;
+                // L'appareil n'a plus que le code : il en retire tout le reste.
+                const recovery = await deviceKeys(normalizeRecoveryCode(device.code), opened.recovery);
+                const copy = opened.clientKeys[0].recoveryWrapped;
+                const password = newPassword();
+                const next = await fresh(password);
+                const code = newRecoveryCode(deviceCrypto);
+                const nextRecovery = await fresh(normalizeRecoveryCode(code));
+                await account.client.api('/api/auth/password-reset/complete', {
+                    token: ctx.state.get('token') as string,
+                    password,
+                    recoverySessionKey: recovery.sessionKey,
+                    kdfSalt: next.kdf.salt,
+                    newRecovery: { salt: nextRecovery.kdf.salt, sessionKey: nextRecovery.keys.sessionKey },
+                    clientKeys: [
+                        {
+                            kid: device.kid,
+                            wrapped: await passwordCopyFromRecovery(
+                                deviceCrypto,
+                                device,
+                                recovery.kek,
+                                next.keys.kek,
+                                copy
+                            ),
+                            recoveryWrapped: await rewrapRecoveryCopy(
+                                deviceCrypto,
+                                device,
+                                recovery.kek,
+                                nextRecovery.keys.kek,
+                                copy
+                            )
+                        }
+                    ]
+                });
+                ctx.state.set('previousCode', { code: device.code, kdf: opened.recovery });
+                account.password = password;
+                Object.assign(device, { password: next.keys, code, recovery: nextRecovery.keys });
+
+                const login = await logIn(account, password);
+                check(login.status === 'signedIn', 'Le nouveau mot de passe n’a pas ouvert la session');
+                await account.client.connect();
+                const before = await account.client.send<Status>('secrecy.status', {});
+                check(before.status.enabled, 'Le chiffrement par mot de passe n’a pas survécu au changement');
+                check(!before.status.unlocked, 'La connexion a ouvert les données sans que l’appareil le demande');
 
                 // La session s'ouvre verrouillée : c'est l'appareil qui la
                 // déverrouille, par la clé qu'il tire du mot de passe. Lui ne part
                 // pas, et le serveur le refuse.
                 await expectRefusal(account.client.send('secrecy.unlock', { password }), 'conflict');
                 await expectRefusal(
-                    account.client.send('secrecy.unlock', {
-                        sessionKey: await sessionKeyOf(account.client, newPassword())
-                    }),
+                    account.client.send('secrecy.unlock', { sessionKey: (await fresh(newPassword())).keys.sessionKey }),
                     'auth_invalid'
                 );
                 const { status } = await account.client.send<Status>('secrecy.unlock', {
-                    sessionKey: await sessionKeyOf(account.client, password)
+                    sessionKey: device.password.sessionKey
                 });
                 check(status.enabled && status.unlocked, 'La clé de session n’ouvre pas les données chiffrées');
+
+                const { keys } = await account.client.send<Mine>('clientKeys.mine', {});
+                const key = await openClientKey(
+                    deviceCrypto,
+                    device,
+                    device.password.kek,
+                    keys.find((k) => k.kid === device.kid)?.wrapped ?? ''
+                );
+                check(await readsWitness(device, key), 'La clé du navigateur n’est pas revenue avec le code');
             }
         },
         {
             label: 'Un code refait depuis la session remplace l’ancien',
             run: async (ctx) => {
                 const [account] = ctx.accounts;
-                const previous = ctx.state.get('recoveryCode') as string;
-                const { recoveryCode } = await account.client.send<{ recoveryCode: string }>(
-                    'secrecy.regenerateRecovery',
-                    { password: account.password }
+                const device = ctx.state.get('device') as Device;
+                const { keys } = await account.client.send<Mine>('clientKeys.mine', {});
+                const wrapped = keys.find((k) => k.kid === device.kid)?.wrapped ?? '';
+                const code = newRecoveryCode(deviceCrypto);
+                const recovery = await fresh(normalizeRecoveryCode(code));
+                const renewal = {
+                    sessionKey: device.password.sessionKey,
+                    recovery: { salt: recovery.kdf.salt, sessionKey: recovery.keys.sessionKey }
+                };
+                await expectRefusal(
+                    account.client.send('secrecy.regenerateRecovery', { ...renewal, clientKeys: [] }),
+                    'conflict'
                 );
-                check(recoveryCode !== previous, 'Le code refait est identique à l’ancien');
+                await account.client.send('secrecy.regenerateRecovery', {
+                    ...renewal,
+                    clientKeys: [
+                        {
+                            kid: device.kid,
+                            recoveryWrapped: await recoveryCopyOf(
+                                deviceCrypto,
+                                device,
+                                device.password.kek,
+                                recovery.keys.kek,
+                                wrapped
+                            )
+                        }
+                    ]
+                });
+                const replaced = device.recovery;
+                Object.assign(device, { code, recovery: recovery.keys });
 
+                // Le code d'avant ne prouve plus rien.
                 const { token } = await mailedToken(ctx, account);
-                const password = newPassword();
+                const next = await fresh(newPassword());
                 await expectRefusal(
                     account.client.api('/api/auth/password-reset/complete', {
                         token,
-                        password,
-                        recoveryCode: previous
+                        password: newPassword(),
+                        recoverySessionKey: replaced.sessionKey,
+                        kdfSalt: next.kdf.salt,
+                        newRecovery: { salt: next.kdf.salt, sessionKey: next.keys.sessionKey },
+                        clientKeys: []
                     }),
                     'auth_invalid'
                 );
-                await account.client.api('/api/auth/password-reset/complete', { token, password, recoveryCode });
-                account.password = password;
-                const login = await logIn(account, password);
-                check(login.status === 'signedIn', 'Le nouveau mot de passe n’a pas ouvert la session');
-                await account.client.connect();
+            }
+        },
+        {
+            label: 'Renoncer au chiffrement rend la clé au serveur, la même',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                const device = ctx.state.get('device') as Device;
+                const { keys } = await account.client.send<Mine>('clientKeys.mine', {});
+                const wrapped = keys.find((k) => k.kid === device.kid)?.wrapped ?? '';
+                const proof = { sessionKey: device.password.sessionKey };
+                await expectRefusal(account.client.send('secrecy.disable', { ...proof, clientKeys: [] }), 'conflict');
+                await expectRefusal(
+                    account.client.send('secrecy.disable', { sessionKey: device.recovery.sessionKey, clientKeys: [] }),
+                    'auth_invalid'
+                );
+                const { status } = await account.client.send<Status>('secrecy.disable', {
+                    ...proof,
+                    clientKeys: [
+                        {
+                            kid: device.kid,
+                            key: await surrenderClientKey(deviceCrypto, device, device.password.kek, wrapped)
+                        }
+                    ]
+                });
+                check(!status.enabled && status.recovery === null, 'Le chiffrement ou son code sont restés');
+
+                const after = await account.client.send<Mine>('clientKeys.mine', {});
+                const held = after.keys.find((k) => k.kid === device.kid);
+                check(
+                    held?.held && held.wrapped === null && !held.recoveryCopy,
+                    'Le serveur ne garde pas la clé rendue'
+                );
+                check(
+                    await readsWitness(device, await importHeldKey(deviceCrypto, held.held)),
+                    'La clé que le serveur rend n’est pas celle qu’il a reçue'
+                );
             }
         }
     ]

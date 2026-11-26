@@ -7,6 +7,7 @@ import type { Database } from '@/db';
 import type { WrapState } from '@/db/repos/userSecretKeys';
 import type { UserSecretKeyRow } from '@deveye/types';
 import { deriveSessionKey, webCryptoProvider } from '@deveye/types/crypto';
+import { deviceKeys, freshKdf } from './debug/e2e/device';
 import Encryption from './Encryption';
 import { CURRENT_KDF_VERSION, SecretKeyService, WrongSecretError } from './SecretKeyService';
 
@@ -65,7 +66,7 @@ describe('SecretKeyService', () => {
         const { db, calls } = fakeDb();
         const keys = new SecretKeyService(db, crypt);
         const dek = Buffer.alloc(32, 3);
-        const { state } = await keys.prepareWrapWithPassword(dek, 'nouveau-mot-de-passe', 'none', serverRow(1, dek));
+        const state = await keys.prepareWrapWithPassword(dek, 'nouveau-mot-de-passe', 'none', serverRow(1, dek));
         assert.deepEqual(calls, [], 'préparer ne touche pas à la base');
         await keys.rewrapPasswordAndHash(1, state, 'hash');
         assert.deepEqual(calls, ['tx:setWrap', 'tx:updatePasswordHash']);
@@ -75,7 +76,7 @@ describe('SecretKeyService', () => {
         const { db, calls } = fakeDb({ failHash: true });
         const keys = new SecretKeyService(db, crypt);
         const dek = Buffer.alloc(32, 4);
-        const { state } = await keys.prepareWrapWithPassword(dek, 'nouveau-mot-de-passe', 'none', serverRow(1, dek));
+        const state = await keys.prepareWrapWithPassword(dek, 'nouveau-mot-de-passe', 'none', serverRow(1, dek));
         await assert.rejects(keys.rewrapPasswordAndHash(1, state, 'hash'), /indisponible/);
         assert.ok(!calls.some((c) => c.startsWith('outer:')));
     });
@@ -83,19 +84,44 @@ describe('SecretKeyService', () => {
     it('un emballage par mot de passe se rouvre, refuse un mauvais secret, et porte le profil courant', async () => {
         const keys = new SecretKeyService(fakeDb().db, crypt);
         const dek = Buffer.alloc(32, 5);
-        const { state, recoveryCode } = await keys.prepareWrapWithPassword(
-            dek,
-            'un-mot-de-passe',
-            'generate',
-            serverRow(7, dek)
-        );
+        const state = await keys.prepareWrapWithPassword(dek, 'un-mot-de-passe', 'none', serverRow(7, dek));
         assert.equal(state.version, CURRENT_KDF_VERSION);
         const row = rowFrom(7, state);
         assert.ok((await keys.unwrapWithPassword(row, 'un-mot-de-passe')).equals(dek));
-        assert.ok((await keys.unwrapWithRecovery(row, recoveryCode ?? '')).equals(dek));
         await assert.rejects(keys.unwrapWithPassword(row, 'autre'), WrongSecretError);
         assert.equal(keys.needsKdfUpgrade(row), false);
         assert.equal(keys.needsKdfUpgrade({ ...row, version: 1 }), true);
+        assert.equal(keys.recoveryKdfOf(row), null);
+    });
+
+    it('le code de récupération que l’appareil a tiré rouvre la DEK, par la clé de session qu’il en tire', async () => {
+        const keys = new SecretKeyService(fakeDb().db, crypt);
+        const dek = Buffer.alloc(32, 6);
+        const kdf = freshKdf();
+        const code = await deviceKeys('K7H29QXM4ZPTRW8N', kdf);
+        const recovery = {
+            salt: Buffer.from(kdf.salt, 'base64url'),
+            sessionKey: Buffer.from(code.sessionKey, 'base64url')
+        };
+        const salt = Buffer.alloc(16, 2);
+        const row = rowFrom(
+            7,
+            await keys.prepareWrapWithPassword(dek, 'un-mot-de-passe', recovery, serverRow(7, dek), salt)
+        );
+
+        // Le sel du mot de passe est celui que l'appareil a donné : il en tire aussi la clé de ses clés.
+        assert.deepEqual(row.kdf_salt, salt);
+        assert.deepEqual(keys.recoveryKdfOf(row), { scheme: 'session', ...kdf });
+        assert.ok(keys.unwrapWithRecoverySessionKey(row, recovery.sessionKey).equals(dek));
+        assert.throws(() => keys.unwrapWithRecoverySessionKey(row, Buffer.alloc(32, 1)), WrongSecretError);
+        // Le serveur ne connaît pas le code : rien d'autre que cette clé n'ouvre la copie.
+        await assert.rejects(keys.unwrapWithRecovery(row, 'AAAA-AAAA-AAAA-AAAA'), WrongSecretError);
+
+        // Changer de mot de passe garde la copie telle quelle ; la retirer la retire.
+        const kept = rowFrom(7, await keys.prepareWrapWithPassword(dek, 'un-autre', 'keep', row));
+        assert.ok(keys.unwrapWithRecoverySessionKey(kept, recovery.sessionKey).equals(dek));
+        assert.equal(keys.recoveryKdfOf(rowFrom(7, await keys.prepareWrapWithPassword(dek, 'x', 'none', row))), null);
+        assert.equal(keys.recoveryKdfOf(rowFrom(7, keys.serverWrap(7, dek))), null);
     });
 
     /**
@@ -142,7 +168,7 @@ describe('SecretKeyService', () => {
     it('un emballage neuf est sous clé de session, et dit à l’appareil comment la tirer', async () => {
         const keys = new SecretKeyService(fakeDb().db, crypt);
         const dek = Buffer.alloc(32, 9);
-        const { state } = await keys.prepareWrapWithPassword(dek, 'un-mot-de-passe', 'none', serverRow(7, dek));
+        const state = await keys.prepareWrapWithPassword(dek, 'un-mot-de-passe', 'none', serverRow(7, dek));
         const row = rowFrom(7, state);
         const kdf = keys.kdfOf(row);
         assert.equal(kdf?.scheme, 'session');
@@ -188,11 +214,16 @@ describe('SecretKeyService', () => {
         };
 
         assert.deepEqual(keys.kdfOf(legacy), { scheme: 'legacy' });
+        assert.deepEqual(keys.recoveryKdfOf(legacy), { scheme: 'legacy' });
+        assert.throws(
+            () => keys.unwrapWithRecoverySessionKey(legacy, SESSION_KEY),
+            /No recovery code under a session key/
+        );
         assert.equal(keys.needsKdfUpgrade(legacy), true);
         assert.throws(() => keys.unwrapWithSessionKey(legacy, SESSION_KEY), /not wrapped by a session key/);
         assert.ok((await keys.unwrapWithPassword(legacy, PASSWORD)).equals(dek));
 
-        const { state } = await keys.prepareWrapWithPassword(dek, PASSWORD, 'keep', legacy);
+        const state = await keys.prepareWrapWithPassword(dek, PASSWORD, 'keep', legacy);
         const raised = rowFrom(7, state);
         assert.equal(keys.kdfOf(raised)?.scheme, 'session');
         assert.ok((await keys.unwrapWithPassword(raised, PASSWORD)).equals(dek));

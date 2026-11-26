@@ -4,8 +4,10 @@ import type { SecrecyStatus } from '@deveye/types';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import type { sessionKeyOf } from '@/crypto/sessionKey';
-import { ensureUnlocked, getSecrecy, holdForLoginUnlock, UnlockCancelledError } from '@/stores/secrecy';
+import type { AesKey, SecretKeys } from '@deveye/types/crypto';
+
+import type { DeriveKeys } from '@/crypto/deviceKeys';
+import { ensureUnlocked, getSecrecy, holdForLoginUnlock, promptPassword, UnlockCancelledError } from '@/stores/secrecy';
 import { fakeServer, Refusal } from '@/test/fakeServer';
 import SecrecyGate from './SecrecyGate';
 
@@ -19,6 +21,7 @@ const LOCKED: SecrecyStatus = {
     unlocked: false,
     recoveryEnabled: false,
     kdf: { scheme: 'session', salt: 'AAECAwQFBgcICQoLDA0ODw', memoryKiB: 65_536, iterations: 3, parallelism: 1 },
+    recovery: null,
     reAuthInterval: null,
     unlockedUntil: null
 };
@@ -26,13 +29,19 @@ const UNLOCKED: SecrecyStatus = { ...LOCKED, unlocked: true, unlockedUntil: Date
 
 /**
  * La dérivation, de papier : le harnais n'a ni worker ni WebCrypto utilisable,
- * et `crypto/sessionKey.test.ts` tient le vrai calcul. Elle note de quoi la clé
- * a été tirée.
+ * et `crypto/deviceKeys.test.ts` tient le vrai calcul. Elle note de quoi les
+ * clés ont été tirées, et l'onglet note celles qu'on lui a remises.
  */
+const KEK = { provider: 'pure' } as AesKey;
 const derived: [string, string][] = [];
-const derive: typeof sessionKeyOf = (password, kdf) => {
+const derive: DeriveKeys = (password, kdf) => {
     derived.push([password, kdf.salt]);
-    return Promise.resolve(password === PASSWORD ? SESSION_KEY : 'A'.repeat(43));
+    return Promise.resolve({ sessionKey: password === PASSWORD ? SESSION_KEY : 'A'.repeat(43), kek: KEK });
+};
+const kept: [number | null, SecretKeys][] = [];
+const keep = (instanceId: number | null, keys: SecretKeys): Promise<void> => {
+    kept.push([instanceId, keys]);
+    return Promise.resolve();
 };
 
 /** Une session verrouillée, l'invite montée, et une action qui attend le déverrouillage. */
@@ -40,7 +49,7 @@ async function locked(): Promise<{ waiting: Promise<'ouverte' | Error>; field: H
     server.on('secrecy.status', () => ({ status: LOCKED }));
     await server.connect();
     await waitFor(() => assert.equal(getSecrecy().enabled, true));
-    render(<SecrecyGate derive={derive} />);
+    render(<SecrecyGate derive={derive} keep={keep} />);
     const waiting = ensureUnlocked().then(
         () => 'ouverte' as const,
         (error: Error) => error
@@ -69,6 +78,41 @@ test('seule la clé de session part, une fois, et l’invite se ferme sur ce qui
     assert.deepEqual(derived.at(-1), [PASSWORD, 'AAECAwQFBgcICQoLDA0ODw']);
     await waitFor(() => assert.ok(!screen.queryByRole('dialog')));
     assert.equal(getSecrecy().unlocked, true);
+    // L'onglet garde la clé qui ouvre celles du navigateur : elle n'est allée nulle part ailleurs.
+    assert.deepEqual(kept.at(-1), [null, { sessionKey: SESSION_KEY, kek: KEK }]);
+});
+
+test('un onglet à qui manquent ses clés redemande le mot de passe d’une session déjà ouverte', async () => {
+    const user = userEvent.setup();
+    server.on('secrecy.status', () => ({ status: UNLOCKED }));
+    await server.connect();
+    await waitFor(() => assert.equal(getSecrecy().unlocked, true));
+    render(<SecrecyGate derive={derive} keep={keep} />);
+    server.on('secrecy.unlock', () => ({ status: UNLOCKED }));
+    const before = kept.length;
+
+    const asked = promptPassword();
+    await user.type(await screen.findByPlaceholderText('Mot de passe'), `${PASSWORD}{Enter}`);
+    await asked;
+
+    assert.deepEqual(server.calls('secrecy.unlock'), [{ sessionKey: SESSION_KEY }]);
+    assert.equal(kept.length, before + 1);
+    await waitFor(() => assert.ok(!screen.queryByRole('dialog')));
+});
+
+test('des clés du navigateur qui ne s’ouvrent pas ne retiennent pas la session', async () => {
+    const user = userEvent.setup();
+    server.on('secrecy.status', () => ({ status: LOCKED }));
+    await server.connect();
+    await waitFor(() => assert.equal(getSecrecy().enabled, true));
+    render(<SecrecyGate derive={derive} keep={() => Promise.reject(new Error('instance déconnectée'))} />);
+    const waiting = ensureUnlocked();
+    server.on('secrecy.unlock', () => ({ status: UNLOCKED }));
+
+    await user.type(await screen.findByPlaceholderText('Mot de passe'), `${PASSWORD}{Enter}`);
+
+    await waiting;
+    assert.equal(getSecrecy().unlocked, true);
 });
 
 test('un mot de passe refusé s’efface du champ, et l’invite reste ouverte', async () => {
@@ -96,7 +140,7 @@ test('ce qui demande l’étage gardé pendant le déverrouillage de la connexio
     server.on('secrecy.status', () => ({ status }));
     await server.connect();
     await waitFor(() => assert.equal(getSecrecy().enabled, true));
-    render(<SecrecyGate derive={derive} />);
+    render(<SecrecyGate derive={derive} keep={keep} />);
 
     // La connexion vient d'aboutir : le navigateur déverrouille de lui-même.
     let done!: () => void;
@@ -117,7 +161,7 @@ test('si ce déverrouillage échoue, l’invite reprend la main', async () => {
     server.on('secrecy.status', () => ({ status: LOCKED }));
     await server.connect();
     await waitFor(() => assert.equal(getSecrecy().enabled, true));
-    render(<SecrecyGate derive={derive} />);
+    render(<SecrecyGate derive={derive} keep={keep} />);
 
     holdForLoginUnlock(Promise.reject(new Error('worker indisponible')));
     const waiting = ensureUnlocked().catch((error: Error) => error);
@@ -127,19 +171,24 @@ test('si ce déverrouillage échoue, l’invite reprend la main', async () => {
     assert.ok((await waiting) instanceof UnlockCancelledError);
 });
 
-test('un compte d’avant la clé de session envoie son mot de passe, pour la dernière fois', async () => {
+test('un compte d’avant la clé de session envoie son mot de passe une dernière fois, puis la clé du compte monté', async () => {
     const user = userEvent.setup();
-    server.on('secrecy.status', () => ({ status: { ...LOCKED, kdf: { scheme: 'legacy' } } }));
+    let status: SecrecyStatus = { ...LOCKED, kdf: { scheme: 'legacy' } };
+    server.on('secrecy.status', () => ({ status }));
     await server.connect();
     await waitFor(() => assert.equal(getSecrecy().enabled, true));
-    render(<SecrecyGate derive={derive} />);
+    render(<SecrecyGate derive={derive} keep={keep} />);
     const waiting = ensureUnlocked();
-    server.on('secrecy.unlock', () => ({ status: UNLOCKED }));
+    server.on('secrecy.unlock', () => {
+        status = UNLOCKED;
+        return { status };
+    });
 
     await user.type(await screen.findByPlaceholderText('Mot de passe'), `${PASSWORD}{Enter}`);
 
     await waiting;
-    assert.deepEqual(server.calls('secrecy.unlock'), [{ password: PASSWORD }]);
+    assert.deepEqual(server.calls('secrecy.unlock'), [{ password: PASSWORD }, { sessionKey: SESSION_KEY }]);
+    assert.deepEqual(kept.at(-1), [null, { sessionKey: SESSION_KEY, kek: KEK }]);
 });
 
 test('une panne du serveur efface aussi le champ, sans accuser le mot de passe', async () => {

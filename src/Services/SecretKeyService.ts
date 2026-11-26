@@ -38,6 +38,20 @@ const hkdf = webCryptoProvider();
 const DEK_BYTES = 32;
 const SALT_BYTES = 16;
 
+/** Ce que le serveur reçoit d'un code de récupération : le sel sous lequel l'appareil l'a étiré, et la clé de session qui en sort. */
+export interface RecoveryInput {
+    salt: Buffer;
+    sessionKey: Buffer;
+}
+
+type RecoveryState = Pick<WrapState, 'recoveryWrapped' | 'recoverySalt' | 'recoveryVersion'>;
+
+const NO_RECOVERY: RecoveryState = {
+    recoveryWrapped: null,
+    recoverySalt: null,
+    recoveryVersion: CURRENT_KDF_VERSION
+};
+
 /** Raw error thrown when a password/recovery code fails to unwrap the DEK. */
 export class WrongSecretError extends Error {
     constructor() {
@@ -214,7 +228,35 @@ export class SecretKeyService {
         return dek;
     }
 
-    /** Unwrap the DEK with a recovery code. Throws {@link WrongSecretError}. */
+    /** Comme {@link kdfOf}, pour le code de récupération. `null` : le compte n'en a pas. */
+    recoveryKdfOf(row: UserSecretKeyRow): SecrecyKdf | null {
+        if (row.wrap_mode !== 'password' || !row.recovery_wrapped || !row.recovery_salt) return null;
+        const profile = KDF_VERSIONS[row.recovery_version];
+        if (!profile?.session) return { scheme: 'legacy' };
+        return {
+            scheme: 'session',
+            salt: Buffer.from(row.recovery_salt).toString('base64url'),
+            memoryKiB: profile.argon2.memoryKiB,
+            iterations: profile.argon2.iterations,
+            parallelism: profile.argon2.parallelism
+        };
+    }
+
+    /** Unwrap the DEK with the session key a device derived from the recovery code. Throws {@link WrongSecretError}. */
+    unwrapWithRecoverySessionKey(row: UserSecretKeyRow, sessionKey: Buffer): Buffer {
+        if (this.recoveryKdfOf(row)?.scheme !== 'session' || !row.recovery_wrapped) {
+            throw new Error('No recovery code under a session key');
+        }
+        if (sessionKey.length !== DEK_BYTES || sessionKey.every((b) => b === 0)) throw new WrongSecretError();
+        const dek = Encryption.decryptWithKeyRaw(sessionKey, row.recovery_wrapped);
+        if (!dek) throw new WrongSecretError();
+        return dek;
+    }
+
+    /**
+     * Unwrap the DEK with a recovery code the server stretches itself: the only
+     * way for a code it drew, before devices drew their own. Throws {@link WrongSecretError}.
+     */
     async unwrapWithRecovery(row: UserSecretKeyRow, recoveryCode: string): Promise<Buffer> {
         if (!row.recovery_wrapped || !row.recovery_salt) {
             throw new Error('No recovery code configured');
@@ -242,18 +284,23 @@ export class SecretKeyService {
     }
 
     /**
-     * The Argon2 work of a password (re-)wrap, without touching the database:
-     * what {@link wrapWithPassword} and {@link rewrapPasswordAndHash} then
-     * write. Optionally (re)generate a recovery code, returned in clear once;
-     * `'keep'` carries the existing recovery copy over unchanged.
+     * Le travail d'un (ré-)emballage par mot de passe, sans toucher la base.
+     *
+     * `salt` : celui que l'appareil a tiré pour ce mot de passe, et sous lequel
+     * il dérive aussi la clé de ses clés de navigateur. Tiré ici seulement
+     * quand aucun appareil n'en dépend encore : la montée d'une ligne d'avant.
+     *
+     * `recovery` : `keep` reconduit la copie de récupération telle quelle,
+     * `none` la retire, sinon elle se refait sous la clé de session du code que
+     * l'appareil vient de tirer.
      */
     async prepareWrapWithPassword(
         dek: Buffer,
         password: string,
-        recovery: 'generate' | 'keep' | 'none',
-        existing: UserSecretKeyRow
-    ): Promise<{ state: WrapState; recoveryCode?: string }> {
-        const salt = crypto.randomBytes(SALT_BYTES);
+        recovery: RecoveryInput | 'keep' | 'none',
+        existing: UserSecretKeyRow,
+        salt: Buffer = crypto.randomBytes(SALT_BYTES)
+    ): Promise<WrapState> {
         const key = await this.deriveKey(password, salt, CURRENT_KDF_VERSION);
         let dekWrapped: string;
         try {
@@ -261,80 +308,64 @@ export class SecretKeyService {
         } finally {
             key.fill(0);
         }
-
-        let recoveryWrapped: string | null = null;
-        let recoverySalt: Buffer | null = null;
-        let recoveryVersion = CURRENT_KDF_VERSION;
-        let recoveryCode: string | undefined;
-
-        if (recovery === 'generate') {
-            recoveryCode = generateRecoveryCode();
-            recoverySalt = crypto.randomBytes(SALT_BYTES);
-            const recKey = await this.deriveKey(normalizeRecoveryCode(recoveryCode), recoverySalt, CURRENT_KDF_VERSION);
-            try {
-                recoveryWrapped = Encryption.encryptWithKey(recKey, dek);
-            } finally {
-                recKey.fill(0);
-            }
-        } else if (recovery === 'keep') {
-            recoveryWrapped = existing.recovery_wrapped;
-            recoverySalt = existing.recovery_salt ? Buffer.from(existing.recovery_salt) : null;
-            recoveryVersion = existing.recovery_version;
-        }
-
-        const state: WrapState = {
-            dekWrapped,
-            wrapMode: 'password',
-            kdfSalt: salt,
-            version: CURRENT_KDF_VERSION,
-            recoveryWrapped,
-            recoverySalt,
-            recoveryVersion
-        };
-        return { state, recoveryCode };
+        const kept =
+            recovery === 'keep'
+                ? {
+                      recoveryWrapped: existing.recovery_wrapped,
+                      recoverySalt: existing.recovery_salt ? Buffer.from(existing.recovery_salt) : null,
+                      recoveryVersion: existing.recovery_version
+                  }
+                : recovery === 'none'
+                  ? NO_RECOVERY
+                  : this.recoveryWrap(dek, recovery);
+        return { dekWrapped, wrapMode: 'password', kdfSalt: salt, version: CURRENT_KDF_VERSION, ...kept };
     }
 
-    /**
-     * Re-wrap the DEK with the user's password (enable, recovery-code renewal,
-     * KDF upgrade). Optionally (re)generate a recovery code, returned in clear
-     * once. `'keep'` preserves the existing recovery copy unchanged.
-     */
-    async wrapWithPassword(
-        userId: number,
-        dek: Buffer,
-        password: string,
-        recovery: 'generate' | 'keep' | 'none',
-        existing: UserSecretKeyRow
-    ): Promise<{ recoveryCode?: string }> {
-        const { state, recoveryCode } = await this.prepareWrapWithPassword(dek, password, recovery, existing);
-        await this.db.userSecretKeys.setWrap(userId, state);
-        return { recoveryCode };
+    /** La copie de la DEK sous la clé de session d'un code de récupération. */
+    recoveryWrap(dek: Buffer, recovery: RecoveryInput): RecoveryState {
+        return {
+            recoveryWrapped: Encryption.encryptWithKey(recovery.sessionKey, dek),
+            recoverySalt: recovery.salt,
+            recoveryVersion: CURRENT_KDF_VERSION
+        };
+    }
+
+    /** Une ligne d'avant la clé de session y monte, le mot de passe en main, sans toucher à son code de récupération. */
+    async upgradeWrap(userId: number, dek: Buffer, password: string, existing: UserSecretKeyRow): Promise<void> {
+        await this.db.userSecretKeys.setWrap(
+            userId,
+            await this.prepareWrapWithPassword(dek, password, 'keep', existing)
+        );
     }
 
     /**
      * A password change: the new wrap and the new account hash land in one
-     * transaction. Written apart, a failure between the two would leave a DEK
-     * only the new password opens behind a login only the old one passes.
+     * transaction, with whatever `also` writes (the client keys under the new
+     * password). Written apart, a failure in between would leave a DEK only the
+     * new password opens behind a login only the old one passes.
      */
-    async rewrapPasswordAndHash(userId: number, state: WrapState, passwordHash: string): Promise<void> {
+    async rewrapPasswordAndHash(
+        userId: number,
+        state: WrapState,
+        passwordHash: string,
+        also?: (tx: Database) => Promise<void>
+    ): Promise<void> {
         await this.db.transaction(async (tx) => {
             await tx.userSecretKeys.setWrap(userId, state);
             await tx.users.updatePasswordHash(userId, passwordHash);
+            await also?.(tx);
         });
     }
 
-    /** Re-wrap the DEK with the server key (disable). Clears recovery material. */
-    async wrapWithServer(userId: number, dek: Buffer): Promise<void> {
-        const state: WrapState = {
+    /** L'emballage d'une DEK par la clé serveur : le chiffrement par mot de passe s'arrête, le code de récupération avec. */
+    serverWrap(userId: number, dek: Buffer): WrapState {
+        return {
             dekWrapped: this.crypt.sealFor('user-dek', dek, userDekContext(userId)),
             wrapMode: 'server',
             kdfSalt: null,
             version: CURRENT_KDF_VERSION,
-            recoveryWrapped: null,
-            recoverySalt: null,
-            recoveryVersion: CURRENT_KDF_VERSION
+            ...NO_RECOVERY
         };
-        await this.db.userSecretKeys.setWrap(userId, state);
     }
 
     /** DEK read/write codec, keyed by the resolved DEK. */
@@ -350,20 +381,6 @@ export class SecretKeyService {
     static modeEnabled(mode: SecrecyWrapMode): boolean {
         return mode === 'password';
     }
-}
-
-/** Human-friendly recovery code, e.g. `K7H2-9QXM-4ZPT-RW8N`. */
-function generateRecoveryCode(): string {
-    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no ambiguous 0/O/1/I
-    const groups: string[] = [];
-    for (let g = 0; g < 4; g++) {
-        let chunk = '';
-        for (let i = 0; i < 4; i++) {
-            chunk += alphabet[crypto.randomInt(alphabet.length)];
-        }
-        groups.push(chunk);
-    }
-    return groups.join('-');
 }
 
 /** Canonicalize a recovery code so display formatting doesn't affect the KDF. */

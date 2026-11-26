@@ -2767,6 +2767,20 @@ CREATE TABLE `user_2fa_backup_codes` (
   CONSTRAINT `fk_2fa_backup_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE `user_client_keys` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `user_id` int NOT NULL,
+  `kid` int unsigned NOT NULL,
+  `state` varchar(8) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'current',
+  `wrapped` varchar(128) COLLATE utf8mb4_general_ci DEFAULT NULL,
+  `recovery_wrapped` varchar(128) COLLATE utf8mb4_general_ci DEFAULT NULL,
+  `escrow` text COLLATE utf8mb4_general_ci,
+  `created` bigint NOT NULL DEFAULT (unix_timestamp()),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_user_client_keys` (`user_id`,`kid`),
+  CONSTRAINT `fk_user_client_keys_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE `user_hidden_notices` (
   `user_id` int NOT NULL,
   `workspace_id` int NOT NULL,
@@ -2860,6 +2874,18 @@ CREATE TABLE `weather_provider_keys` (
   `created` bigint NOT NULL DEFAULT (unix_timestamp()),
   PRIMARY KEY (`workspace_id`,`provider`),
   CONSTRAINT `fk_weatherkey_workspace` FOREIGN KEY (`workspace_id`) REFERENCES `workspaces` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `workspace_client_keys` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `workspace_id` int NOT NULL,
+  `kid` int unsigned NOT NULL,
+  `state` varchar(8) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'current',
+  `escrow` text COLLATE utf8mb4_general_ci,
+  `created` bigint NOT NULL DEFAULT (unix_timestamp()),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_workspace_client_keys` (`workspace_id`,`kid`),
+  CONSTRAINT `fk_workspace_client_keys_ws` FOREIGN KEY (`workspace_id`) REFERENCES `workspaces` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 CREATE TABLE `workspace_invitations` (
