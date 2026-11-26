@@ -379,6 +379,10 @@ Application directe des deux étages ci-dessus (`features/notes/src/server/handl
       jusqu'à ce que le dernier compte d'avant se soit connecté, un mot de
       passe mal tapé part lui aussi, comme avant ce changement. Un compte
       qui ne revient jamais garde donc ce repli ouvert pour toute l'instance.
+      La page Utilisateurs, réservée aux administrateurs, dit combien de
+      comptes il reste et lesquels (`authMigration`,
+      `client/src/Features/Users/authMigration.ts`) : à zéro, ce repli ne
+      sert plus à personne.
 - **Les confirmations par mot de passe**, pour un geste qu'une session volée
   ne doit pas faire seule (poser ou retirer la 2FA et les codes de connexion,
   changer de mot de passe, activer le chiffrement, exporter ou supprimer le

@@ -242,6 +242,21 @@
     color: var(--accent);
 }
 
+/* Un état passager du compte, que la page signale sans le mettre en avant. */
+.mutedTag {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.note {
+    margin: 0;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
 /* Un compte suspendu reste lisible, mais visiblement en retrait. */
 .suspended {
     opacity: 0.55;

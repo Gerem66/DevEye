@@ -226,10 +226,11 @@ export function usersRepo(pool: Q): UsersRepo {
                 last_login: number;
                 created: number;
                 e2e_run: string | null;
+                auth_scheme: 'password' | 'key';
             }>(
                 `SELECT u.id, u.username, u.email, u.avatar, u.role, u.status,
                         (SELECT COUNT(*) FROM workspace_members m WHERE m.user_id = u.id) AS workspace_count,
-                        u.last_login, u.created, u.e2e_run
+                        u.last_login, u.created, u.e2e_run, u.auth_scheme
                  FROM users u ORDER BY u.created ASC`
             );
             return r.rows.map((x) => ({
@@ -242,7 +243,8 @@ export function usersRepo(pool: Q): UsersRepo {
                 workspaceCount: Number(x.workspace_count),
                 lastLogin: Number(x.last_login),
                 created: Number(x.created),
-                test: x.e2e_run !== null
+                test: x.e2e_run !== null,
+                authScheme: x.auth_scheme
             }));
         },
         async listAdminIds() {

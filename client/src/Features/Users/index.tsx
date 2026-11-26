@@ -9,6 +9,7 @@ import { StatusBadge } from '@/Components/StatusBadge';
 import { useAuth } from '@/auth/AuthProvider';
 import { avatarSrc } from '@/Features/Profile/avatar';
 import { useResourceVersion } from '@/stores/invalidation';
+import { authMigration } from './authMigration';
 import styles from './Users.module.css';
 
 /** Date lisible, ou « jamais » pour un compte qui ne s'est pas encore connecté. */
@@ -87,6 +88,7 @@ export default function FeatureUsers() {
             <div className={styles.sections}>
                 <section className={styles.section}>
                     <span className={styles.sectionLabel}>Comptes ({users.length})</span>
+                    {!loading && users.length > 0 && <p className={styles.note}>{authMigration(users).text}</p>}
                     <div className={styles.card}>
                         {loading ? (
                             <p className={styles.empty}>Chargement…</p>
@@ -108,6 +110,14 @@ export default function FeatureUsers() {
                                                         title='Un compte d’essai de la page Tests et débogage, supprimé à la fin de l’essai'
                                                     >
                                                         essai
+                                                    </span>
+                                                )}
+                                                {u.authScheme === 'password' && (
+                                                    <span
+                                                        className={styles.mutedTag}
+                                                        title='Ce compte ne s’est pas connecté depuis que la connexion n’envoie plus le mot de passe'
+                                                    >
+                                                        ancienne connexion
                                                     </span>
                                                 )}
                                             </span>
