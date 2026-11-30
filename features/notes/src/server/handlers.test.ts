@@ -18,9 +18,9 @@ import {
     notesReorder,
     notesRestore
 } from '../contracts/commands';
-import type { NoteBlock, NoteFolderRow, NoteRow } from '../contracts/domain';
+import { NOTE_CONTENT_MAX_CHARS, type NoteBlock, type NoteFolderRow, type NoteRow } from '../contracts/domain';
 import { FeatureError, type SdkFeatureContext } from '@deveye/types/sdk/server';
-import { createTestContext, type TestContext } from '@deveye/types/sdk/testing';
+import { createTestContext, paperCell, type TestContext } from '@deveye/types/sdk/testing';
 
 import { notesHandlers } from './handlers';
 import { serverEntry } from './index';
@@ -31,11 +31,10 @@ import type { NotesRepo } from './repo';
  * règle des espaces, le deux temps de la suppression, le rangement des
  * dossiers, le partage inter-espaces et les restrictions par élément.
  *
- * Le verrou se teste par `unlocked: false` : le harnais répond alors non à
- * `secrecy.isUnlocked()` ET scelle son cipher `'session'` (`decrypt` lève
- * `locked`, `tryDecrypt` rend `null`), parce que c'est le cipher, et non une
- * garde, qui refuse `notes.get` sur une note privée scellée. L'étage ouvert
- * reste l'identité.
+ * Une note privée arrive scellée par le navigateur : ici une cellule de
+ * papier du harnais (`paperCell`), que le serveur range sans l'ouvrir. Le
+ * verrou se teste par `unlocked: false` : le harnais répond alors non à
+ * `secrecy.isUnlocked()`. L'étage ouvert reste l'identité.
  */
 
 /** Le handler d'un contrat, typé par ce contrat (le registre est hétérogène). */
@@ -225,11 +224,29 @@ function spyCipherFor(ctx: TestContext<NotesRepo>): number[] {
 const text = (t: string): NoteBlock => ({ type: 'text', text: t });
 const check = (t: string, done: boolean): NoteBlock => ({ type: 'check', text: t, done });
 
-const DRAFT = { title: 'Courses', folderId: null, blocks: [text('Lait'), check('Pain', true)], private: false };
-const PRIVATE_DRAFT = { ...DRAFT, title: 'Journal', blocks: [text('Secret')], private: true };
+const DRAFT = {
+    title: 'Courses',
+    folderId: null,
+    blocks: [text('Lait'), check('Pain', true)],
+    private: false as const
+};
+const SECRET = JSON.stringify({ title: 'Journal', blocks: [text('Secret')] });
+const PRIVATE_DRAFT = { folderId: null, private: true as const, sealed: paperCell(SECRET) };
+
+/** Une note ordinaire dans une réponse : le test échoue si le serveur a rendu une cellule. */
+function opened<T extends { private: boolean }>(note: T | undefined): Extract<T, { private: false }> {
+    assert.equal(note?.private, false);
+    return note as Extract<T, { private: false }>;
+}
+
+/** La cellule d'une note privée dans une réponse. */
+function sealedOf<T extends { private: boolean }>(note: T | undefined): Extract<T, { private: true }> {
+    assert.equal(note?.private, true);
+    return note as Extract<T, { private: true }>;
+}
 
 describe('notes.list', () => {
-    it('masque une note privée quand la session est scellée, et la révèle déverrouillée', async () => {
+    it('ne rend d’une note privée que sa cellule, et rien tant que la session est verrouillée', async () => {
         const repo = fakeRepo();
         const open = createTestContext({ repo });
         await handlerFor(notesAdd)(open, { note: DRAFT });
@@ -238,27 +255,34 @@ describe('notes.list', () => {
         const locked = createTestContext({ repo, unlocked: false });
         const listed = await handlerFor(notesList)(locked, {});
         assert.equal(listed.notes.length, 2);
-        const masked = listed.notes.find((n) => n.id === added.note.id);
-        assert.ok(masked);
-        assert.equal(masked.masked, true);
-        assert.equal(masked.private, true);
-        assert.equal(masked.title, '');
-        assert.equal(masked.preview, undefined);
-        assert.equal(masked.checkTotal, 0);
-        // Rien du corps ne sort : ni dans le résumé, ni ailleurs dans la réponse.
-        assert.ok(!JSON.stringify(listed).includes('Secret'));
-        assert.ok(!JSON.stringify(listed).includes('Journal'));
+        const masked = sealedOf(listed.notes.find((n) => n.id === added.note.id));
+        assert.deepEqual([masked.sealed, masked.locked], [null, true]);
+        // Pas même la cellule ne sort d'une session verrouillée.
+        assert.ok(!JSON.stringify(listed).includes(PRIVATE_DRAFT.sealed));
         // La note ordinaire, elle, se lit normalement, avec ses cases.
-        const clear = listed.notes.find((n) => n.id !== added.note.id);
-        assert.equal(clear?.title, 'Courses');
-        assert.equal(clear?.preview, 'Lait');
-        assert.deepEqual([clear?.checkTotal, clear?.checkDone], [1, 1]);
+        const clear = opened(listed.notes.find((n) => n.id !== added.note.id));
+        assert.equal(clear.title, 'Courses');
+        assert.equal(clear.preview, 'Lait');
+        assert.deepEqual([clear.checkTotal, clear.checkDone], [1, 1]);
 
+        // Déverrouillée, la cellule part telle qu'elle a été rangée : le
+        // serveur n'en tire ni titre ni aperçu.
         const revealed = await handlerFor(notesList)(open, {});
-        const shown = revealed.notes.find((n) => n.id === added.note.id);
-        assert.equal(shown?.masked, false);
-        assert.equal(shown?.title, 'Journal');
-        assert.equal(shown?.preview, 'Secret');
+        const shown = sealedOf(revealed.notes.find((n) => n.id === added.note.id));
+        assert.deepEqual([shown.sealed, shown.locked], [PRIVATE_DRAFT.sealed, false]);
+        assert.ok(!('title' in shown) && !('preview' in shown));
+    });
+
+    it('dit en attente une note privée restée sous l’étage du serveur', async () => {
+        const repo = fakeRepo();
+        const ctx = createTestContext({ repo });
+        const added = await handlerFor(notesAdd)(ctx, { note: PRIVATE_DRAFT });
+        repo.notes[0].content = 'blob de l’ancien étage';
+
+        const listed = sealedOf((await handlerFor(notesList)(ctx, {})).notes[0]);
+        assert.deepEqual([listed.sealed, listed.locked], [null, false]);
+        const read = await handlerFor(notesGet)(ctx, { noteId: added.note.id });
+        assert.equal(sealedOf(read.note).sealed, null);
     });
 
     it("sépare l'actif de l'archive, l'archive du plus récent au plus ancien", async () => {
@@ -275,12 +299,12 @@ describe('notes.list', () => {
 
         const active = await handlerFor(notesList)(ctx, {});
         assert.deepEqual(
-            active.notes.map((n) => n.title),
+            active.notes.map((n) => opened(n).title),
             ['C']
         );
         const archived = await handlerFor(notesList)(ctx, { archived: true });
         assert.deepEqual(
-            archived.notes.map((n) => n.title),
+            archived.notes.map((n) => opened(n).title),
             ['B', 'A']
         );
         assert.ok(archived.notes.every((n) => n.archivedAt !== null));
@@ -304,7 +328,7 @@ describe('notes.count', () => {
 });
 
 describe('le verrou', () => {
-    it('répond `locked` à notes.get sur une note privée scellée, jamais sur une ordinaire', async () => {
+    it('répond `locked` à notes.get sur une note privée, jamais sur une ordinaire', async () => {
         const repo = fakeRepo();
         const open = createTestContext({ repo });
         const clear = await handlerFor(notesAdd)(open, { note: DRAFT });
@@ -313,14 +337,29 @@ describe('le verrou', () => {
         const locked = createTestContext({ repo, unlocked: false });
         await assert.rejects(handlerFor(notesGet)(locked, { noteId: secret.note.id }), isLocked);
         const read = await handlerFor(notesGet)(locked, { noteId: clear.note.id });
-        assert.equal(read.note.title, 'Courses');
+        assert.equal(opened(read.note).title, 'Courses');
+
+        // Déverrouillée, elle revient par sa cellule, sans rien d'ouvert.
+        const sealed = await handlerFor(notesGet)(open, { noteId: secret.note.id });
+        assert.equal(sealedOf(sealed.note).sealed, PRIVATE_DRAFT.sealed);
+    });
+
+    it('refuse d’écrire une note privée session verrouillée, à la création comme à la bascule', async () => {
+        const repo = fakeRepo();
+        const open = createTestContext({ repo });
+        const clear = await handlerFor(notesAdd)(open, { note: DRAFT });
+
+        const locked = createTestContext({ repo, unlocked: false });
+        await assert.rejects(handlerFor(notesAdd)(locked, { note: PRIVATE_DRAFT }), isLocked);
+        await assert.rejects(handlerFor(notesEdit)(locked, { noteId: clear.note.id, note: PRIVATE_DRAFT }), isLocked);
+        assert.deepEqual([repo.notes.length, repo.notes[0].is_private], [1, 0]);
     });
 
     it("refuse d'éditer, d'archiver, de restaurer ou de détruire une note privée qu'elle ne voit pas", async () => {
         const repo = fakeRepo();
         const open = createTestContext({ repo });
         const secret = await handlerFor(notesAdd)(open, { note: PRIVATE_DRAFT });
-        const gone = await handlerFor(notesAdd)(open, { note: { ...PRIVATE_DRAFT, title: 'Archivée' } });
+        const gone = await handlerFor(notesAdd)(open, { note: PRIVATE_DRAFT });
         await handlerFor(notesArchive)(open, { noteId: gone.note.id });
 
         // La garde seule, sans cipher scellé : c'est elle qui protège ces
@@ -357,19 +396,59 @@ describe('la règle des espaces', () => {
 
         const added = await handlerFor(notesAdd)(shared, { note: DRAFT });
         await assert.rejects(
-            handlerFor(notesEdit)(shared, { noteId: added.note.id, note: { ...DRAFT, private: true } }),
+            handlerFor(notesEdit)(shared, { noteId: added.note.id, note: PRIVATE_DRAFT }),
             isCode('validation')
         );
         assert.equal(repo.notes[0].is_private, 0);
 
-        // Dans l'espace personnel, la même bascule passe et re-chiffre à l'étage de session.
+        // Dans l'espace personnel, la même bascule passe : la cellule est rangée telle quelle.
         const personal = createTestContext({ repo });
-        const flipped = await handlerFor(notesEdit)(personal, {
-            noteId: added.note.id,
-            note: { ...DRAFT, private: true }
-        });
+        const flipped = await handlerFor(notesEdit)(personal, { noteId: added.note.id, note: PRIVATE_DRAFT });
         assert.equal(flipped.note.private, true);
-        assert.equal(repo.notes[0].is_private, 1);
+        assert.deepEqual([repo.notes[0].is_private, repo.notes[0].content], [1, PRIVATE_DRAFT.sealed]);
+    });
+});
+
+describe('une note privée', () => {
+    it('n’est rangée que sous la clé courante du navigateur', async () => {
+        const repo = fakeRepo();
+        const ctx = createTestContext({ repo, clientKid: 2 });
+        // Scellée sous une clé retirée depuis : le navigateur relit ses clés et rescelle.
+        await assert.rejects(handlerFor(notesAdd)(ctx, { note: PRIVATE_DRAFT }), isCode('conflict'));
+        await assert.rejects(
+            handlerFor(notesAdd)(ctx, { note: { ...PRIVATE_DRAFT, sealed: SECRET } }),
+            isCode('validation')
+        );
+        assert.equal(repo.notes.length, 0);
+
+        const fresh = paperCell(SECRET, 2);
+        const added = await handlerFor(notesAdd)(ctx, { note: { ...PRIVATE_DRAFT, sealed: fresh } });
+        assert.equal(sealedOf(added.note).sealed, fresh);
+        assert.equal(repo.notes[0].content, fresh);
+        assert.equal(ctx.recorded.audits.at(-1)?.action, 'note.create');
+    });
+
+    it('redevient ordinaire quand son contenu repart en clair : le serveur le chiffre sous la clé de l’espace', async () => {
+        const repo = fakeRepo();
+        const ctx = createTestContext({ repo });
+        const added = await handlerFor(notesAdd)(ctx, { note: PRIVATE_DRAFT });
+
+        const back = await handlerFor(notesEdit)(ctx, { noteId: added.note.id, note: { ...DRAFT, title: 'Journal' } });
+        assert.equal(opened(back.note).title, 'Journal');
+        assert.equal(repo.notes[0].is_private, 0);
+        assert.deepEqual(JSON.parse(repo.notes[0].content), { title: 'Journal', blocks: DRAFT.blocks });
+    });
+
+    it('refuse un contenu que la ligne ne rangerait pas, ordinaire ou privé', async () => {
+        const repo = fakeRepo();
+        const ctx = createTestContext({ repo });
+        const long = text('x'.repeat(NOTE_CONTENT_MAX_CHARS));
+        await assert.rejects(handlerFor(notesAdd)(ctx, { note: { ...DRAFT, blocks: [long] } }), isCode('validation'));
+        await assert.rejects(
+            handlerFor(notesAdd)(ctx, { note: { ...PRIVATE_DRAFT, sealed: paperCell(JSON.stringify(long)) } }),
+            isCode('validation')
+        );
+        assert.equal(repo.notes.length, 0);
     });
 });
 
@@ -391,14 +470,14 @@ describe('notes.add / notes.get / notes.edit', () => {
         assert.equal(ctx.recorded.audits.at(-1)?.action, 'note.create');
 
         const read = await handlerFor(notesGet)(ctx, { noteId: added.note.id });
-        assert.deepEqual(read.note.blocks, DRAFT.blocks);
+        assert.deepEqual(opened(read.note).blocks, DRAFT.blocks);
         await assert.rejects(handlerFor(notesGet)(ctx, { noteId: 99 }), isCode('not_found'));
 
         const edited = await handlerFor(notesEdit)(ctx, {
             noteId: added.note.id,
             note: { ...DRAFT, title: 'Courses du samedi', folderId: null }
         });
-        assert.equal(edited.note.title, 'Courses du samedi');
+        assert.equal(opened(edited.note).title, 'Courses du samedi');
         assert.equal(edited.note.folderId, null);
         assert.equal(ctx.recorded.audits.at(-1)?.action, 'note.edit');
 
@@ -428,7 +507,7 @@ describe('archive puis suppression', () => {
         assert.equal(ctx.recorded.audits.at(-1)?.action, 'note.restore');
         const active = await handlerFor(notesList)(ctx, {});
         assert.deepEqual(
-            active.notes.map((n) => n.title),
+            active.notes.map((n) => opened(n).title),
             ['Seconde', 'Première']
         );
         assert.ok(
@@ -561,7 +640,7 @@ describe('les restrictions par élément', () => {
         });
         const listed = await handlerFor(notesList)(member, {});
         assert.deepEqual(
-            listed.notes.map((n) => n.title),
+            listed.notes.map((n) => opened(n).title),
             ['A', 'Lecture']
         );
         assert.deepEqual(await handlerFor(notesCount)(member, {}), { count: 2 });
@@ -569,7 +648,7 @@ describe('les restrictions par élément', () => {
 
         // Lecture seule : se lit, ne s'édite ni ne s'archive.
         const read = await handlerFor(notesGet)(member, { noteId: readOnly.note.id });
-        assert.equal(read.note.title, 'Lecture');
+        assert.equal(opened(read.note).title, 'Lecture');
         await assert.rejects(
             handlerFor(notesEdit)(member, { noteId: readOnly.note.id, note: DRAFT }),
             isCode('forbidden')
@@ -605,7 +684,7 @@ describe('le partage inter-espaces', () => {
 
         const listed = await handlerFor(notesList)(window, {});
         assert.deepEqual(
-            listed.notes.map((n) => [n.title, n.foreign, n.folderId]),
+            listed.notes.map((n) => [opened(n).title, n.foreign, n.folderId]),
             [
                 ['Partagée', true, null],
                 ['Locale', false, null]
@@ -618,7 +697,7 @@ describe('le partage inter-espaces', () => {
         assert.deepEqual(await handlerFor(notesCount)(window, {}), { count: 2 });
 
         const read = await handlerFor(notesGet)(window, { noteId: 1 });
-        assert.deepEqual([read.note.foreign, read.note.folderId, read.note.title], [true, null, 'Partagée']);
+        assert.deepEqual([read.note.foreign, read.note.folderId, opened(read.note).title], [true, null, 'Partagée']);
     });
 
     it('réécrit, archive et restaure une projection chez elle, sous son codec, sans toucher à son dossier', async () => {
@@ -630,7 +709,7 @@ describe('le partage inter-espaces', () => {
             note: { ...DRAFT, title: 'Partagée, relue', folderId: null }
         });
         assert.deepEqual(
-            [edited.note.title, edited.note.foreign, edited.note.folderId],
+            [opened(edited.note).title, edited.note.foreign, edited.note.folderId],
             ['Partagée, relue', true, null]
         );
         assert.ok(asked.includes(1));
@@ -660,10 +739,7 @@ describe('le partage inter-espaces', () => {
             handlerFor(notesEdit)(window, { noteId: 1, note: { ...DRAFT, folderId: local.folder.id } }),
             isCode('validation')
         );
-        await assert.rejects(
-            handlerFor(notesEdit)(window, { noteId: 1, note: { ...DRAFT, private: true } }),
-            isCode('validation')
-        );
+        await assert.rejects(handlerFor(notesEdit)(window, { noteId: 1, note: PRIVATE_DRAFT }), isCode('validation'));
         await assert.rejects(
             handlerFor(notesReorder)(window, { folderId: null, noteIds: [1, mine.note.id] }),
             isCode('validation')
@@ -696,11 +772,11 @@ describe('le partage inter-espaces', () => {
 
         // La bascule : le ménage est demandé à l'app, une seule fois, et
         // seulement pour une note qui n'était pas privée.
-        await handlerFor(notesEdit)(home, { noteId: 1, note: { ...DRAFT, private: true } });
+        await handlerFor(notesEdit)(home, { noteId: 1, note: PRIVATE_DRAFT });
         assert.deepEqual(home.forgotten, ['1']);
         assert.equal(repo.notes[0].is_private, 1);
-        await handlerFor(notesEdit)(home, { noteId: 1, note: { ...DRAFT, title: 'Toujours privée', private: true } });
-        await handlerFor(notesEdit)(home, { noteId: 1, note: { ...DRAFT, private: false } });
+        await handlerFor(notesEdit)(home, { noteId: 1, note: { ...PRIVATE_DRAFT, sealed: paperCell('{}') } });
+        await handlerFor(notesEdit)(home, { noteId: 1, note: DRAFT });
         assert.deepEqual(home.forgotten, ['1']);
 
         // Ce que l'app a fait de l'oubli : la projection n'existe plus, et la

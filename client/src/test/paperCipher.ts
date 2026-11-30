@@ -40,7 +40,7 @@ export interface PaperCiphers {
     asked: number;
 }
 
-export function paperCipherSource(state: PaperCiphers): Pick<CipherSource, 'cipher' | 'peek'> {
+export function paperCipherSource(state: PaperCiphers): Pick<CipherSource, 'cipher' | 'peek' | 'accountOn'> {
     const cipher = (feature: string): ClientCipher => ({
         seal: async (plain, label) => paperCell(feature, label, plain),
         tryOpen: async (blob, label) => readPaperCell(feature, label, blob),
@@ -56,6 +56,10 @@ export function paperCipherSource(state: PaperCiphers): Pick<CipherSource, 'ciph
             state.asked += 1;
             return cipher(feature);
         },
-        peek: async (feature) => (state.held ? cipher(feature) : null)
+        peek: async (feature) => (state.held ? cipher(feature) : null),
+        async accountOn(_instanceId, feature) {
+            state.asked += 1;
+            return cipher(feature);
+        }
     };
 }

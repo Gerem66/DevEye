@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Button,
-    ensureSecrecyUnlocked,
     errorNote,
     ErrorNote,
     invalidate,
     OpenPopup,
+    PlainHttpNotice,
     StickyHeader,
     TextInput,
+    UnlockCancelledError,
     useActiveWorkspace,
     useLiveSegment,
     useResourceVersion,
@@ -15,9 +16,12 @@ import {
     withSecrecy,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
+import type { ClientCipher } from '@deveye/types/sdk/client';
+import type { NoteDraftInput } from '../contracts/commands';
 import type { Note, NoteFolder, NoteSummary } from '../contracts/domain';
 
 import { api } from './api';
+import { hasWaiting, openList, openRecord, sealPayload, summaryOf } from './cells';
 import ArchivePopup, { NOTE_ARCHIVE_POPUP } from './ArchivePopup';
 import ConfirmPopup, { NOTE_CONFIRM_POPUP, type ConfirmInput } from './ConfirmPopup';
 import FolderNamePopup, { FOLDER_NAME_POPUP, type FolderNameInput, type FolderNameResult } from './FolderNamePopup';
@@ -59,31 +63,44 @@ function Notes() {
     const { unlocked } = useSecrecy();
     const wasUnlocked = useRef(unlocked);
 
-    const reload = useCallback(async () => {
-        if (reloadRef.current) return reloadRef.current;
-        const task = (async () => {
+    /**
+     * Relit la liste et ouvre ce que cet onglet sait ouvrir. Sans `cipher`,
+     * rien n'est demandé : les notes privées d'un onglet sans clés restent
+     * masquées, et celles qui attendent d'être chiffrées par ce navigateur
+     * laissent d'abord finir cette conversion quand il a ses clés en main.
+     */
+    const reload = useCallback(
+        async (cipher?: ClientCipher) => {
+            if (reloadRef.current && !cipher) return reloadRef.current;
+            const task = (async () => {
+                try {
+                    const keys = cipher ?? (await api.peekClientCipher());
+                    const list = () => withSecrecy(() => api.send('notes.list', {}));
+                    const [first, foldersRes] = await Promise.all([list(), api.send('notes.folderList', {})]);
+                    let listed = first.notes;
+                    if (!cipher && keys && hasWaiting(listed)) {
+                        await api.clientCipher();
+                        listed = (await list()).notes;
+                    }
+                    setNotes(await openList(keys, listed));
+                    setFolders(foldersRes.folders);
+                    setLoadError(null);
+                } catch (e) {
+                    // Ce qui était à l'écran y reste : un échec de relecture ne vide pas la liste.
+                    setLoadError(errorNote(e, 'Les notes n’ont pas pu être chargées.'));
+                } finally {
+                    setLoaded(true);
+                }
+            })();
+            reloadRef.current = task;
             try {
-                const [notesRes, foldersRes] = await Promise.all([
-                    withSecrecy(() => api.send('notes.list', {})),
-                    api.send('notes.folderList', {})
-                ]);
-                setNotes(notesRes.notes);
-                setFolders(foldersRes.folders);
-                setLoadError(null);
-            } catch (e) {
-                // Ce qui était à l'écran y reste : un échec de relecture ne vide pas la liste.
-                setLoadError(errorNote(e, 'Les notes n’ont pas pu être chargées.'));
+                await task;
             } finally {
-                setLoaded(true);
+                if (reloadRef.current === task) reloadRef.current = null;
             }
-        })();
-        reloadRef.current = task;
-        try {
-            await task;
-        } finally {
-            reloadRef.current = null;
-        }
-    }, [workspaceId]);
+        },
+        [workspaceId]
+    );
 
     useEffect(() => {
         setLoaded(false);
@@ -97,7 +114,8 @@ function Notes() {
     /**
      * Re-list whenever the session flips lock state, wherever that came from:
      * unlocking swaps the padlock placeholders for real titles, re-locking masks
-     * them again. Only the transition triggers a fetch, and `reload` de-duplicates.
+     * them again (l'onglet lâche alors ses clés). Only the transition triggers
+     * a fetch, and `reload` de-duplicates.
      */
     useEffect(() => {
         if (unlocked === wasUnlocked.current) return;
@@ -107,9 +125,9 @@ function Notes() {
 
     /**
      * Une note écrite par quelqu'un d'autre apparaît sans recharger. Sans danger
-     * pour le verrou : `notes.list` ne lit que la clé ouverte (les notes privées y
-     * reviennent masquées), donc cette relecture ne peut pas faire surgir une
-     * demande de mot de passe.
+     * pour le verrou : `notes.list` ne refuse jamais, et cette relecture n'ouvre
+     * que ce dont l'onglet a déjà les clés, donc elle ne peut pas faire surgir
+     * une demande de mot de passe.
      */
     const listVersion = useResourceVersion('notes.list');
     useEffect(() => {
@@ -118,26 +136,39 @@ function Notes() {
     }, [listVersion, reload]);
 
     const upsert = useCallback((note: Note) => {
-        const summary = toSummary(note);
+        // The editor only ever round-trips active notes.
+        const summary = summaryOf({ ...note, archivedAt: null }, note);
         setNotes((prev) => {
             const exists = prev.some((n) => n.id === summary.id);
             return exists ? prev.map((n) => (n.id === summary.id ? summary : n)) : [summary, ...prev];
         });
     }, []);
 
+    /**
+     * Une note privée part scellée : le chiffre est demandé pour ce geste, et
+     * c'est lui qui redemande le mot de passe à un onglet sans clés. Le serveur
+     * ne rend que ce qu'il sait de la note, le contenu affiché est le brouillon.
+     */
     const saveDraft = useCallback(
         async (existing: Note | null, draft: NoteDraft) => {
             try {
-                if (existing) {
-                    const res = await withSecrecy(() => api.send('notes.edit', { noteId: existing.id, note: draft }));
-                    upsert(res.note);
-                } else {
-                    const res = await withSecrecy(() => api.send('notes.add', { note: draft }));
-                    upsert(res.note);
-                    invalidate('notes.count');
-                }
+                const { title, blocks, folderId } = draft;
+                const note: NoteDraftInput = draft.private
+                    ? { private: true, folderId, sealed: await sealPayload(await api.clientCipher(), draft) }
+                    : { private: false, folderId, title, blocks };
+                const res = existing
+                    ? await withSecrecy(() => api.send('notes.edit', { noteId: existing.id, note }))
+                    : await withSecrecy(() => api.send('notes.add', { note }));
+                const { id, sortOrder, foreign, updated, created } = res.note;
+                upsert({ ...draft, id, sortOrder, foreign, updated, created, folderId: res.note.folderId });
+                if (!existing) invalidate('notes.count');
             } catch (e) {
-                setActionError(errorNote(e, 'Enregistrement impossible.'));
+                if (!(e instanceof UnlockCancelledError)) setActionError(errorNote(e, 'Enregistrement impossible.'));
+                else
+                    setActionError({
+                        message: 'Note non enregistrée : le mot de passe n’a pas été saisi.',
+                        code: 'locked'
+                    });
             }
         },
         [workspaceId, upsert]
@@ -150,10 +181,15 @@ function Notes() {
             let existing: Note | null = null;
             if (summary) {
                 try {
+                    // Le chiffre avant la lecture : son invite ouvre aussi la
+                    // session, et un compte qui redonne son mot de passe à
+                    // chaque action ne le donne ainsi qu'une fois.
+                    const held = summary.private ? await api.clientCipher() : null;
                     const res = await withSecrecy(() => api.send('notes.get', { noteId: summary.id }));
-                    existing = res.note;
+                    existing = await openRecord(res.note, async () => held ?? api.clientCipher());
                 } catch (e) {
-                    setActionError(errorNote(e, 'Impossible d’ouvrir la note.'));
+                    if (!(e instanceof UnlockCancelledError))
+                        setActionError(errorNote(e, 'Impossible d’ouvrir la note.'));
                     return;
                 }
             }
@@ -185,27 +221,33 @@ function Notes() {
     );
 
     /**
-     * Enter the master password, then re-list so private notes swap their padlock
-     * placeholders for real titles and previews. The refresh stays explicit: in
-     * "validate on every action" mode the session is never held unlocked, so the
-     * lock-state effect above sees no transition to react to.
+     * Demande les clés de ce navigateur, donc le mot de passe s'il les faut,
+     * puis relit : les cadenas laissent place aux titres et aux aperçus. La
+     * relecture est explicite, avec le chiffre obtenu : un compte qui redonne
+     * son mot de passe à chaque action ne garde ni session ni clés, et l'effet
+     * sur l'état du verrou n'y voit aucune transition.
      */
     const revealPrivate = useCallback(async (): Promise<void> => {
         setActionError(null);
+        let cipher: ClientCipher;
         try {
-            await ensureSecrecyUnlocked();
-        } catch {
-            return; // prompt dismissed: leave the masked cards as they are
+            cipher = await api.clientCipher();
+        } catch (e) {
+            // L'invite refermée : les cartes masquées restent telles quelles.
+            if (!(e instanceof UnlockCancelledError)) setActionError(errorNote(e, 'Déverrouillage impossible.'));
+            return;
         }
-        await reload();
+        await reload(cipher);
     }, [reload]);
 
     /**
      * A masked card only *reveals*: chaining straight into the editor would open a
-     * note blind, since its title is precisely what isn't known yet.
+     * note blind, since its title is precisely what isn't known yet. Celle dont
+     * la clé s'est perdue n'a rien à révéler.
      */
     const openCard = useCallback(
         async (summary: NoteSummary) => {
+            if (summary.mask === 'lost') return;
             if (summary.masked) {
                 await revealPrivate();
                 return;
@@ -357,7 +399,21 @@ function Notes() {
         return { byFolder, unfiled, total: filtered.length };
     }, [notes, folders, search]);
 
-    const maskedCount = useMemo(() => notes.filter((n) => n.masked).length, [notes]);
+    const maskedCount = useMemo(() => notes.filter((n) => n.masked && n.mask !== 'lost').length, [notes]);
+    const hasPrivate = useMemo(() => notes.some((n) => n.private), [notes]);
+    /** Ce que la liste n'a pas pu montrer, et qu'un mot de passe ne suffira pas à ouvrir. */
+    const hidden = useMemo(() => {
+        const lost = notes.filter((n) => n.mask === 'lost').length;
+        const waiting = notes.filter((n) => n.mask === 'waiting').length;
+        return [
+            lost > 0
+                ? `${plural(lost, 'note privée ne s’ouvre pas', 'notes privées ne s’ouvrent pas')} avec les clés de ce navigateur : leur clé s’est perdue avec un mot de passe oublié.`
+                : null,
+            waiting > 0
+                ? `${plural(waiting, 'note privée attend', 'notes privées attendent')} encore d’être chiffrée${waiting > 1 ? 's' : ''} par ce navigateur : reconnectez-vous, puis rouvrez les notes.`
+                : null
+        ].filter((line): line is string => line !== null);
+    }, [notes]);
 
     const sortedFolders = useMemo(
         () => [...folders].sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id),
@@ -422,6 +478,12 @@ function Notes() {
                         <p className={styles.subtitle}>
                             {total} note{total !== 1 ? 's' : ''}
                         </p>
+                        {hasPrivate && <PlainHttpNotice className={styles.subtitle} />}
+                        {hidden.map((line) => (
+                            <p key={line} className={styles.subtitle}>
+                                {line}
+                            </p>
+                        ))}
                     </div>
                     <div className={styles.headerActions}>
                         {maskedCount > 0 && (
@@ -559,27 +621,6 @@ function folderLabel(folder: NoteFolder): string {
     return folder.name || 'Dossier sans nom';
 }
 
-/** Optimistic summary after an add/edit, until the next re-list. */
-function toSummary(note: Note): NoteSummary {
-    const checks = note.blocks.filter((b) => b.type === 'check');
-    const previewBlock = note.blocks.find((b) => 'text' in b && b.text.trim() !== '');
-    const previewText = previewBlock && 'text' in previewBlock ? previewBlock.text.trim() : '';
-    return {
-        id: note.id,
-        title: note.title,
-        folderId: note.folderId,
-        sortOrder: note.sortOrder,
-        preview: previewText.slice(0, 140),
-        checkTotal: checks.length,
-        checkDone: checks.filter((b) => b.type === 'check' && b.done).length,
-        private: note.private,
-        masked: false,
-        foreign: note.foreign,
-        // The editor only ever round-trips active notes.
-        archivedAt: null,
-        updated: note.updated,
-        created: note.created
-    };
-}
+const plural = (n: number, one: string, many: string): string => `${n} ${n > 1 ? many : one}`;
 
 export default Notes;

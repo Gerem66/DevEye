@@ -14,6 +14,7 @@ import {
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import { api } from './api';
+import { openList } from './cells';
 import { stripInline } from './markdown';
 import { NOTE_CONFIRM_POPUP, type ConfirmInput } from './ConfirmPopup';
 
@@ -47,8 +48,9 @@ export default function ArchivePopup() {
     const load = useCallback(async () => {
         setLoaded(false);
         try {
+            // Sans rien demander : une note privée dont l'onglet n'a pas les clés reste masquée.
             const res = await withSecrecy(() => api.send('notes.list', { archived: true }));
-            setNotes(res.notes);
+            setNotes(await openList(await api.peekClientCipher(), res.notes));
         } catch (e) {
             setNotes([]);
             setError(errorNote(e, 'Impossible de charger les archives.'));
@@ -176,8 +178,8 @@ export default function ArchivePopup() {
     );
 }
 
-/** A masked note never handed over its title. */
+/** Une note masquée n'a pas livré son titre. */
 function noteLabel(note: NoteSummary): string {
-    if (note.masked) return 'Note privée';
+    if (note.masked) return note.mask === 'lost' ? 'Note privée illisible' : 'Note privée';
     return note.title || 'Sans titre';
 }

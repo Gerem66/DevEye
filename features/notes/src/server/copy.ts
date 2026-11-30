@@ -23,7 +23,8 @@ export const notesTree: ItemTree = [
         sealed: ['content'],
         // Un dossier appartient à l'espace quitté, et la copie naît aujourd'hui.
         omit: ['folder_id', 'created', 'updated'],
-        tier: { column: 'is_private', open: 0, session: 1 }
+        // Une note privée voyage scellée : le navigateur de qui copie l'ouvre et la rescelle en route.
+        tier: { column: 'is_private', open: 0, client: 1 }
     }
 ];
 

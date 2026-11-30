@@ -13,7 +13,7 @@ export const clientEntry: FeatureClient = {
     // La vue tient des titres et aperçus déchiffrés : rien ne doit survivre à la
     // fermeture de l'écran.
     cacheDurationMinutes: 0,
-    // Notes privées chiffrées par mot de passe : garder la DEK vivante pendant que
-    // l'écran est ouvert évite l'invite au milieu d'une saisie.
+    // Une note privée ne s'écrit que session déverrouillée : la garder ouverte
+    // pendant que l'écran l'est évite l'invite au milieu d'une saisie.
     holdSecrecy: true
 };

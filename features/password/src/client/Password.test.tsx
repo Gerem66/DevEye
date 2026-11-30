@@ -67,8 +67,6 @@ test('révèle le mot de passe en rouvrant la cellule, sans rien redemander au s
 });
 
 test('enregistre une entrée scellée : le serveur ne reçoit que sa cellule', async () => {
-    // Ouvrir le formulaire dit aux autres membres où l'on se trouve.
-    server.on('live.here', () => ({ peers: [] }));
     await mount([]);
     await screen.findByText('Aucun mot de passe trouvé');
     vault.on('password.add', () => ({ passwordId: 4 }));

@@ -23,8 +23,8 @@ vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Deux
 exceptions : un partage CloudSync **chiffré de bout en bout**, dont seuls les
 appareils ont la clé (voir la section CloudSync), et l'**étage navigateur**, ce
 que le navigateur scelle lui-même sous une clé que le serveur ne reçoit pas
-(le coffre de mots de passe et les signatures gardées de l'atelier PDF, voir
-[L'étage navigateur](#létage-navigateur)).
+(le coffre de mots de passe, les notes privées et les signatures gardées de
+l'atelier PDF, voir [L'étage navigateur](#létage-navigateur)).
 
 L'étage de session n'est donc pas du « zero knowledge » : le mot promet un
 serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit la clé qui ouvre
@@ -126,10 +126,11 @@ le serveur ne fait que ranger (voir [L'étage navigateur](#létage-navigateur)).
 Dans un **espace partagé**, les deux étages utilisent la clé de l'espace (WDK),
 toujours emballée par la clé serveur : l'étage de session y est lisible par le
 serveur et par tout membre, feature ON ou non (`SecureStore.resolveDek`). C'est
-pourquoi une note privée, un projet confidentiel et une boîte mail protégée y
-sont refusés. Le coffre, lui, y existe : c'est le coffre de l'espace, à l'étage
-navigateur sous une clé que le serveur garde, donc lisible par lui, et son
-écran le dit.
+pourquoi un projet confidentiel et une boîte mail protégée y sont refusés. Une
+note privée l'est aussi : l'étage navigateur d'un espace partagé est sous une
+clé que tous ses membres reçoivent. Le coffre, lui, y existe : c'est le coffre
+de l'espace, à l'étage navigateur sous une clé que le serveur garde, donc
+lisible par lui, et son écran le dit.
 
 Un module écrit par le SDK : `ctx.cipher()` et `ctx.cipher('session')` pour les
 codecs, `ctx.secrecy.isUnlocked()` pour l'état de verrou. `ctx.secure` est le
@@ -291,7 +292,8 @@ gardées de l'atelier PDF y sont aussi, sous les clés du compte quel que soit
 l'espace d'où l'atelier est ouvert : le serveur sait qu'une cellule est une
 signature ou un paraphe, pas ce qu'elle dessine. L'atelier s'ouvre sans rien
 demander ; c'est la bibliothèque de signatures qui demande le mot de passe, à
-un onglet qui n'a pas ses clés.
+un onglet qui n'a pas ses clés. Les notes privées y sont enfin, une cellule par
+note (voir [Notes privées](#notes-privées)).
 
 - **Qui lit.** Dans un espace personnel dont le compte a activé le chiffrement
   par mot de passe : le navigateur seul. La clé n'existe qu'emballée par une
@@ -332,6 +334,16 @@ un onglet qui n'a pas ses clés.
 - **Export du compte** : le serveur ouvre ce dont il garde la clé ; le reste
   part dans un second fichier que le navigateur écrit lui-même (voir
   [ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md)).
+- **Une colonne peut porter deux étages.** Le contenu d'une note est une
+  cellule du navigateur quand elle est privée, un blob de l'étage ouvert sinon.
+  Le module le dit dans sa déclaration (`where`), et la conversion, le
+  rescellement et l'export ne regardent que les lignes qu'elle retient.
+- **Copier un élément vers un autre espace** : le serveur de départ ne sait pas
+  ouvrir ses cellules, il les rend scellées. Le navigateur de qui copie les
+  ouvre avec ses clés, puis les rescelle sous celles du compte d'arrivée quand
+  l'élément y reste à l'étage navigateur, ou les remet en clair au serveur
+  d'arrivée quand l'espace n'a pas cet étage (un espace partagé), après une
+  confirmation qui le dit (voir [SHARING.md](./SHARING.md), « Copier »).
 
 Limites à connaître, en plus de celles des clés du navigateur :
 
@@ -393,29 +405,37 @@ minutes au plus, pour la page qu'une coupure en a séparée.
 
 ## Notes privées
 
-Application directe des deux étages ci-dessus (`features/notes/src/server/handlers.ts`) :
+Une note privée est à l'étage navigateur
+(`features/notes/src/server/handlers.ts`, `features/notes/src/client/cells.ts`) :
 
 - la feature Notes **s'ouvre sans mot de passe**. Corps des notes ordinaires et
   noms de dossiers vivent dans l'étage **ouvert** ;
-- une note avec le drapeau clair `notes.is_private` a son corps chiffré par la
-  DEK **gardée**. Il n'y a aucun contrôle d'accès par-dessus : c'est le
-  chiffrement lui-même qui protège. Avec le chiffrement par mot de passe, le
-  serveur ne la déchiffre que session déverrouillée. Sans lui, la DEK gardée
-  est emballée par la clé serveur : la note s'ouvre sans saisie et le serveur la
-  lit, si bien que l'éditeur ne propose le drapeau qu'aux comptes qui ont
-  activé le chiffrement par mot de passe ;
-- `notes.list` n'est jamais bloquée : une note privée sortie session verrouillée
-  est renvoyée en **summary masqué** (`masked: true`) : métadonnées claires
-  seules (id, dossier, rang, dates), jamais de titre ni de corps. Le client
-  affiche un cadenas et propose « Déchiffrer », qui n'est que le prompt de
-  déverrouillage global suivi d'un re-listage ;
-- basculer le drapeau depuis l'éditeur **re-chiffre** la note dans l'autre étage
-  à l'enregistrement ;
-- `notes.edit` / `notes.archive` / `notes.restore` / `notes.delete` sur une note
-  privée exigent en plus une session déverrouillée : ces chemins n'ont pas besoin
-  de _lire_ le corps, sans ce garde une session verrouillée pourrait écraser,
-  escamoter ou détruire ce qu'elle ne voit pas. `notes.reorder` (positionnement
-  pur, n'expose ni ne réécrit le corps) reste libre, même sur une note masquée.
+- une note avec le drapeau clair `notes.is_private` a son titre et son corps
+  dans **une cellule que le navigateur scelle** sous les clés du compte. Le
+  serveur ne l'ouvre pas : il n'en sait que le dossier, le rang et les dates.
+  Sans chiffrement par mot de passe, le serveur garde une copie de la clé : la
+  note s'ouvre sans saisie et il saurait la lire, si bien que l'éditeur ne
+  propose le drapeau qu'aux comptes qui ont activé le chiffrement par mot de
+  passe ;
+- `notes.list` n'est jamais bloquée. Une note ordinaire arrive résumée par le
+  serveur. Une note privée arrive par sa cellule, et **le navigateur en tire le
+  titre, l'aperçu et le compte des cases** (`digestNote`, le même code que le
+  serveur pour une note ordinaire). Session verrouillée, le serveur ne rend pas
+  même la cellule : le client affiche un cadenas et propose « Déchiffrer »,
+  qui demande les clés du navigateur, donc le mot de passe, puis relit ;
+- basculer le drapeau depuis l'éditeur change la forme sous laquelle le contenu
+  part : scellé par le navigateur, ou en clair pour que le serveur le chiffre
+  sous la clé de l'espace ;
+- le serveur garde la porte : lire (`notes.get`), créer, modifier, archiver,
+  restaurer ou détruire une note privée exige une session déverrouillée. Les
+  quatre derniers n'ont pas besoin de _lire_ le corps : sans cette garde une
+  session verrouillée pourrait écraser, escamoter ou détruire ce qu'elle ne
+  voit pas. `notes.reorder` (positionnement pur, n'expose ni ne réécrit le
+  corps) reste libre, même sur une note masquée ;
+- une note privée ne se projette ni ne se déplace, mais elle se **copie** : le
+  navigateur la rouvre et la rescelle en route (voir
+  [L'étage navigateur](#létage-navigateur)). Copiée dans un espace partagé,
+  elle y arrive ordinaire.
 
 ## Authentification
 
@@ -1086,9 +1106,9 @@ chiffrement par mot de passe éteint).
 
 Ce que le serveur ne peut pas déchiffrer, session verrouillée : l'étage de session
 d'un espace personnel dont le compte a activé le chiffrement par mot de passe
-(notes privées, projets confidentiels, boîtes mail protégées, secrets des bases
-protégées). Ce qu'il ne peut déchiffrer à aucun moment : l'étage navigateur du
-même espace (le coffre, les signatures de l'atelier PDF), et un partage
+(projets confidentiels, boîtes mail protégées, secrets des bases protégées). Ce
+qu'il ne peut déchiffrer à aucun moment : l'étage navigateur du même espace (le
+coffre, les notes privées, les signatures de l'atelier PDF), et un partage
 CloudSync chiffré de bout en bout.
 
 ## Ce qui reste en clair
@@ -1198,12 +1218,13 @@ Au sens strict, celui où ni la clé ni le clair ne lui parviennent :
   sont à l'étage navigateur : hors de portée du serveur pour un compte chiffré
   par mot de passe, sous une clé qu'il garde sinon.
 - **Le moyen de paiement**, saisi chez le prestataire de paiement.
-- **Le coffre de mots de passe d'un espace personnel et les signatures gardées
-  de l'atelier PDF**, quand le compte a activé le chiffrement par mot de passe
-  (voir [L'étage navigateur](#létage-navigateur)). Le nombre d'entrées, leur date et
-  leur taille restent lisibles. Le coffre d'un espace partagé, et celui d'un
-  compte sans chiffrement par mot de passe, n'en font pas partie : le serveur
-  garde leur clé.
+- **Le coffre de mots de passe d'un espace personnel, les notes privées et les
+  signatures gardées de l'atelier PDF**, quand le compte a activé le chiffrement
+  par mot de passe (voir [L'étage navigateur](#létage-navigateur)). Le nombre
+  d'entrées, leur date et leur taille restent lisibles, comme le dossier et le
+  rang d'une note. Le coffre d'un espace partagé, et ce que garde un compte
+  sans chiffrement par mot de passe, n'en font pas partie : le serveur garde
+  leur clé.
 
 Rien d'autre. L'étage de session n'en fait pas partie : le serveur le déchiffre
 pendant qu'une session est déverrouillée.

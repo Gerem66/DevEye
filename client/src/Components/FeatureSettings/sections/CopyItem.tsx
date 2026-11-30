@@ -115,9 +115,15 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
                             </p>
                             {plan.tier === 'session' && target.tier === 'open' && (
                                 <p>
-                                    Ici, {dem} est chiffré par votre mot de passe. « {target.workspaceName} » est un
+                                    Ici, votre mot de passe protège {dem}. « {target.workspaceName} » est un espace
+                                    partagé, qui n’a pas ce niveau de protection : ses membres pourront lire la copie.
+                                </p>
+                            )}
+                            {plan.tier === 'client' && target.tier === 'open' && (
+                                <p>
+                                    Ici, votre navigateur chiffre {dem} lui-même. « {target.workspaceName} » est un
                                     espace partagé, qui n’a pas ce niveau de protection : ses membres pourront lire la
-                                    copie.
+                                    copie, et le serveur aussi.
                                 </p>
                             )}
                             {plan.carries.length > 0 && (

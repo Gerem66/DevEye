@@ -1,12 +1,15 @@
+import { sealedKid } from '@deveye/types/crypto';
 import {
+    digestNote,
+    NOTE_CONTENT_MAX_CHARS,
     noteFolderSchema,
-    noteSchema,
-    type Note,
-    type NoteBlock,
+    noteRecordSchema,
+    type ListedNote,
     type NoteFolder,
     type NoteFolderRow,
-    type NoteRow,
-    type NoteSummary
+    type NotePayload,
+    type NoteRecord,
+    type NoteRow
 } from '../contracts/domain';
 import { FeatureError, type SdkCipher, type SdkFeatureContext, type SdkShareScope } from '@deveye/types/sdk/server';
 
@@ -18,24 +21,14 @@ export type Ctx = SdkFeatureContext<NotesRepo>;
 export const WRITE = { level: 'write' } as const;
 
 /**
- * The tier a NEW note's body lives in. Picking the cipher IS the access
- * control: a private note simply can't be read or written while the session
- * is locked. For an existing note see {@link bodyCipher}: its open tier is
- * its home's, not necessarily this workspace's.
+ * Le codec du corps d'une note ordinaire existante. Elle peut être projetée
+ * depuis un autre espace : elle reste chiffrée sous la clé ouverte de cet
+ * espace-là, que `scope.cipherFor` rend ; la déchiffrer avec la clé d'ici
+ * donnerait une ligne illisible, prise pour corrompue. Une note privée n'a pas
+ * de codec ici : le navigateur seul l'ouvre.
  */
-export function cipherFor(ctx: Ctx, isPrivate: boolean): SdkCipher {
-    return isPrivate ? ctx.cipher('session') : ctx.cipher();
-}
-
-/**
- * Le codec du corps d'une note existante, choisi ligne à ligne. Une note
- * privée est toujours chez elle : l'étage de session d'ici. Une note ordinaire peut
- * être projetée depuis un autre espace : elle reste chiffrée sous la clé
- * ouverte de cet espace-là, que `scope.cipherFor` rend ; la déchiffrer avec la
- * clé d'ici donnerait une ligne illisible, prise pour corrompue.
- */
-export function bodyCipher(ctx: Ctx, scope: SdkShareScope, row: NoteRow): Promise<SdkCipher> {
-    return row.is_private === 1 ? Promise.resolve(ctx.cipher('session')) : scope.cipherFor(String(row.id));
+export function bodyCipher(scope: SdkShareScope, row: NoteRow): Promise<SdkCipher> {
+    return scope.cipherFor(String(row.id));
 }
 
 /** Vrai quand la note vient d'un autre espace, qui la projette ici. */
@@ -78,122 +71,102 @@ export function assertPrivateAllowed(ctx: Ctx, isPrivate: boolean): void {
     );
 }
 
+const LOCKED = 'Password encryption is locked; unlock with your password';
+
 /**
- * Encryption alone protects reads, but an edit or a delete never needs to read
- * the body: without this, a locked session could overwrite or destroy a
- * private note it can't see. Throws `locked`.
+ * Le serveur ne lit pas une note privée, mais il en garde la porte : une
+ * session verrouillée n'en écrit pas. Lève `locked`, et le client rouvre
+ * l'invite. Sans effet pour un compte sans chiffrement par mot de passe.
+ */
+export async function assertUnlocked(ctx: Ctx): Promise<void> {
+    if (!(await ctx.secrecy.isUnlocked())) throw new FeatureError('locked', LOCKED);
+}
+
+/**
+ * Modifier, archiver ou détruire ne demande jamais de lire le corps : sans
+ * cette porte, une session verrouillée écraserait ou détruirait une note
+ * privée qu'elle ne peut pas voir.
  */
 export async function assertPrivateUnlocked(ctx: Ctx, row: NoteRow): Promise<void> {
-    if (row.is_private !== 1) return;
-    if (!(await ctx.secrecy.isUnlocked())) {
-        throw new FeatureError('locked', 'Password encryption is locked; unlock with your password');
+    if (row.is_private === 1) await assertUnlocked(ctx);
+}
+
+/** Chiffre le contenu d'une note ordinaire, et refuse ce que la ligne ne rangerait pas. */
+export async function encryptPayload(cipher: SdkCipher, payload: NotePayload): Promise<string> {
+    return assertFits(await cipher.encrypt(JSON.stringify({ title: payload.title, blocks: payload.blocks })));
+}
+
+export function assertFits(content: string): string {
+    if (content.length > NOTE_CONTENT_MAX_CHARS) {
+        throw new FeatureError('validation', 'Cette note est trop longue pour être enregistrée.');
     }
+    return content;
 }
 
-/**
- * Encrypted as `notes.content`: only the sensitive parts. Folder, rank, flag
- * and dates live on the row in clear so the server can list, group and route
- * without decrypting.
- */
-export interface StoredPayload {
-    title: string;
-    blocks: NoteBlock[];
-}
-
-export function toPayload(draft: { title: string; blocks: NoteBlock[] }): StoredPayload {
-    return { title: draft.title, blocks: draft.blocks };
-}
-
-export async function encryptPayload(cipher: SdkCipher, payload: StoredPayload): Promise<string> {
-    return cipher.encrypt(JSON.stringify(payload));
-}
-
-function parsePayload(plain: string): StoredPayload | null {
+function parsePayload(plain: string): NotePayload | null {
     try {
-        const parsed = JSON.parse(plain) as Partial<StoredPayload>;
+        const parsed = JSON.parse(plain) as Partial<NotePayload>;
         return {
             title: typeof parsed.title === 'string' ? parsed.title : '',
-            blocks: Array.isArray(parsed.blocks) ? (parsed.blocks as NoteBlock[]) : []
+            blocks: Array.isArray(parsed.blocks) ? parsed.blocks : []
         };
     } catch {
         return null;
     }
 }
 
-/** Propagates the cipher's errors, notably `locked` on a private note without a live DEK. */
-export async function decryptPayload(cipher: SdkCipher, content: string): Promise<StoredPayload | null> {
+export async function decryptPayload(cipher: SdkCipher, content: string): Promise<NotePayload | null> {
     return parsePayload(await cipher.decrypt(content));
 }
 
 /** Non-throwing variant for list paths, where one bad row must not fail all. */
-export async function tryDecryptPayload(cipher: SdkCipher, content: string): Promise<StoredPayload | null> {
+export async function tryDecryptPayload(cipher: SdkCipher, content: string): Promise<NotePayload | null> {
     const plain = await cipher.tryDecrypt(content);
     return plain === null ? null : parsePayload(plain);
 }
 
+/** La cellule d'une note privée ; `null` tant que son contenu est resté sous l'étage d'où il vient. */
+export const cellOf = (row: NoteRow): string | null => (sealedKid(row.content) === null ? null : row.content);
+
 /** `foreign` neutralise le dossier : il désigne un dossier de l'espace d'origine, inconnu ici. */
-export function toNote(row: NoteRow, payload: StoredPayload, foreign: boolean): Note {
-    return noteSchema.parse({
-        id: row.id,
+const metaOf = (row: NoteRow, foreign: boolean) => ({
+    id: row.id,
+    folderId: foreign ? null : row.folder_id,
+    sortOrder: row.sort_order,
+    foreign,
+    updated: row.updated,
+    created: row.created
+});
+
+export function toRecord(row: NoteRow, payload: NotePayload, foreign: boolean): NoteRecord {
+    return noteRecordSchema.parse({
+        ...metaOf(row, foreign),
+        private: false,
         title: payload.title,
-        folderId: foreign ? null : row.folder_id,
-        blocks: payload.blocks,
-        sortOrder: row.sort_order,
-        private: row.is_private === 1,
-        foreign,
-        updated: row.updated,
-        created: row.created
+        blocks: payload.blocks
     });
 }
 
-const PREVIEW_MAX = 140;
-
-function buildPreview(blocks: NoteBlock[]): string {
-    for (const b of blocks) {
-        const t = 'text' in b ? b.text.trim() : '';
-        if (t) return t.length > PREVIEW_MAX ? `${t.slice(0, PREVIEW_MAX)}…` : t;
-    }
-    return '';
+/** Une note privée n'est jamais projetée : elle n'est visible que chez elle. */
+export function toSealedRecord(row: NoteRow): NoteRecord {
+    return { ...metaOf(row, false), private: true, sealed: cellOf(row) };
 }
 
-export function toSummary(row: NoteRow, payload: StoredPayload, foreign: boolean): NoteSummary {
-    const checks = payload.blocks.filter((b) => b.type === 'check');
-    return {
-        id: row.id,
-        title: payload.title,
-        folderId: foreign ? null : row.folder_id,
-        sortOrder: row.sort_order,
-        preview: buildPreview(payload.blocks),
-        checkTotal: checks.length,
-        checkDone: checks.filter((b) => b.type === 'check' && b.done).length,
-        private: row.is_private === 1,
-        masked: false,
-        foreign,
-        archivedAt: row.archived_at,
-        updated: row.updated,
-        created: row.created
-    };
+export function toListed(row: NoteRow, payload: NotePayload, foreign: boolean): ListedNote {
+    return { ...metaOf(row, foreign), archivedAt: row.archived_at, private: false, ...digestNote(payload) };
 }
 
 /**
- * A private note listed while locked: clear metadata only, nothing derived
- * from the body. `folderId` is a clear column, so the note still groups under
- * its folder. Jamais projetée : une note privée n'est visible que chez elle.
+ * Une note privée dans la liste : sa cellule session déverrouillée, rien
+ * sinon. `folderId` est une colonne claire, elle reste donc dans son dossier.
  */
-export function toMaskedSummary(row: NoteRow): NoteSummary {
+export function toSealedListed(row: NoteRow, unlocked: boolean): ListedNote {
     return {
-        id: row.id,
-        title: '',
-        folderId: row.folder_id,
-        sortOrder: row.sort_order,
-        checkTotal: 0,
-        checkDone: 0,
-        private: true,
-        masked: true,
-        foreign: false,
+        ...metaOf(row, false),
         archivedAt: row.archived_at,
-        updated: row.updated,
-        created: row.created
+        private: true,
+        sealed: unlocked ? cellOf(row) : null,
+        locked: !unlocked
     };
 }
 

@@ -1,12 +1,11 @@
 import { z } from 'zod';
 import {
+    listedNoteSchema,
     NOTE_FOLDER_MAX_LENGTH,
-    NOTE_MAX_BLOCKS,
-    NOTE_TITLE_MAX_LENGTH,
-    noteBlockSchema,
     noteFolderSchema,
-    noteSchema,
-    noteSummarySchema
+    notePayloadSchema,
+    noteRecordSchema,
+    sealedNoteSchema
 } from './domain';
 
 const folderId = z.number().int().positive();
@@ -20,25 +19,27 @@ const folderId = z.number().int().positive();
  * passent en verbes camelCase derrière lui (`notes.folderAdd`).
  */
 
-/** The editable shape of a note: everything the client may set. */
-const noteDraftSchema = z.object({
-    title: z.string().max(NOTE_TITLE_MAX_LENGTH),
-    folderId: folderId.nullable(),
-    blocks: z.array(noteBlockSchema).max(NOTE_MAX_BLOCKS),
-    /** Encrypt the body with the password-protected key rather than the open one. */
-    private: z.boolean()
-});
+/**
+ * Ce que le client écrit d'une note. Ordinaire, son contenu part en clair et le
+ * serveur le chiffre sous la clé de l'espace ; privée, il part déjà scellé par
+ * le navigateur, et le serveur ne voit ni titre ni corps.
+ */
+export const noteDraftSchema = z.discriminatedUnion('private', [
+    z.object({ private: z.literal(false), folderId: folderId.nullable(), ...notePayloadSchema.shape }),
+    z.object({ private: z.literal(true), folderId: folderId.nullable(), sealed: sealedNoteSchema })
+]);
+export type NoteDraftInput = z.infer<typeof noteDraftSchema>;
 
 /**
- * Never gated: regular notes are decrypted with the open key, and private
- * notes come back **masked** (metadata only) while the session is locked.
- * `archived` swaps the two disjoint sets: the active notes (default) or the
- * archive, most recently archived first.
+ * Jamais verrouillée : une note ordinaire arrive résumée, une note privée par
+ * sa cellule, ou sans rien tant que la session est verrouillée. `archived`
+ * échange les deux ensembles disjoints : les notes actives (le défaut) ou les
+ * archives, la plus récemment archivée d'abord.
  */
 export const notesList = {
     command: 'notes.list' as const,
     input: z.object({ archived: z.boolean().optional() }),
-    output: z.object({ notes: z.array(noteSummarySchema) })
+    output: z.object({ notes: z.array(listedNoteSchema) })
 };
 
 /**
@@ -52,26 +53,25 @@ export const notesCount = {
 };
 
 /**
- * Fetch one note in full. A private note requires the session to be unlocked;
- * otherwise the server replies `locked` and the client opens the usual unlock
- * prompt before retrying.
+ * Une note entière. Privée, elle demande la session déverrouillée : sinon le
+ * serveur répond `locked`, et le client rouvre l'invite avant de réessayer.
  */
 export const notesGet = {
     command: 'notes.get' as const,
     input: z.object({ noteId: z.number().int().positive() }),
-    output: z.object({ note: noteSchema })
+    output: z.object({ note: noteRecordSchema })
 };
 
 export const notesAdd = {
     command: 'notes.add' as const,
     input: z.object({ note: noteDraftSchema }),
-    output: z.object({ note: noteSchema })
+    output: z.object({ note: noteRecordSchema })
 };
 
 /**
- * Edit a note. Touching a note that is (or becomes) private requires the session
- * to be unlocked; the draft's `private` flag decides which key the new body is
- * written with, so flipping it re-encrypts the note into the other tier.
+ * Modifie une note. Toucher une note qui est privée, ou le devient, demande la
+ * session déverrouillée. Le brouillon dit sous quelle forme le contenu
+ * s'écrit : changer `private` fait passer la note d'un chiffrement à l'autre.
  */
 export const notesEdit = {
     command: 'notes.edit' as const,
@@ -79,7 +79,7 @@ export const notesEdit = {
         noteId: z.number().int().positive(),
         note: noteDraftSchema
     }),
-    output: z.object({ note: noteSchema })
+    output: z.object({ note: noteRecordSchema })
 };
 
 /**

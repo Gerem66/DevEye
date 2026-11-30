@@ -382,3 +382,172 @@ export const clientTierPages: E2eScenario = {
         }
     ]
 };
+
+type NoteGot = { note: { id: number; private: boolean; title?: string; sealed?: string | null } };
+type NotesListed = { notes: { id: number; private: boolean; title?: string; sealed?: string | null }[] };
+
+const NOTE_CELL = 'note';
+const noteText = (title: string): string =>
+    JSON.stringify({ title, blocks: [{ type: 'text', text: `Corps de la note ${title}.` }] });
+
+const notesCipherOf = (account: TestSession) =>
+    deviceCellCipher((command, input, opts) => account.client.send(command, input, opts), account.password, 'notes');
+
+function notesCell() {
+    const cell = moduleClientCells().find((c) => c.feature === 'notes');
+    if (!cell) throw new Error('Les notes ne déclarent pas leur cellule');
+    return cell;
+}
+
+/** Pose dans l'espace personnel du compte une note privée telle qu'un serveur d'avant l'écrivait. */
+async function plantNote(ctx: E2eContext, account: TestSession, title: string): Promise<number> {
+    const { db } = ctx.deps;
+    const workspace = await db.workspaces.findById(account.workspaceId);
+    check(workspace, 'Espace introuvable');
+    const session = await createUngatedSessionCipher(db, crypt(), workspace);
+    check(session, 'L’étage de session de cet espace n’est pas lisible par le serveur');
+    const id = await db.debug.plantTestPrivateNote(
+        account.userId,
+        account.workspaceId,
+        await session.encrypt(noteText(title))
+    );
+    check(id > 0, 'La note d’avant n’a pas été posée');
+    return id;
+}
+
+async function openNote(account: TestSession, noteId: number): Promise<string> {
+    const { note } = await account.client.send<NoteGot>('notes.get', { noteId });
+    check(note.private && note.sealed, `La note ${noteId} ne revient pas par sa cellule`);
+    return (await notesCipherOf(account)).open(note.sealed, NOTE_CELL);
+}
+
+async function assertOrdinary(ctx: E2eContext, account: TestSession): Promise<void> {
+    const { note } = await account.client.send<NoteGot>('notes.get', { noteId: ctx.state.get('ordinary') });
+    check(!note.private && note.title === 'ordinaire', 'La note ordinaire ne se lit plus comme avant');
+}
+
+/**
+ * Une colonne qui porte deux étages à la fois : le contenu d'une note privée
+ * est une cellule du navigateur, celui d'une note ordinaire reste sous la clé
+ * de l'espace. La conversion, par le serveur puis par l'appareil, ne doit voir
+ * que les premières.
+ */
+export const clientTierMixed: E2eScenario = {
+    id: 'core.clientTierMixed',
+    label: 'Étage navigateur : une colonne qui mêle les étages',
+    sourceLabel: 'DevEye',
+    accounts: 1,
+    skip: () => {
+        if (!moduleManifest('notes')) return 'Les notes, qui portent cet essai, ne sont pas installées';
+        if (maintenance.featureLevel('notes')) return 'Les notes sont en maintenance';
+        return null;
+    },
+    steps: [
+        {
+            label: 'Une note ordinaire et une note privée d’avant : seule la seconde attend',
+            run: async (ctx: E2eContext) => {
+                const [account] = ctx.accounts;
+                const { note } = await account.client.send<NoteGot>('notes.add', {
+                    note: { private: false, folderId: null, title: 'ordinaire', blocks: [] }
+                });
+                ctx.state.set('ordinary', note.id);
+                ctx.state.set('first', await plantNote(ctx, account, 'un'));
+                const pending = await account.client.send<Pending>('clientKeys.pending', {});
+                check(
+                    pending.legacy === 1 && pending.stale === 0,
+                    `Attendu 1 d’avant et 0 en retrait, reçu ${JSON.stringify(pending)}`
+                );
+                const { notes } = await account.client.send<NotesListed>('notes.list', {});
+                const waiting = notes.find((n) => n.id === ctx.state.get('first'));
+                check(waiting?.private && waiting.sealed === null, 'La note d’avant ne revient pas sans contenu');
+            }
+        },
+        {
+            label: 'Le serveur convertit la note privée, et laisse l’ordinaire sous la clé de l’espace',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                const spaces = [account.workspaceId];
+                const first = await convertHeldCell(ctx.deps.db, crypt(), notesCell(), spaces);
+                check(
+                    first.converted === 1 && first.unreadable === 0 && first.leftToDevices === 0,
+                    `Une note convertie attendue, reçu ${JSON.stringify(first)}`
+                );
+                const again = await convertHeldCell(ctx.deps.db, crypt(), notesCell(), spaces);
+                check(again.converted === 0 && again.unreadable === 0, 'Une seconde passe a touché à une note');
+
+                await assertOrdinary(ctx, account);
+                check(
+                    (await openNote(account, ctx.state.get('first') as number)) === noteText('un'),
+                    'La note convertie ne se rouvre pas telle qu’elle était'
+                );
+                const pending = await account.client.send<Pending>('clientKeys.pending', {});
+                check(
+                    pending.legacy === 0 && pending.stale === 0,
+                    `Rien ne doit attendre, reçu ${JSON.stringify(pending)}`
+                );
+            }
+        },
+        {
+            label: 'Compte chiffré : l’appareil reprend les notes privées, et elles seules',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                ctx.state.set('second', await plantNote(ctx, account, 'deux'));
+                const { kid } = await enable(account);
+
+                const pending = await account.client.send<Pending>('clientKeys.pending', {});
+                check(
+                    pending.legacy === 1 && pending.stale === 1,
+                    `Attendu 1 d’avant et 1 en retrait, reçu ${JSON.stringify(pending)}`
+                );
+                const cipher = await notesCipherOf(account);
+                check(cipher.kid === kid, 'L’appareil ne scelle pas sous la clé neuve');
+                const page = await account.client.send<Stale>('clientKeys.stale', {});
+                check(
+                    page.cells.length === 2 && page.cells.every((c) => c.feature === 'notes' && c.label === NOTE_CELL),
+                    `Deux cellules des notes attendues, reçu ${JSON.stringify(page.cells.map((c) => c.feature))}`
+                );
+                const cells: { ref: string; sealed: string }[] = [];
+                for (const cell of page.cells) {
+                    const plain = cell.plain ?? (await cipher.open(cell.sealed ?? '', cell.label));
+                    cells.push({ ref: cell.ref, sealed: await cipher.seal(plain, cell.label) });
+                }
+                const { written } = await account.client.send<{ written: number }>('clientKeys.reseal', {
+                    ticket: page.ticket,
+                    cells
+                });
+                check(written === 2, `Deux cellules écrites attendues, reçu ${written}`);
+                const after = await account.client.send<Pending>('clientKeys.pending', {});
+                check(
+                    after.legacy === 0 && after.stale === 0,
+                    `Plus rien ne doit attendre, reçu ${JSON.stringify(after)}`
+                );
+                const { keys } = await account.client.send<Mine>('clientKeys.drop', { kid: kid - 1 });
+                check(keys.length === 1 && keys[0].held === null, 'Il reste une clé que le serveur garde');
+
+                check(
+                    (await openNote(account, ctx.state.get('first') as number)) === noteText('un') &&
+                        (await openNote(account, ctx.state.get('second') as number)) === noteText('deux'),
+                    'Une note privée ne se rouvre pas telle qu’elle était'
+                );
+                await assertOrdinary(ctx, account);
+            }
+        },
+        {
+            label: 'L’export laisse les notes privées au navigateur, sous le fichier des notes',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                const { cells } = await account.client.send<Exported>('clientKeys.export', {});
+                check(cells.length === 2, `Deux cellules à exporter attendues, reçu ${cells.length}`);
+                check(
+                    cells.every((c) => c.feature === 'notes' && /^Espaces\/.+\/notes\.json$/.test(c.path)),
+                    `Chemin inattendu : ${cells[0]?.path}`
+                );
+                const ids = cells.map((c) => c.key.id).sort();
+                check(
+                    JSON.stringify(ids) === JSON.stringify([ctx.state.get('first'), ctx.state.get('second')].sort()),
+                    'L’export ne rend pas les deux notes privées, et elles seules'
+                );
+            }
+        }
+    ]
+};

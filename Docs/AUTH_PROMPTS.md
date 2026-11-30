@@ -166,11 +166,14 @@ serveur, une seule garde : `assertAccountPassword`
 
 ## 2. Notes privées : aucune invite dédiée
 
-Une note marquée « privée » est chiffrée avec la DEK gardée au lieu de la DEK
-ouverte (voir [SECURITY_MODEL.md](./SECURITY_MODEL.md)). Elle réutilise donc
-**l'invite n°1**, via `withSecrecy()` sur `notes.list`, `notes.get`,
-`notes.add`, `notes.edit` et `notes.archive`, ou explicitement par le bouton
-« Déchiffrer » de la liste (`ensureUnlocked()` puis re-listage).
+Une note marquée « privée » est une cellule que le navigateur scelle (voir
+[SECURITY_MODEL.md](./SECURITY_MODEL.md)). Lister les notes ne demande rien :
+un onglet qui n'a pas ses clés montre un cadenas. Les clés viennent de
+**l'invite n°1**, que `api.clientCipher()` n'ouvre qu'à un onglet qui ne les a
+pas : par le bouton « Déchiffrer » de la liste (puis re-listage), à l'ouverture
+d'une note privée et à son enregistrement. La même invite revient par
+`withSecrecy()` quand le serveur répond `locked` à `notes.get`, `notes.add`,
+`notes.edit`, `notes.archive`, `notes.restore` ou `notes.delete`.
 
 ## Composant sous-jacent
 
@@ -180,8 +183,9 @@ connaître. Les formulaires des features (ajout d'un mot de passe, d'un compte
 mail) suivent eux le contrat du composant `client/src/Components/Popup` :
 `OpenPopup(id, input)` (résout à la fermeture) / `ClosePopup(id, result)`.
 
-Même réutilisation partout ailleurs : une boîte mail à l'étage de session et une
-note privée passent toutes deux par `withSecrecy()` et donc par l'invite n°1. Il n'existe aucune autre invite de mot de passe dans l'app,
+Même réutilisation partout ailleurs : une boîte mail à l'étage de session passe
+par `withSecrecy()`, une note privée par `clientCipher()`, et donc toutes deux
+par l'invite n°1. Il n'existe aucune autre invite de mot de passe dans l'app,
 hors des gestes de compte (n° 1 ter, mise en place de la 2FA dans Sécurité).
 
 ## Modèle de sécurité global

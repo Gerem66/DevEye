@@ -137,7 +137,11 @@ const getFeature = defineFeature({
             return shareState(ctx, input.feature, input.itemId, manageable ? null : 'foreign', share.home_workspace_id);
         }
         const home = await loadHome(ctx, input.feature, input.itemId);
-        return shareState(ctx, input.feature, input.itemId, null, home);
+        // Ce que sa fonctionnalité garde chez lui (une note privée, un compte
+        // protégé) ne se projette ni ne se déplace : l'écran n'offre que la copie.
+        const items = moduleItems(input.feature, ctx.db);
+        const kept = items !== undefined && !(await items.shareable(input.itemId, home));
+        return shareState(ctx, input.feature, input.itemId, kept ? 'item' : null, home);
     }
 });
 

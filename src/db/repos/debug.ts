@@ -63,6 +63,8 @@ export interface DebugRepo {
      * le compte d'une personne : 0.
      */
     plantTestVaultEntry(userId: number, workspaceId: number, content: string): Promise<number>;
+    /** La même chose pour une note privée d'un compte d'essai. */
+    plantTestPrivateNote(userId: number, workspaceId: number, content: string): Promise<number>;
 }
 
 /** La ligne d'un essai, jointe au compte qui l'a lancé. */
@@ -181,6 +183,15 @@ export function debugRepo(pool: Queryable): DebugRepo {
             const r = await pool.query(
                 `INSERT INTO passwords (user_id, workspace_id, content)
                  SELECT u.id, w.id, ? FROM users u JOIN workspaces w ON w.owner_user_id = u.id
+                  WHERE u.id = ? AND w.id = ? AND u.e2e_run IS NOT NULL`,
+                [content, userId, workspaceId]
+            );
+            return r.rowCount === 1 ? r.insertId : 0;
+        },
+        async plantTestPrivateNote(userId, workspaceId, content) {
+            const r = await pool.query(
+                `INSERT INTO notes (user_id, workspace_id, content, is_private)
+                 SELECT u.id, w.id, ?, 1 FROM users u JOIN workspaces w ON w.owner_user_id = u.id
                   WHERE u.id = ? AND w.id = ? AND u.e2e_run IS NOT NULL`,
                 [content, userId, workspaceId]
             );

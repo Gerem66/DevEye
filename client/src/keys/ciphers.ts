@@ -24,14 +24,15 @@ const real = createCipherSource({
 // Chaque fois que l'onglet reçoit des clés, la passe de conversion part sans attendre un module.
 keyAgent.subscribe(() => real.warm());
 
-type Ciphers = Pick<CipherSource, 'cipher' | 'peek'>;
+type Ciphers = Pick<CipherSource, 'cipher' | 'peek' | 'accountOn'>;
 
 let source: Ciphers = real;
 
 /** Les chiffres de l'étage navigateur de cet onglet : ce que `featureApi(...).clientCipher()` rend. */
 export const clientCiphers: Ciphers = {
     cipher: (feature, scope) => source.cipher(feature, scope),
-    peek: (feature, scope) => source.peek(feature, scope)
+    peek: (feature, scope) => source.peek(feature, scope),
+    accountOn: (instanceId, feature, unlock) => source.accountOn(instanceId, feature, unlock)
 };
 
 /** Le harnais des tests de composants n'a pas de vraie cryptographie : il pose la sienne, et la retire. */

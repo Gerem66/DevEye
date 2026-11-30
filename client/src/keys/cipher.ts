@@ -13,6 +13,12 @@ export interface CipherSource {
     /** Sans rien demander : `null` quand il faudrait le mot de passe. */
     peek(feature: string, scope: CipherScope): Promise<ClientCipher | null>;
     /**
+     * Le chiffre du compte d'une instance qui n'est pas l'active, pour sceller
+     * ce qui arrive dans son espace personnel depuis ici. `unlock` ouvre
+     * l'invite de cette instance quand l'onglet n'a pas ses clés.
+     */
+    accountOn(instanceId: number | null, feature: string, unlock: () => Promise<void>): Promise<ClientCipher>;
+    /**
      * L'onglet vient de recevoir des clés : amène l'espace personnel sous la
      * clé courante sans attendre qu'un module le demande. Une clé en retrait
      * que le serveur garde ne lui reste ainsi que le temps de cette passe.
@@ -112,6 +118,15 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
                 ring,
                 !ring.held && outcome?.settled === true && !outcome.draining
             );
+        },
+        async accountOn(instanceId, feature, unlock) {
+            let ring = await deps.agent.peek(instanceId);
+            if (!ring) {
+                await unlock();
+                ring = deps.agent.held(instanceId)?.ring ?? null;
+            }
+            if (!ring) throw new Error('Les clés de cette instance n’ont pas pu être ouvertes.');
+            return build(await deps.provider(), feature, ring, false);
         },
         warm() {
             const instanceId = deps.activeInstance();

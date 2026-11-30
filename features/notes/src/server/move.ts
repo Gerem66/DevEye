@@ -24,7 +24,7 @@ export const notesMove: FeatureItemsMove<NotesRepo> = {
         const rows = await q.query<{ folder_id: number | null }>('SELECT folder_id FROM notes WHERE id = ?', [noteId]);
         return {
             // Une note privée est refusée en amont par `shareable` : son corps
-            // est chiffré par le mot de passe de son auteur.
+            // est chiffré par le navigateur de son auteur.
             blockers: [],
             drops: rows[0]?.folder_id != null ? ['Son dossier, qui appartient à cet espace'] : [],
             rows: await countMovableCells(q, CELLS, noteId)

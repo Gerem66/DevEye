@@ -178,6 +178,30 @@ describe('le chiffre remis à un module', () => {
         assert.equal(account.sent.filter(([command]) => command === 'clientKeys.stale').length, 1);
     });
 
+    it('scelle pour le compte d’une autre instance, dont l’invite ne s’ouvre que si l’onglet n’a pas ses clés', async () => {
+        const account = fakeAccount();
+        const b = bench(account, PERSONAL);
+        const ring = await loadKeyring(provider, conn(account), null);
+        let prompts = 0;
+        const unlock = async (): Promise<void> => {
+            prompts += 1;
+            b.ring = ring;
+        };
+        const cipher = await b.source.accountOn(7, 'notes', unlock);
+        assert.equal(prompts, 1);
+        assert.equal(await cipher.open(await cipher.seal('x', 'note'), 'note'), 'x');
+
+        await b.source.accountOn(7, 'notes', unlock);
+        assert.equal(prompts, 1);
+
+        // L'invite refermée sans avoir rien donné.
+        b.ring = null;
+        await assert.rejects(
+            b.source.accountOn(7, 'notes', async () => undefined),
+            /n’ont pas pu être ouvertes/
+        );
+    });
+
     it('sans invite, ne rend rien à un onglet qui n’a pas les clés', async () => {
         const account = fakeAccount();
         const b = bench(account, PERSONAL);

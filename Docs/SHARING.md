@@ -62,7 +62,8 @@ la raison pour laquelle les cases d'un élément sont inertes.
 Toute fonctionnalité dont le `shareTier` n'est pas `'never'` est branchée :
 l'étage `'open'` et les trois `'perItem'`, avec le test de palier ligne à
 ligne. Pour Notes et Mail, `items.shareable` refuse à l'entrée la note privée ou
-le compte gardé, et la bascule vers le palier de session chez soi appelle
+le compte gardé, et la bascule chez soi vers le palier de session, ou vers
+l'étage navigateur pour une note, appelle
 `ctx.items.forget`, de sorte qu'aucune projection ne survit à un élément devenu
 illisible ailleurs. Pour Projets : un assigné ou un auteur n'est nommé que s'il
 est membre de l'espace qu'on charge (sinon « Membre hors de cet espace ») ; un
@@ -411,7 +412,8 @@ Ce qui voyage est **en clair**, par construction : la destination scelle sous un
 clé que la source ne connaît pas. Il n'existe que dans la mémoire des deux
 serveurs et de l'onglet, trois minutes au plus (`TTL_MS`,
 `src/features/sharing/copy.ts`), et la dernière tranche rendue fait oublier le
-paquet à la source. **Aucun secret ne voyage** : l'onglet est celui d'un membre
+paquet à la source. La seule exception est un élément chiffré par le
+navigateur, plus bas. **Aucun secret ne voyage** : l'onglet est celui d'un membre
 qui peut n'avoir que la lecture. Un mot de passe ou un jeton rangé dans sa propre
 colonne est omis (`omit`), celui qui partage une colonne avec d'autres données
 est expurgé (`redact`), et la copie arrive à reconnecter.
@@ -422,6 +424,29 @@ la source ne l'exporte pas, et la destination calcule le sien depuis le texte
 en clair avant de juger l'unicité. Un paquet qui en apporte un est refusé. Le
 paquet porte un numéro de format (`BUNDLE_FORMAT`) : celui d'un serveur qui
 exportait encore ses condensés n'est pas lisible ici.
+
+### Un élément chiffré par le navigateur
+
+Un élément du palier `client` (une note privée) a des cellules que la source ne
+sait pas ouvrir : elle les rend **scellées**, session déverrouillée, et
+`share.copyExport` nomme les colonnes concernées (`cells`). Le client
+(`copyItem.ts`, `copyBundle.ts`) prend alors le paquet entier au lieu de le
+relayer tranche à tranche :
+
+1. il demande à l'arrivée le palier que la copie y aura (`share.copyTarget`) ;
+2. il ouvre chaque cellule avec ses clés ;
+3. il la rescelle sous les clés du compte d'arrivée quand la copie reste au
+   palier `client` (un espace personnel, d'ici ou d'une autre instance, dont
+   l'invite donne les clés), ou la laisse en clair quand l'arrivée n'a pas ce
+   palier (un espace partagé), ce que la confirmation a dit avant ;
+4. il annonce à `share.copyBegin` la taille et l'empreinte du paquet qu'il a
+   refait, et le remet.
+
+La destination range une cellule reçue sans l'ouvrir, après avoir vérifié
+qu'elle est scellée sous la clé courante de son étage navigateur
+(`assertFresh`). Un paquet resté scellé est refusé hors d'un espace personnel :
+chiffré par la clé de l'espace, il ne s'ouvrirait plus pour personne. Une
+cellule que ce navigateur n'ouvre pas annule la copie avant que rien ne parte.
 
 ### Rien de ce qui arrive n'est cru
 
@@ -454,7 +479,9 @@ ses colonnes scellées (`sealed`, dont `redact` retire un secret), ses référen
 (`omit` : une source de l'espace quitté, un état de synchronisation). La racine
 dit en plus son rang (`orderColumn`, la copie arrive en fin de liste), ce qui la
 rend unique dans un espace (`unique`, le condensé d'un nom) et son palier
-(`tier`). Une table `cache: true` est ce que la destination reconstruit seule
+(`tier`, avec la valeur de chaque palier que ses éléments peuvent avoir :
+`session`, `client`). Au palier `client`, les colonnes que le module a déclarées
+à l'étage navigateur (`FeatureServer.clientTier`) voyagent scellées. Une table `cache: true` est ce que la destination reconstruit seule
 (commits, messages relevés, historique de contrôles) : déplacée, jamais copiée.
 
 C'est **la seule liste tenue à la main** : le déplacement en dérive ses cellules

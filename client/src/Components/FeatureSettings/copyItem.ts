@@ -1,8 +1,14 @@
-import type { FeatureId, ItemCopyPlan, ItemCopyTarget } from '@deveye/types';
+import type { CommandOutput, FeatureId, ItemCopyPlan, ItemCopyTarget } from '@deveye/types';
+import { toHex } from '@deveye/types/crypto';
+import type { ClientCipher } from '@deveye/types/sdk/client';
 
 import { ws, WsError } from '@/api/ws';
+import { cryptoProvider } from '@/crypto/provider';
+import { clientCiphers } from '@/keys/ciphers';
 import { ensureUnlocked, ensureUnlockedOn } from '@/stores/secrecy';
-import { getActiveInstanceId, getActiveWorkspaceId } from '@/stores/workspace';
+import { getActiveInstanceId, getActiveWorkspaceId, getWorkspacesHere } from '@/stores/workspace';
+
+import { chunksOf, rebundle } from './copyBundle';
 
 /**
  * Copier un élément vers un autre espace. Un seul chemin, que la cible soit ici
@@ -10,6 +16,11 @@ import { getActiveInstanceId, getActiveWorkspaceId } from '@/stores/workspace';
  * navigateur les remet une à une à la destination, qui le scelle sous sa clé.
  * Les deux serveurs ne se parlent pas, et une tranche ne vit ici que le temps
  * de passer de l'un à l'autre.
+ *
+ * Un élément chiffré par le navigateur part avec ses cellules scellées, que la
+ * source ne sait pas ouvrir : ce navigateur prend alors le paquet entier, ouvre
+ * chaque cellule avec ses clés et la rescelle pour l'arrivée, ou la remet en
+ * clair là où l'arrivée n'a pas ce niveau, puis annonce le paquet qu'il a refait.
  */
 
 export interface CopyDestination {
@@ -73,6 +84,41 @@ export async function previewCopy(
     return { plan, target: arrival };
 }
 
+/** Les clés de ce navigateur pour l'espace actif, l'opération ramenée devant si elles sont à demander. */
+async function cipherHere(feature: FeatureId, hooks: CopyHooks): Promise<ClientCipher> {
+    const held = await clientCiphers.peek(feature, 'workspace');
+    if (held) return held;
+    hooks.beforePrompt?.();
+    return clientCiphers.cipher(feature, 'workspace');
+}
+
+/**
+ * De quoi sceller pour l'espace personnel d'arrivée, qui est sous les clés de
+ * son compte : celles d'ici quand l'instance est la même, celles du compte de
+ * là-bas sinon, que son invite donne.
+ */
+async function cipherThere(
+    feature: FeatureId,
+    to: CopyDestination,
+    here: ClientCipher,
+    hooks: CopyHooks
+): Promise<ClientCipher> {
+    const active = getActiveInstanceId();
+    if (to.instanceId !== active) {
+        return clientCiphers.accountOn(to.instanceId, feature, () => {
+            hooks.beforePrompt?.();
+            return ensureUnlockedOn(to.instanceId, to.instanceLabel);
+        });
+    }
+    // D'un espace personnel vers lui-même : les clés qui ouvrent sont celles qui scellent.
+    const personal = getWorkspacesHere().find((w) => w.id === getActiveWorkspaceId())?.kind === 'personal';
+    return personal ? here : clientCiphers.cipher(feature, 'account');
+}
+
+const UNOPENED = 'Cet élément ne s’ouvre pas avec les clés de ce navigateur : copie annulée, rien n’a été écrit.';
+
+type Outgoing = CommandOutput<'share.copyExport'>;
+
 export async function copyItem(
     feature: FeatureId,
     itemId: string,
@@ -85,25 +131,65 @@ export async function copyItem(
     const into = { workspaceId: to.workspaceId };
 
     onProgress('read', 0);
+    // Les clés du navigateur avant la lecture : leur invite ouvre aussi le
+    // coffre d'ici, et un compte qui redonne son mot de passe à chaque action
+    // ne le donne ainsi qu'une fois.
+    const plan = await source.send('share.copyPlan', { feature, itemId }, from);
+    let here = plan.tier === 'client' ? await cipherHere(feature, hooks) : null;
     // Un élément gardé se lit coffre ouvert : le `locked` d'ici rouvre celui d'ici.
-    const manifest = await unlocking(
+    const manifest: Outgoing = await unlocking(
         () => source.send('share.copyExport', { feature, itemId }, { ...from, timeoutMs: LONG_MS }),
         ensureUnlocked,
         hooks
     );
     hooks.signal?.throwIfAborted();
-    const { importId } = await target.send(
-        'share.copyBegin',
-        { feature, bytes: manifest.bytes, chunks: manifest.chunks, sha256: manifest.sha256 },
-        into
-    );
-
     const transfer = 1 - READ_SHARE - WRITE_SHARE;
-    for (let index = 0; index < manifest.chunks; index += 1) {
+    const chunk = (index: number) => source.send('share.copyChunk', { exportId: manifest.exportId, index }, from);
+    let importId: string;
+
+    if (manifest.tier === 'client') {
+        // Le paquet entier passe par ici : la première moitié du transfert le lit, la seconde le remet.
+        const parts: string[] = [];
+        for (let index = 0; index < manifest.chunks; index += 1) {
+            hooks.signal?.throwIfAborted();
+            onProgress('transfer', READ_SHARE + (transfer * index) / (2 * manifest.chunks));
+            parts.push((await chunk(index)).data);
+        }
+        here ??= await cipherHere(feature, hooks);
+        const arrival = await target.send('share.copyTarget', { feature, tier: 'client' }, into);
+        const there = arrival.tier === 'client' ? await cipherThere(feature, to, here, hooks) : null;
+        const json = await rebundle(parts.join(''), manifest.cells, here, there, arrival.tier);
+        if (json === null) throw new WsError('conflict', UNOPENED);
+        const bytes = new TextEncoder().encode(json);
+        const out = chunksOf(json);
         hooks.signal?.throwIfAborted();
-        onProgress('transfer', READ_SHARE + (transfer * index) / manifest.chunks);
-        const { data } = await source.send('share.copyChunk', { exportId: manifest.exportId, index }, from);
-        await target.send('share.copyPut', { importId, index, data }, into);
+        ({ importId } = await target.send(
+            'share.copyBegin',
+            {
+                feature,
+                bytes: bytes.length,
+                chunks: out.length,
+                sha256: toHex(await (await cryptoProvider()).sha256(bytes))
+            },
+            into
+        ));
+        for (const [index, data] of out.entries()) {
+            hooks.signal?.throwIfAborted();
+            onProgress('transfer', READ_SHARE + transfer / 2 + (transfer * index) / (2 * out.length));
+            await target.send('share.copyPut', { importId, index, data }, into);
+        }
+    } else {
+        ({ importId } = await target.send(
+            'share.copyBegin',
+            { feature, bytes: manifest.bytes, chunks: manifest.chunks, sha256: manifest.sha256 },
+            into
+        ));
+        for (let index = 0; index < manifest.chunks; index += 1) {
+            hooks.signal?.throwIfAborted();
+            onProgress('transfer', READ_SHARE + (transfer * index) / manifest.chunks);
+            const { data } = await chunk(index);
+            await target.send('share.copyPut', { importId, index, data }, into);
+        }
     }
 
     hooks.signal?.throwIfAborted();

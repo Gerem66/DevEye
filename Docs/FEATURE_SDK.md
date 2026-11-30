@@ -452,6 +452,19 @@ clientTier: {
   retrait scellait, et pour l'export du compte. Le module n'écrit rien de tout
   cela. Une table déclarée ici figure aussi dans `accountExport.tables`, sa
   colonne parmi les `sealed`.
+- **Une colonne qui mêle les étages** le dit par `where` : `'is_private = 1'`
+  pour le contenu d'une note, cellule du navigateur quand elle est privée, blob
+  de l'étage ouvert sinon. L'hôte ne touche alors qu'aux lignes retenues.
+- **Copier un élément** : l'arbre de copie du module nomme la valeur du palier
+  (`tier: { column: 'is_private', open: 0, client: 1 }`), et l'hôte fait voyager
+  scellées les colonnes déclarées ici, que le navigateur rouvre et rescelle en
+  route ([SHARING.md](./SHARING.md), « Un élément chiffré par le navigateur »).
+  Le module n'écrit rien de plus. L'hôte refuse au démarrage un arbre qui
+  annonce `tier.client` sans cellule déclarée, et une cellule que l'arbre
+  voudrait expurger (`redact`).
+- **Ce que le navigateur calcule** se partage par les contrats : une fonction
+  pure du module (`digestNote` des Notes) sert au serveur pour ce qu'il lit et
+  au client pour ce qu'il ouvre, et les deux listes se ressemblent.
 - **Ce que le serveur ne fait plus** : lire, valider le contenu, chercher
   dedans, l'agréger, le servir sans personne devant l'écran. Ce qui en a besoin
   n'a pas sa place à cet étage.
@@ -471,8 +484,9 @@ clientTier: {
 Le coffre (`features/password`) est le module de référence, les signatures de
 l'atelier PDF (`features/pdf`) celui d'une donnée du compte
 (`scope: 'account'`, et une bibliothèque qui attend qu'on la déverrouille au
-lieu d'ouvrir l'invite d'office) ; le détail de ce
-que l'étage garantit est dans
+lieu d'ouvrir l'invite d'office), les notes (`features/notes`) celui d'un
+élément qui choisit son étage, se liste sans rien demander et se copie ; le
+détail de ce que l'étage garantit est dans
 [SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur).
 
 ### Le magasin d'objets
@@ -897,8 +911,9 @@ test('la commande affichée suit le code reçu', async () => {
   pas dire au serveur ce que le vrai ne dirait pas. Lever `new Refusal(code)`
   refuse la commande.
 - Une commande partie sans réponse déclarée fait échouer le test, sauf celles
-  que le client envoie de lui-même à chaque ouverture, qui reçoivent la réponse
-  d'un compte ordinaire. `server.calls(commande)` rend ce qui a été reçu.
+  que le client envoie de lui-même (son état à chaque ouverture, sa présence
+  dans un espace), qui reçoivent la réponse d'un compte ordinaire, seul dans
+  son espace. `server.calls(commande)` rend ce qui a été reçu.
 - `server.workspace('personal' | 'shared')` assoit le test dans un espace dont
   l'appelant est propriétaire ; sans cet appel, aucun espace n'est actif et
   `useActiveWorkspace()` rend `null`.

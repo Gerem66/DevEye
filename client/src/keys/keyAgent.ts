@@ -43,9 +43,10 @@ export interface KeyAgent {
     keyring(): Promise<Keyring>;
     /**
      * Les mêmes, sans jamais rien demander : `null` quand il faudrait le mot de
-     * passe. Pour ce qui se relit sur le geste de quelqu'un d'autre.
+     * passe. Pour ce qui se relit sur le geste de quelqu'un d'autre. Avec
+     * `instanceId`, celles du compte d'une autre instance que l'active.
      */
-    peek(): Promise<Keyring | null>;
+    peek(instanceId?: number | null): Promise<Keyring | null>;
     /** Les clés d'un espace partagé de l'instance active, que le serveur garde : rien à demander. */
     workspaceKeyring(workspaceId: number): Promise<WorkspaceKeyring>;
     /**
@@ -200,8 +201,8 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
             opening = { instanceId, task };
             return task;
         },
-        async peek() {
-            const instanceId = deps.activeInstance();
+        async peek(wanted) {
+            const instanceId = wanted === undefined ? deps.activeInstance() : wanted;
             const slot = slots.get(instanceId);
             if (slot) return slot.held.ring;
             const held = await loadKeyring(await deps.provider(), connection(instanceId), null);

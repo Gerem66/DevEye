@@ -12,15 +12,17 @@ import {
     notesGet,
     notesList,
     notesReorder,
-    notesRestore
+    notesRestore,
+    type NoteDraftInput
 } from '../contracts/commands';
-import { defineSdkFeature, FeatureError } from '@deveye/types/sdk/server';
+import { defineSdkFeature, FeatureError, type SdkCipher } from '@deveye/types/sdk/server';
 
 import {
+    assertFits,
     assertPrivateAllowed,
     assertPrivateUnlocked,
+    assertUnlocked,
     bodyCipher,
-    cipherFor,
     decryptFolder,
     decryptPayload,
     encryptFolder,
@@ -29,10 +31,10 @@ import {
     loadNote,
     resolveFolderId,
     toFolder,
-    toMaskedSummary,
-    toNote,
-    toPayload,
-    toSummary,
+    toListed,
+    toRecord,
+    toSealedListed,
+    toSealedRecord,
     tryDecryptPayload,
     WRITE,
     type Ctx
@@ -49,11 +51,27 @@ import {
  * de l'espace actif (`ctx.items.assert`). Depuis la fenêtre, tout se fait sauf
  * la classer (dossier, rang), la passer en privé et la détruire.
  *
+ * Une note privée est une cellule que le navigateur de son auteur a scellée :
+ * rien ici ne l'ouvre. Le serveur la range, la rend session déverrouillée, et
+ * laisse au navigateur son titre, son aperçu et le compte de ses cases.
+ *
  * Les verbes camelCase des dossiers (`notes.folderAdd`...) échappent au filet
  * `MUTATION_VERB` de `_topics.ts` : leur `mutates` se relit à la main. Les
  * actions d'audit gardent leurs clés `note.*` / `folder.*` : le journal en
  * porte déjà des années.
  */
+/**
+ * Le contenu à ranger. Une note privée arrive scellée par le navigateur : elle
+ * n'est acceptée que session déverrouillée, et sous la clé courante. Une note
+ * ordinaire est chiffrée ici, par le chiffre que `open` rend.
+ */
+async function contentOf(ctx: Ctx, draft: NoteDraftInput, open: () => Promise<SdkCipher>): Promise<string> {
+    if (!draft.private) return encryptPayload(await open(), draft);
+    await assertUnlocked(ctx);
+    await ctx.clientTier.assertFresh(draft.sealed);
+    return assertFits(draft.sealed);
+}
+
 export const notesHandlers = [
     defineSdkFeature({
         ...notesList,
@@ -72,23 +90,22 @@ export const notesHandlers = [
             // The archive reads as a history: most recently archived first.
             if (wantArchived) rows.sort((a, b) => (b.archived_at ?? 0) - (a.archived_at ?? 0));
 
-            // Only ask the lock when there is a private note to reveal: asking
-            // slides the grace window.
-            const canReadPrivate = rows.some((r) => r.is_private === 1) ? await ctx.secrecy.isUnlocked() : false;
+            // Only ask the lock when there is a private note to hand over:
+            // asking slides the grace window.
+            const unlocked = rows.some((r) => r.is_private === 1) ? await ctx.secrecy.isUnlocked() : false;
 
             let skipped = 0;
             const notes = (
                 await Promise.all(
                     rows.map(async (r) => {
-                        const isPrivate = r.is_private === 1;
-                        if (isPrivate && !canReadPrivate) return toMaskedSummary(r);
-                        const payload = await tryDecryptPayload(await bodyCipher(ctx, scope, r), r.content);
+                        if (r.is_private === 1) return toSealedListed(r, unlocked);
+                        const payload = await tryDecryptPayload(await bodyCipher(scope, r), r.content);
                         if (!payload) {
                             // Corrupt row (or a key that no longer matches): drop it rather than fail the list.
                             skipped += 1;
                             return null;
                         }
-                        return toSummary(r, payload, isForeign(ctx, r));
+                        return toListed(r, payload, isForeign(ctx, r));
                     })
                 )
             ).filter((n): n is NonNullable<typeof n> => n !== null);
@@ -117,11 +134,14 @@ export const notesHandlers = [
         ...notesGet,
         handler: async (ctx: Ctx, input) => {
             const row = await loadNote(ctx, input.noteId);
+            if (row.is_private === 1) {
+                await assertUnlocked(ctx);
+                return { note: toSealedRecord(row) };
+            }
             const scope = await ctx.sharing.scope();
-            // A private note resolves the guarded DEK here, which throws `locked` on its own.
-            const payload = await decryptPayload(await bodyCipher(ctx, scope, row), row.content);
+            const payload = await decryptPayload(await bodyCipher(scope, row), row.content);
             if (!payload) throw new FeatureError('internal', 'Failed to decrypt note content');
-            return { note: toNote(row, payload, isForeign(ctx, row)) };
+            return { note: toRecord(row, payload, isForeign(ctx, row)) };
         }
     }),
     defineSdkFeature({
@@ -131,7 +151,7 @@ export const notesHandlers = [
         handler: async (ctx: Ctx, input) => {
             assertPrivateAllowed(ctx, input.note.private);
             const folderId = await resolveFolderId(ctx, input.note.folderId);
-            const content = await encryptPayload(cipherFor(ctx, input.note.private), toPayload(input.note));
+            const content = await contentOf(ctx, input.note, () => Promise.resolve(ctx.cipher()));
             const row = await ctx.repo.createNote({
                 userId: ctx.userId,
                 workspaceId: ctx.workspaceId,
@@ -144,7 +164,7 @@ export const notesHandlers = [
                 description: 'Note créée',
                 metadata: { noteId: row.id, private: input.note.private }
             });
-            return { note: toNote(row, toPayload(input.note), false) };
+            return { note: input.note.private ? toSealedRecord(row) : toRecord(row, input.note, false) };
         }
     }),
     defineSdkFeature({
@@ -156,7 +176,7 @@ export const notesHandlers = [
             const foreign = isForeign(ctx, existing);
             if (foreign) {
                 // Depuis une fenêtre, seul le corps se réécrit. En privé, elle
-                // serait chiffrée par le mot de passe d'un membre d'ici, donc
+                // serait chiffrée par le navigateur d'un membre d'ici, donc
                 // illisible chez elle ; dans un dossier d'ici, elle relierait
                 // sa donnée à un classement que son domicile ne voit pas.
                 if (input.note.private) {
@@ -178,12 +198,13 @@ export const notesHandlers = [
             // Le dossier d'une note projetée est le sien, chez elle : gardé tel
             // quel plutôt qu'écrasé par le « sans dossier » que le client renvoie.
             const folderId = foreign ? existing.folder_id : await resolveFolderId(ctx, input.note.folderId);
-            // Re-encrypting with the draft's tier is what moves a note between
-            // tiers. Une note ordinaire est réécrite sous la clé ouverte de son
-            // domicile : la chiffrer avec celle d'ici la rendrait illisible chez elle.
-            const scope = await ctx.sharing.scope();
-            const cipher = input.note.private ? ctx.cipher('session') : await scope.cipherFor(String(input.noteId));
-            const content = await encryptPayload(cipher, toPayload(input.note));
+            // Le brouillon dit sous quelle forme la note s'écrit : c'est ce qui la
+            // fait passer d'un chiffrement à l'autre. Une note ordinaire est
+            // réécrite sous la clé ouverte de son domicile : la chiffrer avec
+            // celle d'ici la rendrait illisible chez elle.
+            const content = await contentOf(ctx, input.note, async () =>
+                (await ctx.sharing.scope()).cipherFor(String(input.noteId))
+            );
             const updated = await ctx.repo.updateNote(input.noteId, existing.workspace_id, {
                 folderId,
                 content,
@@ -199,7 +220,7 @@ export const notesHandlers = [
                 description: 'Note modifiée',
                 metadata: { noteId: input.noteId, private: input.note.private }
             });
-            return { note: toNote(updated, toPayload(input.note), foreign) };
+            return { note: input.note.private ? toSealedRecord(updated) : toRecord(updated, input.note, foreign) };
         }
     }),
     defineSdkFeature({

@@ -13,8 +13,10 @@ import {
     itemTierSchema,
     type FeatureId
 } from '@deveye/types';
+import type { ItemTier } from '@deveye/types/sdk/server';
 import { z } from 'zod';
 
+import { assertFresh, tierKeysOf } from '@/Services/clientTier';
 import { appVersion } from '@/version';
 
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
@@ -32,6 +34,11 @@ import { loadHome } from './_shared';
  * rien n'y est cru. Le paquet est borné, son empreinte vérifiée, sa forme
  * validée ici, et ses lignes par le moteur contre l'arbre du module
  * (`importItemTree`).
+ *
+ * Un élément de l'étage navigateur part avec ses cellules scellées, que ce
+ * serveur ne sait pas ouvrir : le navigateur les rouvre, les rescelle pour
+ * l'arrivée et annonce le paquet qu'il a refait. La destination range alors
+ * des cellules qu'elle ne lit pas non plus.
  */
 
 /** Un paquet vit ce temps-là, d'un côté comme de l'autre : le temps d'un transfert, pas d'une pause. */
@@ -45,7 +52,7 @@ const MAX_BYTES_IN_FLIGHT = 128 * 1024 * 1024;
  * Le contrat du paquet. Il monte quand ce qui voyage change sans que la version
  * de l'app le dise : un paquet d'un autre format est refusé d'un mot.
  */
-const BUNDLE_FORMAT = 2;
+const BUNDLE_FORMAT = 3;
 
 /** Deux versions parlent le même contrat quand majeur et mineur coïncident. */
 const releaseOf = (version: string): string => version.split('.').slice(0, 2).join('.');
@@ -141,8 +148,10 @@ const exportFeature = defineFeature({
         if (tier === null) throw new FeatureError('not_found', 'Élément introuvable');
 
         // Le chiffre du palier : `ctx.secure` lève `locked` tant que le coffre
-        // est fermé, et l'écran le rouvre puis rappelle.
-        const rows = await copy.read(input.itemId, tier === 'session' ? ctx.secure : ctx.secure.open);
+        // est fermé, et l'écran le rouvre puis rappelle. À l'étage navigateur
+        // rien ne s'ouvre ici, mais la session garde la même porte.
+        if (tier === 'client') await assertSessionOpen(ctx);
+        const rows = await copy.read(input.itemId, tier === 'session' ? ctx.secure : ctx.secure.open, tier);
         const json = JSON.stringify({
             format: BUNDLE_FORMAT,
             feature: input.feature,
@@ -168,7 +177,14 @@ const exportFeature = defineFeature({
             description: `${featureDescriptor(input.feature).label} #${input.itemId} lu pour être copié ailleurs`,
             metadata: { feature: input.feature, itemId: input.itemId, tier, bytes }
         });
-        return { exportId, bytes, chunks: chunks.length, sha256: createHash('sha256').update(json).digest('hex') };
+        return {
+            exportId,
+            bytes,
+            chunks: chunks.length,
+            sha256: createHash('sha256').update(json).digest('hex'),
+            tier,
+            cells: tier === 'client' ? [...copy.cells] : []
+        };
     }
 });
 
@@ -189,9 +205,18 @@ const chunkFeature = defineFeature({
 
 // ------------------------------------------------------------------ la destination
 
-/** Le palier que la copie aura ici : un espace partagé n'a pas de palier de session. */
-const tierHere = (ctx: FeatureContext, wanted: 'open' | 'session'): 'open' | 'session' =>
-    wanted === 'session' && ctx.workspace.kind === 'personal' ? 'session' : 'open';
+/**
+ * Le palier que la copie aura ici : seul un espace personnel garde un élément
+ * sous le mot de passe de son titulaire ou sous les clés de son navigateur.
+ */
+const tierHere = (ctx: FeatureContext, wanted: ItemTier): ItemTier =>
+    ctx.workspace.kind === 'personal' ? wanted : 'open';
+
+async function assertSessionOpen(ctx: FeatureContext): Promise<void> {
+    if (!(await ctx.secure.isUnlocked())) {
+        throw new FeatureError('locked', 'Password encryption is locked; unlock with your password');
+    }
+}
 
 const targetFeature = defineFeature({
     ...itemCopyTarget,
@@ -301,13 +326,27 @@ const commitFeature = defineFeature({
         }
 
         const tier = tierHere(ctx, bundle.tier);
+        // Des cellules scellées par un navigateur ne se rangent qu'à son étage :
+        // chiffrées par la clé d'ici, elles ne s'ouvriraient plus pour personne.
+        if (bundle.tier === 'client' && tier !== 'client') {
+            incoming.delete(input.importId);
+            throw new FeatureError('validation', 'Cette copie a été préparée pour un espace personnel.');
+        }
         const cipher = tier === 'session' ? ctx.secure : ctx.secure.open;
         // Coffre fermé, `locked` doit partir AVANT la transaction, paquet gardé :
         // l'écran rouvre le coffre et rappelle, sans rien retransférer.
         if (tier === 'session') await cipher.encrypt('');
+        if (tier === 'client') await assertSessionOpen(ctx);
+        const keys = tier === 'client' ? await tierKeysOf(ctx.db, ctx.crypt, ctx.workspace) : null;
 
         const itemId = await ctx.db.transaction((db) =>
-            copy.write(db.queryable, bundle.rows, { workspaceId: ctx.workspaceId, userId: ctx.userId, cipher, tier })
+            copy.write(db.queryable, bundle.rows, {
+                workspaceId: ctx.workspaceId,
+                userId: ctx.userId,
+                cipher,
+                tier,
+                assertCell: keys ? async (blob) => assertFresh(keys, blob) : undefined
+            })
         );
         incoming.delete(input.importId);
 

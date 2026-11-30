@@ -60,10 +60,11 @@ export default function SecrecyGate({
             const conn = promptFor ? ws.connectionFor(promptFor.instanceId) : ws;
             if (!conn) throw new WsError('closed', 'Instance distante déconnectée');
             const keys = await unlockSession(conn, password, derive);
-            // Les clés du navigateur d'ici seulement : celles d'une autre instance
-            // s'ouvriront quand on s'y trouvera. Un échec ne retient pas la session,
-            // qui est ouverte : elles se redemanderont au besoin.
-            if (keys && !promptFor) await keep(getActiveInstanceId(), keys).catch(() => {});
+            // Les clés du navigateur de l'instance déverrouillée : celles d'une autre
+            // que l'active servent à ce qui y arrive depuis ici (une copie). Un échec
+            // ne retient pas la session, qui est ouverte : elles se redemanderont
+            // au besoin.
+            if (keys) await keep(promptFor ? promptFor.instanceId : getActiveInstanceId(), keys).catch(() => {});
             reset();
             resolveUnlock();
         } catch (e) {

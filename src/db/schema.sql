@@ -2047,7 +2047,7 @@ CREATE TABLE `notes` (
   `workspace_id` int NOT NULL,
   `folder_id` int DEFAULT NULL,
   `sort_order` int NOT NULL DEFAULT '0',
-  `content` text COLLATE utf8mb4_general_ci NOT NULL,
+  `content` mediumtext COLLATE utf8mb4_general_ci NOT NULL,
   `is_private` tinyint NOT NULL DEFAULT '0',
   `archived_at` bigint DEFAULT NULL,
   `updated` bigint NOT NULL DEFAULT (unix_timestamp()),

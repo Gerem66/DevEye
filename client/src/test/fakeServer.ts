@@ -79,11 +79,14 @@ export interface FakeServer {
 type Listener = (event: { data?: string; code?: number }) => void;
 
 /**
- * Ce que le client demande de lui-même à chaque ouverture, avec la réponse
- * d'un compte sans chiffrement par mot de passe. Un test qui en a une autre à
- * donner la déclare avant `connect()`.
+ * Ce que le client demande de lui-même, sans qu'un écran l'ait voulu : à
+ * chaque ouverture, avec la réponse d'un compte sans chiffrement par mot de
+ * passe, et sa présence dans un espace (`live.here`), publiée après un délai
+ * qu'un test lent laisse passer et pas un test rapide. Un test qui en a une
+ * autre à donner la déclare avant `connect()`.
  */
 const AT_OPENING: readonly (readonly [string, Answer<never, unknown>])[] = [
+    ['live.here', () => ({ peers: [] })],
     [
         'secrecy.status',
         () => ({
@@ -176,8 +179,9 @@ class FakeSocket {
 
 /**
  * À appeler en tête d'un fichier de test. Chaque test repart d'une socket
- * fermée et d'un serveur qui ne sait répondre qu'à l'ouverture, et échoue si une
- * commande est partie sans réponse ou si une réponse ne suivait pas son schéma.
+ * fermée et d'un serveur qui ne sait répondre qu'à ce que le client demande de
+ * lui-même, et échoue si une autre commande est partie sans réponse ou si une
+ * réponse ne suivait pas son schéma.
  */
 export function fakeServer(): FakeServer {
     const ciphers: PaperCiphers = { zeroKnowledge: false, held: true, asked: 0 };

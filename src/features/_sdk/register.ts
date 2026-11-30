@@ -1,4 +1,4 @@
-import { isExternalFeatureId, registerExternalFeature, type LiveTopic } from '@deveye/types';
+import { isExternalFeatureId, registerExternalFeature, type ItemCopyCell, type LiveTopic } from '@deveye/types';
 import { DEVEYE_ICON_PATH, externalDescriptorOf, validateManifest, type FeatureManifest } from '@deveye/types/sdk';
 import type {
     FeatureAgentHooks,
@@ -163,7 +163,8 @@ export function registerModules(installed: readonly InstalledFeatureModule[]): v
         }
         // Chaque nom d'un arbre de copie finit interpolé dans du SQL, et une
         // table listée avant celle qu'elle référence s'écrirait sans son id.
-        const treeProblem = mod.server.items?.copy && itemTreeProblem(mod.server.items.copy.tree);
+        const treeProblem =
+            mod.server.items?.copy && (itemTreeProblem(mod.server.items.copy.tree) ?? browserTierProblem(mod.server));
         if (treeProblem) throw new Error(`Module « ${manifest.id} » : arbre de copie invalide (${treeProblem})`);
         const envProblem = mod.server.env && moduleEnvProblem(mod.server.env);
         if (envProblem)
@@ -391,16 +392,29 @@ export function moduleItems(
               plan(itemId: string, workspaceId: number): Promise<SdkCopyPlan>;
               /** `null` : l'élément n'existe plus. */
               tierOf(itemId: string): Promise<ItemTier | null>;
-              /** Les lignes de l'élément, en clair. `cipher` est celui de son palier. */
-              read(itemId: string, cipher: SdkCipher): Promise<ItemTreeRows>;
+              /** Les colonnes qu'un élément de l'étage navigateur porte scellées par lui. */
+              cells: readonly ItemCopyCell[];
+              /**
+               * Les lignes de l'élément, en clair. `cipher` est celui de son
+               * palier ; à l'étage navigateur, le chiffre ouvert, et `cells`
+               * restent scellées.
+               */
+              read(itemId: string, cipher: SdkCipher, tier: ItemTier): Promise<ItemTreeRows>;
               /**
                * Écrit la copie dans `to` et rend son id. `q` est transactionnel.
                * `rows` vient d'un navigateur : le moteur le valide contre l'arbre.
+               * À l'étage navigateur, `assertCell` juge chaque cellule reçue.
                */
               write(
                   q: Queryable,
                   rows: ItemTreeRows,
-                  into: { workspaceId: number; userId: number; cipher: SdkCipher; tier: ItemTier }
+                  into: {
+                      workspaceId: number;
+                      userId: number;
+                      cipher: SdkCipher;
+                      tier: ItemTier;
+                      assertCell?: (blob: string) => Promise<void>;
+                  }
               ): Promise<string>;
           };
       }
@@ -410,6 +424,9 @@ export function moduleItems(
     if (!mod || !items) return undefined;
     const move = items.move;
     const copy = items.copy;
+    const cells = copy ? browserCellsOf(mod.server) : [];
+    const isCell = (table: string, column: string): boolean =>
+        cells.some((c) => c.table === table && c.column === column);
     return {
         homeOf: (itemId, workspaceId) => items.homeOf(mod.repoFor(db), itemId, workspaceId),
         labelOf: (cipher, itemId, workspaceId) => items.labelOf(mod.repoFor(db), cipher, itemId, workspaceId),
@@ -446,7 +463,15 @@ export function moduleItems(
                 copy.plan?.({ q: sdkQueryable(db.queryable), repo: mod.repoFor(db), itemId, workspaceId }) ??
                 Promise.resolve({ blockers: [], drops: [], carries: [] }),
             tierOf: (itemId) => itemTierOf(sdkQueryable(db.queryable), copy.tree, itemId),
-            read: (itemId, cipher) => exportItemTree(sdkQueryable(db.queryable), copy.tree, itemId, cipher),
+            cells,
+            read: (itemId, cipher, tier) =>
+                exportItemTree(
+                    sdkQueryable(db.queryable),
+                    copy.tree,
+                    itemId,
+                    cipher,
+                    tier === 'client' ? isCell : undefined
+                ),
             write: async (q, rows, into) => {
                 const to = into.workspaceId;
                 const tx = sdkQueryable(q);
@@ -462,8 +487,13 @@ export function moduleItems(
                     logger
                 );
                 await copy.admit?.({ q: tx, repo, toWorkspaceId: to, rows, quota });
+                const { assertCell, ...place } = into;
+                if (into.tier === 'client' && !assertCell) {
+                    throw new Error('copie à l’étage navigateur sans contrôle de ses cellules');
+                }
                 const itemId = await importItemTree(tx, copy.tree, rows, {
-                    ...into,
+                    ...place,
+                    cells: into.tier === 'client' && assertCell ? { has: isCell, assertFresh: assertCell } : undefined,
                     keys: moduleRefKeys(mod.manifest.id)
                 });
                 await copy.settle?.({ q: tx, repo, toWorkspaceId: to, itemId });
@@ -551,6 +581,39 @@ export function moduleAccountExports(db: Database, crypt: Encryption): ExportMod
         repo: mod.repoFor(db),
         keys: serverKeysOf(crypt, mod.manifest.id)
     }));
+}
+
+/**
+ * Les colonnes de l'arbre de copie d'un module que le navigateur scelle : ce
+ * que sa déclaration `clientTier` et son arbre ont en commun.
+ */
+function browserCellsOf(server: Pick<FeatureServer, 'clientTier' | 'items'>): ItemCopyCell[] {
+    const tree = server.items?.copy?.tree ?? [];
+    return (server.clientTier?.cells ?? [])
+        .filter((cell) => tree.some((t) => t.table === cell.table && (t.sealed ?? []).includes(cell.column)))
+        .map(({ table, column, label }) => ({ table, column, label }));
+}
+
+/**
+ * Pourquoi l'arbre et les cellules déclarées ne s'accordent pas, ou `null`. Un
+ * arbre qui annonce l'étage navigateur sans cellule y laisserait tout sous la
+ * clé ouverte, et une cellule expurgée devrait être ouverte par le serveur.
+ */
+function browserTierProblem(server: Pick<FeatureServer, 'clientTier' | 'items'>): string | null {
+    const tree = server.items?.copy?.tree ?? [];
+    const cells = browserCellsOf(server);
+    if (tree[0]?.tier?.client !== undefined && cells.length === 0) {
+        return `${tree[0].table}: tier.client sans colonne déclarée dans clientTier`;
+    }
+    for (const cell of cells) {
+        const table = tree.find((t) => t.table === cell.table);
+        if (table?.redact?.[cell.column])
+            return `${cell.table}.${cell.column}: une cellule du navigateur ne s'expurge pas`;
+        if (tree[0]?.tier?.client === undefined) {
+            return `${cell.table}.${cell.column}: cellule du navigateur dans un arbre sans tier.client`;
+        }
+    }
+    return null;
 }
 
 /** Les cellules de l'étage navigateur que les modules déclarent, dans l'ordre d'installation. */

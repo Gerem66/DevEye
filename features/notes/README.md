@@ -2,8 +2,9 @@
 
 Des notes à blocs (paragraphes, cases à cocher, listes, titres, filets)
 rangées dans des dossiers, par espace ; une archive à deux temps ; et, pour
-l'espace personnel, des notes **privées** chiffrées par le mot de passe de
-leur auteur. Ce document dit _pourquoi_ ; le code dit comment.
+l'espace personnel, des notes **privées** chiffrées par le navigateur de leur
+auteur, que le serveur range sans les lire. Ce document dit _pourquoi_ ; le
+code dit comment.
 
 Documents voisins : [Docs/SECURITY_MODEL.md](../../Docs/SECURITY_MODEL.md) (les deux
 étages, section « Notes privées »), [Docs/SHARING.md](../../Docs/SHARING.md) (le
@@ -23,7 +24,9 @@ Notes est un module in-repo sur le SDK des features
   ressources (`notes.count`, `notes.list`) que le sujet `notes` ravive, et les
   commandes. Pas de capacité native, pas d'onglet de réglages propre ;
 - `src/contracts/{domain,commands}.ts` : les schémas zod (blocs, note,
-  résumé, dossier) et les quatorze commandes sous le seul préfixe `notes.` ;
+  résumé, dossier), ce que le serveur et le navigateur calculent du même
+  contenu (`digestNote`), et les quatorze commandes sous le seul préfixe
+  `notes.` ;
 - `src/server/` :
     - `repo.ts` : les deux tables, `notes` et `note_folders`, derrière un seul
       dépôt sur `SdkQueryable` ;
@@ -38,10 +41,13 @@ Notes est un module in-repo sur le SDK des features
       ne suit pas, un dossier appartenant à l'espace quitté) ;
     - `accountExport.ts` : ce que l'export du compte écrit des notes et des
       dossiers ([Docs/ACCOUNT_EXPORT.md](../../Docs/ACCOUNT_EXPORT.md)) ;
-    - `e2e.ts` : le scénario que la page Tests et débogage rejoue (créer,
-      modifier, archiver puis supprimer une note d'essai, sans résidu) ;
+    - `e2e.ts` : les scénarios que la page Tests et débogage rejoue (créer,
+      modifier, archiver puis supprimer une note d'essai, sans résidu ; et une
+      note privée scellée par l'appareil, relue, copiée ici puis dans un
+      espace partagé) ;
     - `handlers.test.ts`, `accountExport.test.ts` : les tests ;
-- `src/client/` : la vue (`Notes.tsx`), la grille et les cartes (`NoteGrid.tsx`,
+- `src/client/` : la vue (`Notes.tsx`), ce que le navigateur ouvre et scelle
+  des notes privées (`cells.ts`), la grille et les cartes (`NoteGrid.tsx`,
   `NoteCard.tsx`), l'éditeur à blocs (`NoteEditor.tsx`, `BlockEditor.tsx`,
   `BlockText.tsx`, et ses primitives pures `blockOps.ts`, `selection.ts`,
   `markdown.ts`), les couleurs (`noteColors.ts`, par jetons du thème),
@@ -67,15 +73,22 @@ claires, pour lister, grouper et classer sans rien déchiffrer.
 
 - une note **ordinaire** vit à l'étage **ouvert** : la clé de l'espace, que le
   serveur sait relire seul. La feature s'ouvre sans invite ;
-- une note **privée** (`is_private = 1`) a son corps à l'étage **de session** : la
-  DEK emballée par le mot de passe. Il n'y a aucun contrôle d'accès par-dessus,
-  c'est le chiffrement qui protège ; session scellée, la liste la rend
-  **masquée** (métadonnées claires, ni titre ni aperçu) et ses écritures
-  répondent `locked`.
+- une note **privée** (`is_private = 1`) a son corps à l'**étage navigateur** :
+  une cellule que le navigateur scelle sous les clés du compte, et que le
+  serveur range sans l'ouvrir. La même colonne `content` porte donc deux
+  étages, que la déclaration `clientTier` du module départage
+  (`where: 'is_private = 1'`). Le serveur ne rend la cellule que session
+  déverrouillée ; le navigateur l'ouvre et en tire le titre, l'aperçu et le
+  compte des cases (`cells.ts`, `digestNote`). Un onglet sans ses clés montre
+  la note **masquée**, et ses écritures répondent `locked` à une session
+  verrouillée ;
+- une note privée d'avant cet étage y passe seule : au démarrage du serveur
+  pour un compte sans chiffrement par mot de passe, par le navigateur du compte
+  sinon, à son premier déverrouillage. D'ici là, la liste la dit en attente.
 
 Le drapeau n'existe que dans l'**espace personnel** : dans un espace partagé,
-les deux étages utilisent la clé de l'espace, et une note « privée » y serait
-lisible par tous. Le serveur refuse (`validation`), l'éditeur ne propose pas le
+tout est sous une clé que tous ses membres reçoivent, et une note « privée » y
+serait lisible par tous. Le serveur refuse (`validation`), l'éditeur ne propose pas le
 bouton. Le détail dans [Docs/SECURITY_MODEL.md](../../Docs/SECURITY_MODEL.md).
 
 ## 3. Le partage inter-espaces
@@ -133,7 +146,11 @@ référence d'autres objets de l'espace d'origine ou en changerait la clé.
 ### Une note privée n'est jamais projetable
 
 C'est une impossibilité mécanique, pas une prudence : son corps est chiffré
-par le mot de passe de son auteur, qu'aucun autre espace ne détient.
+par le navigateur de son auteur, sous des clés qu'aucun autre espace ne
+détient. Elle se **copie**, en revanche : le navigateur la rouvre et la
+rescelle en route, et elle arrive ordinaire dans un espace partagé
+([Docs/SHARING.md](../../Docs/SHARING.md), « Un élément chiffré par le
+navigateur »).
 L'invariant est tenu aux deux portes :
 
 - **à l'entrée**, `items.shareable` répond `false` pour `is_private = 1` et
@@ -205,4 +222,6 @@ dossiers, les restrictions par élément, le partage (listage d'une projection,
 écriture chez elle, refus depuis la fenêtre, oubli des projections d'une note
 qui devient privée) et l'entrée `items` (`homeOf`, `labelOf`, `shareable`).
 `src/server/accountExport.test.ts` vérifie que chaque table du module a un sort
-dans l'export du compte.
+dans l'export du compte. `src/client/cells.test.ts` couvre ce que le navigateur
+ouvre, scelle et masque, et `src/client/Notes.test.tsx` l'écran (une note
+privée ouverte, masquée puis révélée, enregistrée scellée).

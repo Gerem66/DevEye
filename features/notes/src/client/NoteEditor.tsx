@@ -10,6 +10,7 @@ import {
     openInfo,
     OpenPopup,
     Popup,
+    Term,
     useActiveWorkspace,
     useSecrecy
 } from 'deveye-sdk-client';
@@ -25,7 +26,7 @@ export interface NoteDraft {
     title: string;
     folderId: number | null;
     blocks: NoteBlock[];
-    /** Encrypt with the password-protected key instead of the open one. */
+    /** Scellée par ce navigateur plutôt que chiffrée par le serveur sous la clé de l'espace. */
     private: boolean;
 }
 
@@ -71,10 +72,10 @@ function showPrivateInfo(passwordEncryption: boolean) {
             <>
                 <p>
                     Une note ordinaire est chiffrée avec une clé que le serveur sait déballer seul : elle s’ouvre sans
-                    aucune saisie. Une note <strong>privée</strong> est verrouillée par le chiffrement par mot de passe
-                    : tant que la session n’est pas déverrouillée, son titre comme son contenu restent illisibles, y
-                    compris pour le serveur. Une fois la session déverrouillée, le serveur la déchiffre en mémoire pour
-                    vous l’afficher.
+                    aucune saisie. Une note <strong>privée</strong> est{' '}
+                    <Term id='browserEncryption'>chiffrée dans votre navigateur</Term> : son titre comme son contenu
+                    partent déjà chiffrés, et le serveur les range sans pouvoir les lire, même pendant que vous vous en
+                    servez. Votre mot de passe l’ouvre.
                 </p>
                 {!passwordEncryption && (
                     <p>
@@ -84,8 +85,8 @@ function showPrivateInfo(passwordEncryption: boolean) {
                 )}
                 <p>
                     Dans la liste, une note privée verrouillée s’affiche avec un cadenas ; « Déchiffrer » demande votre
-                    mot de passe et les révèle toutes d’un coup. Basculer ce réglage re-chiffre la note à
-                    l’enregistrement.
+                    mot de passe et les révèle toutes d’un coup. Son aperçu et le compte de ses cases sont calculés par
+                    votre navigateur. Basculer ce réglage re-chiffre la note à l’enregistrement.
                 </p>
             </>
         )
@@ -202,7 +203,7 @@ export default function NoteEditor() {
             tall={expanded}
             headerAction={
                 <>
-                    {/* Une note privée est chiffrée par le mot de passe de son
+                    {/* Une note privée est chiffrée par le navigateur de son
                         auteur, donc jamais projetable : l'onglet Partage ne lui est
                         pas proposé, plutôt qu'ouvert sur un refus. */}
                     {stored && (
@@ -252,7 +253,7 @@ export default function NoteEditor() {
                             <p className={styles.privateNotice}>
                                 <span className={`icon ${styles.toggleIcon} icon-${isPrivate ? 'lock' : 'unlock'}`} />
                                 {isPrivate
-                                    ? 'La note sera re-chiffrée avec votre mot de passe à l’enregistrement.'
+                                    ? 'La note sera chiffrée dans votre navigateur à l’enregistrement.'
                                     : 'La note sera lisible sans mot de passe après l’enregistrement.'}
                             </p>
                         ) : undefined
@@ -275,8 +276,8 @@ export default function NoteEditor() {
                                 illisible pour les autres membres d'un espace partagé, et
                                 illisible chez elle si elle vient d'un autre espace. Le
                                 serveur refuse les deux, le bouton ne s'affiche pas. Sans
-                                chiffrement par mot de passe, la clé est déballable par le
-                                serveur : le bouton s'explique au lieu de s'offrir. */}
+                                chiffrement par mot de passe, le serveur garde une copie
+                                de la clé : le bouton s'explique au lieu de s'offrir. */}
                             {isPersonalWorkspace && !stored?.foreign && (
                                 <button
                                     type='button'

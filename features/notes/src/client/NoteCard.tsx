@@ -27,8 +27,8 @@ interface NoteCardProps {
 }
 
 /**
- * A `masked` note (private, session still locked) shows only a padlock: no title
- * or body ever reached the client. Cards are drag sources only, the surrounding
+ * A `masked` note (privée, que cet onglet n'a pas ouverte) shows only a padlock:
+ * rien de son contenu n'est connu ici. Cards are drag sources only, the surrounding
  * {@link NoteGrid} owns the drop side; masked ones drag too, since positioning
  * never touches the body. Une note projetée depuis un autre espace n'a ni le menu
  * ni le glisser : son rang est celui de son domicile, et le serveur refuse de la
@@ -64,16 +64,18 @@ export default function NoteCard({ note, folders, draggable, onOpen, onMove, onD
     };
 
     if (note.masked) {
+        // Une clé perdue ne revient pas : la carte le dit au lieu d'offrir un déverrouillage.
+        const lost = note.mask === 'lost';
         return (
             <button
                 type='button'
                 className={`${styles.card} ${styles.cardMasked}`}
                 onClick={() => onOpen(note)}
-                aria-label='Note privée, déchiffrer'
+                aria-label={lost ? 'Note privée illisible' : 'Note privée, déchiffrer'}
                 {...dnd}
             >
                 <span className={`icon ${styles.maskedIcon} icon-lock`} />
-                <span className={styles.maskedLabel}>Note privée</span>
+                <span className={styles.maskedLabel}>{lost ? 'Note privée illisible' : 'Note privée'}</span>
             </button>
         );
     }

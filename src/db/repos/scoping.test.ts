@@ -565,7 +565,8 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             purgeOrphanLogsNaming: { args: ['p', 0] },
             purgeSignupsLike: { args: ['%x%'] },
             ageTestAccount: { args: [1, 'h'] },
-            plantTestVaultEntry: { args: [1, 2, 'c'] }
+            plantTestVaultEntry: { args: [1, 2, 'c'] },
+            plantTestPrivateNote: { args: [1, 2, 'c'] }
         }
     }
 };
