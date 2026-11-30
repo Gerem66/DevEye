@@ -148,28 +148,20 @@ function Notes() {
      * Une note privée part scellée : le chiffre est demandé pour ce geste, et
      * c'est lui qui redemande le mot de passe à un onglet sans clés. Le serveur
      * ne rend que ce qu'il sait de la note, le contenu affiché est le brouillon.
+     * Lève en cas de refus : c'est l'éditeur, resté ouvert, qui le dit.
      */
     const saveDraft = useCallback(
-        async (existing: Note | null, draft: NoteDraft) => {
-            try {
-                const { title, blocks, folderId } = draft;
-                const note: NoteDraftInput = draft.private
-                    ? { private: true, folderId, sealed: await sealPayload(await api.clientCipher(), draft) }
-                    : { private: false, folderId, title, blocks };
-                const res = existing
-                    ? await withSecrecy(() => api.send('notes.edit', { noteId: existing.id, note }))
-                    : await withSecrecy(() => api.send('notes.add', { note }));
-                const { id, sortOrder, foreign, updated, created } = res.note;
-                upsert({ ...draft, id, sortOrder, foreign, updated, created, folderId: res.note.folderId });
-                if (!existing) invalidate('notes.count');
-            } catch (e) {
-                if (!(e instanceof UnlockCancelledError)) setActionError(errorNote(e, 'Enregistrement impossible.'));
-                else
-                    setActionError({
-                        message: 'Note non enregistrée : le mot de passe n’a pas été saisi.',
-                        code: 'locked'
-                    });
-            }
+        async (existing: Note | null, draft: NoteDraft): Promise<void> => {
+            const { title, blocks, folderId } = draft;
+            const note: NoteDraftInput = draft.private
+                ? { private: true, folderId, sealed: await sealPayload(await api.clientCipher(), draft) }
+                : { private: false, folderId, title, blocks };
+            const res = existing
+                ? await withSecrecy(() => api.send('notes.edit', { noteId: existing.id, note }))
+                : await withSecrecy(() => api.send('notes.add', { note }));
+            const { id, sortOrder, foreign, updated, created } = res.note;
+            upsert({ ...draft, id, sortOrder, foreign, updated, created, folderId: res.note.folderId });
+            if (!existing) invalidate('notes.count');
         },
         [workspaceId, upsert]
     );
@@ -194,7 +186,12 @@ function Notes() {
                 }
             }
 
-            const input: NoteEditorInput = { note: existing, folderId: existing ? existing.folderId : targetFolderId };
+            const saved = existing;
+            const input: NoteEditorInput = {
+                note: existing,
+                folderId: existing ? existing.folderId : targetFolderId,
+                save: (draft) => saveDraft(saved, draft)
+            };
             // Déclaré le temps de l'édition, pour que deux membres sur la même
             // note se voient.
             setOpenNoteId(existing?.id ?? null);
@@ -212,10 +209,7 @@ function Notes() {
                 } catch (e) {
                     setActionError(errorNote(e, 'Archivage impossible.'));
                 }
-                return;
             }
-
-            if (typeof result === 'object') await saveDraft(existing, result);
         },
         [workspaceId, saveDraft]
     );

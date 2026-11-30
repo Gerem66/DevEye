@@ -6,13 +6,17 @@ import {
     Button,
     ClosePopup,
     DialogCancelButton,
+    errorNote,
+    ErrorNote,
     FeatureSettingsButton,
     openInfo,
     OpenPopup,
     Popup,
     Term,
+    UnlockCancelledError,
     useActiveWorkspace,
-    useSecrecy
+    useSecrecy,
+    type ErrorNoteInput
 } from 'deveye-sdk-client';
 import BlockEditor from './BlockEditor';
 import { exportNotePdf } from './exportPdf';
@@ -30,7 +34,7 @@ export interface NoteDraft {
     private: boolean;
 }
 
-export type NoteEditorResult = NoteDraft | 'delete' | null;
+export type NoteEditorResult = 'saved' | 'delete' | null;
 
 /**
  * `note` is the note to edit, or null to create. `folderId` files a *new* note
@@ -39,6 +43,11 @@ export type NoteEditorResult = NoteDraft | 'delete' | null;
 export interface NoteEditorInput {
     note: Note | null;
     folderId: number | null;
+    /**
+     * Enregistre le brouillon. L'éditeur ne se referme qu'une fois la note
+     * enregistrée : un refus le laisse ouvert, le texte intact, et s'y affiche.
+     */
+    save: (draft: NoteDraft) => Promise<void>;
 }
 
 function emptyBlocks(): NoteBlock[] {
@@ -118,8 +127,14 @@ export default function NoteEditor() {
     // Snapshot of the editable state the editor opened with, to detect unsaved
     // edits (blocks compared structurally).
     const initial = useRef({ title: '', private: false, blocks: '' });
+    const persist = useRef<NoteEditorInput['save'] | null>(null);
+    const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
+    const [saveError, setSaveError] = useState<ErrorNoteInput | null>(null);
 
     function handleOpen(input: NoteEditorInput) {
+        persist.current = input?.save ?? null;
+        setSaveError(null);
         const note = input?.note ?? null;
         if (!note) {
             setMode('add');
@@ -154,7 +169,8 @@ export default function NoteEditor() {
         ClosePopup(NOTE_EDITOR_POPUP, result);
     }
 
-    function save() {
+    async function save() {
+        if (savingRef.current) return;
         const draft: NoteDraft = {
             title: title.trim(),
             folderId,
@@ -163,11 +179,26 @@ export default function NoteEditor() {
         };
         // An entirely empty note (no title and no content) is a no-op cancel
         // rather than persisting a blank row.
-        if (draft.title === '' && draft.blocks.length === 0) {
+        if ((draft.title === '' && draft.blocks.length === 0) || !persist.current) {
             close(null);
             return;
         }
-        close(draft);
+        savingRef.current = true;
+        setSaving(true);
+        setSaveError(null);
+        try {
+            await persist.current(draft);
+            close('saved');
+        } catch (e) {
+            setSaveError(
+                e instanceof UnlockCancelledError
+                    ? { message: 'Note non enregistrée : le mot de passe n’a pas été saisi.', code: 'locked' }
+                    : errorNote(e, 'Enregistrement impossible.')
+            );
+        } finally {
+            savingRef.current = false;
+            setSaving(false);
+        }
     }
 
     /** Confirm deletion in a popup over the editor; only close once confirmed. */
@@ -197,9 +228,9 @@ export default function NoteEditor() {
             width={editorWidth}
             onInputChange={handleOpen}
             onClosePopup={() => close(null)}
-            onSubmit={save}
+            onSubmit={() => void save()}
             dirty={dirty}
-            onSave={save}
+            onSave={() => void save()}
             tall={expanded}
             headerAction={
                 <>
@@ -249,14 +280,20 @@ export default function NoteEditor() {
                     onChange={setBlocks}
                     fill={expanded}
                     notice={
-                        isPrivate !== initial.current.private ? (
-                            <p className={styles.privateNotice}>
-                                <span className={`icon ${styles.toggleIcon} icon-${isPrivate ? 'lock' : 'unlock'}`} />
-                                {isPrivate
-                                    ? 'La note sera chiffrée dans votre navigateur à l’enregistrement.'
-                                    : 'La note sera lisible sans mot de passe après l’enregistrement.'}
-                            </p>
-                        ) : undefined
+                        <>
+                            {/* Sur place, près du bouton : l'éditeur n'a pas de titre sous lequel ranger le bandeau. */}
+                            <ErrorNote note={saveError} inline />
+                            {isPrivate !== initial.current.private && (
+                                <p className={styles.privateNotice}>
+                                    <span
+                                        className={`icon ${styles.toggleIcon} icon-${isPrivate ? 'lock' : 'unlock'}`}
+                                    />
+                                    {isPrivate
+                                        ? 'La note sera chiffrée dans votre navigateur à l’enregistrement.'
+                                        : 'La note sera lisible sans mot de passe après l’enregistrement.'}
+                                </p>
+                            )}
+                        </>
                     }
                     footerActions={
                         <>
@@ -330,7 +367,9 @@ export default function NoteEditor() {
                     footerButtons={
                         <>
                             <DialogCancelButton>Annuler</DialogCancelButton>
-                            <Button onClick={save}>Enregistrer</Button>
+                            <Button onClick={() => void save()} disabled={saving}>
+                                {saving ? 'Enregistrement…' : 'Enregistrer'}
+                            </Button>
                         </>
                     }
                 />

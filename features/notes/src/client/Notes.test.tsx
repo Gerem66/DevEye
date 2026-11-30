@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { fakeServer, paperCell, readPaperCell } from 'deveye-sdk-client/testing';
+import { fakeServer, paperCell, readPaperCell, Refusal } from 'deveye-sdk-client/testing';
 
 import { NOTE_CELL, type ListedNote, type NotePayload } from '../contracts/domain';
 import { manifest } from '../manifest';
@@ -130,4 +130,35 @@ test('enregistre une note privée scellée : le serveur ne reçoit ni son titre 
         title: 'Journal relu'
     });
     await screen.findByText('Journal relu');
+});
+
+test('garde l’éditeur ouvert et le texte tapé quand l’enregistrement est refusé, puis enregistre au second essai', async () => {
+    await mount([COURSES]);
+    const record = { ...META, id: 1 };
+    const { archivedAt: _archivedAt, ...meta } = record;
+    void _archivedAt;
+    const blocks = [{ type: 'text' as const, text: 'Lait' }];
+    notes.on('notes.get', () => ({ note: { ...meta, private: false as const, title: 'Courses', blocks } }));
+    let refuse = true;
+    notes.on('notes.edit', ({ note }) => {
+        if (refuse) throw new Refusal('internal', 'boom');
+        return { note: { ...meta, private: false as const, title: note.private ? '' : note.title, blocks } };
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('Courses'));
+    const title = await screen.findByPlaceholderText('Titre de la note');
+    await user.clear(title);
+    await user.type(title, 'Courses du samedi');
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+
+    // Le refus s'affiche dans l'éditeur, qui garde ce qui a été tapé.
+    await screen.findByText('Enregistrement impossible.');
+    assert.equal((screen.getByPlaceholderText('Titre de la note') as HTMLInputElement).value, 'Courses du samedi');
+    assert.ok(!screen.queryByText('Courses du samedi'));
+
+    refuse = false;
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await screen.findByText('Courses du samedi');
+    assert.ok(!screen.queryByPlaceholderText('Titre de la note'));
+    assert.equal(notes.calls('notes.edit').length, 2);
 });
