@@ -6,9 +6,9 @@ import { manifest } from '../manifest';
 import type { ProjectCard, ProjectPriority, ProjectTagKind } from '../contracts/domain';
 
 /**
- * L'envoi typé des commandes du module. Le portefeuille et les compteurs
- * s'appellent tels quels ; tout appel touchant un projet confidentiel passe par
- * le `withSecrecy` du barrel, qui ouvre l'invite sur un `locked` puis rejoue.
+ * L'envoi typé des commandes du module. Les compteurs et les liaisons
+ * s'appellent tels quels ; tout ce qui lit ou écrit le contenu d'un projet
+ * passe par `gestures.ts`, qui scelle et ouvre celui d'un projet confidentiel.
  */
 export const api = featureApi(manifest);
 

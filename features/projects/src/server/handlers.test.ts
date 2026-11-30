@@ -25,6 +25,7 @@ import {
     projectCardUpdate,
     projectCardSetMilestone,
     projectColumnAdd,
+    projectColumnPurge,
     projectColumnRemove,
     projectCommands,
     projectCount,
@@ -59,7 +60,6 @@ import {
     projectRepoList,
     projectRepoUnlink,
     projectRestore,
-    projectSetSecurityTier,
     projectSetStatus,
     projectSetVersion,
     projectUpdate,
@@ -91,7 +91,13 @@ import {
     WHITEBOARD_ITEMS_PROVIDER
 } from '@deveye/types/sdk';
 import { FeatureError, type SdkCipher, type SdkFeatureContext } from '@deveye/types/sdk/server';
-import { createTestContext, testDomain, type TestContext, type TestContextOverrides } from '@deveye/types/sdk/testing';
+import {
+    createTestContext,
+    paperCell,
+    testDomain,
+    type TestContext,
+    type TestContextOverrides
+} from '@deveye/types/sdk/testing';
 
 import { projectsHandlers } from './handlers';
 import { slugify, uniqueSlug } from './publication';
@@ -101,10 +107,10 @@ import { memoryPublicationRepo, type MemoryPublicationRepo } from './testing/pub
 
 /**
  * Les handlers du module, sur le harnais du SDK. Ce qui mérite d'être tenu, c'est ce
- * qui ne lève nulle part quand ça se dérègle : les deux étages par projet et la
- * conversion qui re-chiffre tout l'arbre, le verrou (masquer plutôt que lever dans
- * les listes, `locked` sur un projet gardé, sauf quand aucun corps chiffré n'est
- * touché), les sujets battus par chaque écriture, les liaisons passées par les
+ * qui ne lève nulle part quand ça se dérègle : les deux étages par projet (ouvert,
+ * que le serveur chiffre, et confidentiel, qu'il range scellé sans l'ouvrir), le
+ * verrou (masquer plutôt que lever dans les listes, `locked` sur un projet
+ * confidentiel), les sujets battus par chaque écriture, les liaisons passées par les
  * contrats d'éléments, les gardes de forme (pas de carte qui change de projet, pas
  * de cycle, pas de colonne pleine retirée, un assigné ou une mention qui est un
  * membre), la frise posée par les mutations elles-mêmes, et le partage
@@ -330,14 +336,6 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
         }
         return map;
     };
-    const cells = [
-        { table: 'project_columns', list: () => rows.columns },
-        { table: 'project_cards', list: () => rows.cards },
-        { table: 'project_messages', list: () => rows.messages },
-        { table: 'project_milestones', list: () => rows.milestones },
-        { table: 'project_events', list: () => rows.events },
-        { table: 'ft_projects_dashboard_tiles', list: () => rows.dashboard }
-    ];
     return {
         rows,
         projects: {
@@ -395,11 +393,6 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
             async setVersionSource(id, ws, source) {
                 const row = locate(rows.projects, id, ws);
                 if (row) row.version_source = source;
-                return row;
-            },
-            async setSecurityTier(id, ws, tier, content) {
-                const row = locate(rows.projects, id, ws);
-                if (row) Object.assign(row, { security_tier: tier, content });
                 return row;
             },
             async archive(id, ws, at) {
@@ -858,19 +851,6 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
                 found.last_check_at = outcome.at;
             }
         },
-        rekey: {
-            readTree: async (projectId, ws) =>
-                cells.flatMap(({ table, list }) =>
-                    list()
-                        .filter((r) => r.project_id === projectId && r.workspace_id === ws && r.content !== '')
-                        .map((r) => ({ table, column: 'content', id: r.id, value: r.content }))
-                ),
-            async write(projectId, cell) {
-                const list = cells.find((c) => c.table === cell.table)?.list() ?? [];
-                const row = list.find((r) => r.id === cell.id && r.project_id === projectId);
-                if (row) row.content = cell.value;
-            }
-        },
         publication: memoryPublicationRepo(() => rows.projects)
     };
 }
@@ -948,13 +928,48 @@ const DRAFT: ProjectDraft = {
     dueDate: null
 };
 
-/** Un projet ouvert (1) et un projet gardé (2), chacun avec une colonne et une carte. */
+/** Ce que le navigateur scellerait : une cellule de papier du harnais, sous sa clé courante. */
+const cell = (value: unknown): string => paperCell(JSON.stringify(value));
+
+const SECRET = cell({ title: 'Secret', icon: '', description: '', tags: [], version: '', timelineZoom: 'week' });
+const SECRET_COLUMN = cell({ name: 'À faire' });
+const SECRET_CARD = cell({ title: 'Carte secrète', description: '', checklist: [] });
+/** Le fait que le navigateur inscrit à la création, scellé. */
+const CREATED = cell({ label: 'Secret', from: null, to: null });
+
+/** Ce qui reste en clair du profil d'un projet confidentiel. */
+const SEALED_PROFILE = {
+    status: 'active' as const,
+    showOverview: true,
+    showTimeline: true,
+    startDate: null,
+    dueDate: null
+};
+
+/** La création d'un projet confidentiel, telle que le navigateur l'envoie. */
+const SEALED_ADD = {
+    securityTier: 'guarded' as const,
+    project: { ...SEALED_PROFILE, sealed: SECRET },
+    columns: [
+        { sealed: SECRET_COLUMN, countsAsDone: false, wipLimit: null },
+        { sealed: SECRET_COLUMN, countsAsDone: true, wipLimit: null }
+    ],
+    events: [{ kind: 'projects.created' as const, sealed: CREATED }]
+};
+
+/**
+ * Un projet ouvert (1) et un projet confidentiel (2), chacun avec une colonne et
+ * une carte. Le second est fait de cellules : le serveur ne les ouvre pas.
+ */
 function seedTwoTiers(repo: FakeRepo): void {
-    repo.rows.projects.push(project({ id: 1 }), project({ id: 2, security_tier: 'guarded', content: body('Secret') }));
-    repo.rows.columns.push(column({ id: 10, project_id: 1 }), column({ id: 20, project_id: 2 }));
+    repo.rows.projects.push(project({ id: 1 }), project({ id: 2, security_tier: 'guarded', content: SECRET }));
+    repo.rows.columns.push(
+        column({ id: 10, project_id: 1 }),
+        column({ id: 20, project_id: 2, content: SECRET_COLUMN })
+    );
     repo.rows.cards.push(
         card({ id: 11, project_id: 1, column_id: 10 }),
-        card({ id: 21, project_id: 2, column_id: 20 })
+        card({ id: 21, project_id: 2, column_id: 20, content: SECRET_CARD })
     );
 }
 
@@ -1070,17 +1085,24 @@ describe('projects.list / projects.count : le portefeuille', () => {
         assert.deepEqual(await handlerFor(projectCount)(contextWith(repo), {}), { count: 2 });
     });
 
-    it('révèle le projet gardé quand la session est déverrouillée', async () => {
+    it('rend la cellule du projet confidentiel quand la session est déverrouillée, sans rien en lire', async () => {
         const repo = fakeRepo();
         seedTwoTiers(repo);
         const listed = await handlerFor(projectList)(contextWith(repo), {});
         assert.deepEqual(
-            listed.projects.map((p) => [p.project.title, p.masked]),
+            listed.projects.map((p) => [p.project.title, p.masked, p.project.sealed]),
             [
-                ['Projet 1', false],
-                ['Secret', false]
+                ['Projet 1', false, undefined],
+                ['', false, SECRET]
             ]
         );
+        // Verrouillée, pas même la cellule ne part.
+        const locked = await handlerFor(projectList)(contextWith(repo, { unlocked: false }), {});
+        assert.ok(!JSON.stringify(locked).includes(SECRET));
+        // Un contenu resté sous l'étage du serveur attend son navigateur : `null`.
+        repo.rows.projects[1].content = 'blob de l’ancien étage';
+        const waiting = await handlerFor(projectList)(contextWith(repo), {});
+        assert.deepEqual([waiting.projects[1].masked, waiting.projects[1].project.sealed], [false, null]);
     });
 
     it('ne liste que l’espace de l’appelant, et les archivés à part', async () => {
@@ -1113,7 +1135,7 @@ describe('projects.get : le détail', () => {
             failsWith('locked')
         );
         const got = await handlerFor(projectGet)(contextWith(repo), { projectId: 2 });
-        assert.equal(got.project.title, 'Secret');
+        assert.deepEqual([got.project.title, got.project.sealed], ['', SECRET]);
         assert.equal(got.project.securityTier, 'guarded');
     });
 
@@ -1125,10 +1147,10 @@ describe('projects.get : le détail', () => {
 });
 
 describe('projects.add : les deux étages', () => {
-    it('un projet gardé est refusé dans un espace partagé, sans rien écrire', async () => {
+    it('un projet confidentiel est refusé dans un espace partagé, sans rien écrire', async () => {
         const repo = fakeRepo();
         await assert.rejects(
-            handlerFor(projectAdd)(contextWith(repo, { kind: 'shared' }), { project: DRAFT, securityTier: 'guarded' }),
+            handlerFor(projectAdd)(contextWith(repo, { kind: 'shared' }), SEALED_ADD),
             failsWith('validation')
         );
         assert.equal(repo.rows.projects.length, 0);
@@ -1155,14 +1177,41 @@ describe('projects.add : les deux étages', () => {
         assert.equal(ctx.recorded.audits[0]?.action, 'projects.create');
     });
 
-    it('un projet gardé s’écrit sous le codec gardé dans un espace personnel, colonnes et frise comprises', async () => {
+    it('un projet confidentiel est rangé tel que le navigateur l’a scellé, colonnes et frise comprises', async () => {
         const repo = fakeRepo();
         const ctx = tagging(contextWith(repo, { kind: 'personal' }));
-        const added = await handlerFor(projectAdd)(ctx, { project: DRAFT, securityTier: 'guarded' });
-        assert.equal(added.project.securityTier, 'guarded');
-        assert.ok(repo.rows.projects[0].content.startsWith('session:'));
-        assert.ok(repo.rows.columns.every((c) => c.content.startsWith('session:')));
-        assert.ok(repo.rows.events[0].content.startsWith('session:'));
+        const added = await handlerFor(projectAdd)(ctx, SEALED_ADD);
+        // Le serveur ne rend que la cellule : il n'a rien su en lire.
+        assert.deepEqual(
+            [added.project.securityTier, added.project.title, added.project.sealed],
+            ['guarded', '', SECRET]
+        );
+        assert.equal(repo.rows.projects[0].content, SECRET);
+        assert.deepEqual(
+            repo.rows.columns.map((c) => [c.content, c.counts_as_done]),
+            [
+                [SECRET_COLUMN, 0],
+                [SECRET_COLUMN, 1]
+            ]
+        );
+        assert.deepEqual(
+            repo.rows.events.map((e) => [e.kind, e.content]),
+            [['projects.created', CREATED]]
+        );
+        assert.equal(ctx.recorded.audits[0]?.action, 'projects.create');
+    });
+
+    it('rien d’un projet confidentiel ne s’écrit session verrouillée, sous une clé périmée, ou avec un fait d’un autre geste', async () => {
+        const repo = fakeRepo();
+        const add = handlerFor(projectAdd);
+        await assert.rejects(add(contextWith(repo, { unlocked: false }), SEALED_ADD), failsWith('locked'));
+        // Une seule cellule sous une clé retirée refuse la création entière.
+        await assert.rejects(add(contextWith(repo, { clientKid: 2 }), SEALED_ADD), failsWith('conflict'));
+        await assert.rejects(
+            add(contextWith(repo), { ...SEALED_ADD, events: [{ kind: 'projects.archived', sealed: CREATED }] }),
+            failsWith('validation')
+        );
+        assert.deepEqual([repo.rows.projects.length, repo.rows.columns.length, repo.rows.events.length], [0, 0, 0]);
     });
 });
 
@@ -1176,7 +1225,7 @@ describe('projects.update / setStatus / setVersion : le profil', () => {
             failsWith('locked')
         );
         await assert.rejects(handlerFor(projectArchive)(ctx, { projectId: 2 }), failsWith('locked'));
-        assert.equal(repo.rows.projects[1].content, body('Secret'));
+        assert.equal(repo.rows.projects[1].content, SECRET);
         assert.equal(repo.rows.projects[1].archived_at, null);
     });
 
@@ -1232,152 +1281,248 @@ describe('projects.update / setStatus / setVersion : le profil', () => {
     });
 });
 
-describe('projects.setSecurityTier : la conversion d’étage', () => {
-    /** Un projet ouvert relié partout, tout son arbre sous le codec ouvert étiqueté. */
-    function seedLinked(repo: FakeRepo): void {
-        repo.rows.projects.push(
-            project({ id: 1, version_source: 'github_release', content: `server:${body('Projet 1', '2.0')}` })
-        );
-        repo.rows.columns.push(column({ id: 10, project_id: 1, content: 'server:{"name":"À faire"}' }));
-        repo.rows.cards.push(
-            card({
-                id: 11,
-                project_id: 1,
-                column_id: 10,
-                content: 'server:{"title":"T","description":"","checklist":[]}'
-            })
-        );
-        repo.rows.messages.push(message({ id: 12, card_id: 11, project_id: 1, content: 'server:{"text":"m"}' }));
-        repo.rows.milestones.push({
-            id: 13,
-            project_id: 1,
-            workspace_id: 1,
-            due_date: 10,
-            reached_at: null,
-            sort_order: 0,
-            content: 'server:{"name":"J","description":""}',
-            created: 1
-        });
-        repo.rows.events.push(event({ id: 14, project_id: 1, content: 'server:{"label":"e","from":null,"to":null}' }));
-        repo.rows.links.repo.push({ project_id: 1, workspace_id: 1, item_id: 5 });
-        repo.rows.links.database.push({ project_id: 1, workspace_id: 1, item_id: 6 });
-        repo.rows.links.site.push({ project_id: 1, workspace_id: 1, item_id: 7 });
-        repo.rows.links.pack.push({ project_id: 1, workspace_id: 1, item_id: 4 });
-        repo.rows.links.board.push({ project_id: 1, workspace_id: 1, item_id: 3 });
-        repo.rows.links.app.push({ project_id: 1, workspace_id: 1, item_id: 2 });
-        repo.rows.links.deploy.push({ project_id: 1, workspace_id: 1, item_id: 8 });
-        repo.rows.links.uptime.push({ project_id: 1, workspace_id: 1, item_id: 9 });
-    }
-
-    it('passer en confidentiel re-chiffre tout l’arbre, retire les liaisons d’espace et coupe le suivi des releases', async () => {
-        const repo = fakeRepo();
-        seedLinked(repo);
-        const ctx = tagging(contextWith(repo, { kind: 'personal' }));
-        const converted = await handlerFor(projectSetSecurityTier)(ctx, { projectId: 1, securityTier: 'guarded' });
-        assert.equal(converted.project.securityTier, 'guarded');
-        assert.equal(converted.project.title, 'Projet 1');
-        assert.equal(converted.project.versionSource, 'manual');
-
-        // Chaque cellule de l'arbre est relue sous le codec gardé, rien ne reste sous
-        // l'ancien.
-        const tree = [
-            repo.rows.projects[0].content,
-            repo.rows.columns[0].content,
-            repo.rows.cards[0].content,
-            repo.rows.messages[0].content,
-            repo.rows.milestones[0].content
-        ];
-        assert.ok(
-            tree.every((c) => c.startsWith('session:')),
-            tree.join('\n')
-        );
-
-        // Les liaisons aux objets d'espace tombent ; les services surveillés, que le
-        // module ne relie pas par un contrat d'espace ouvert, restent.
-        assert.deepEqual(
-            [
-                repo.rows.links.repo,
-                repo.rows.links.database,
-                repo.rows.links.site,
-                repo.rows.links.pack,
-                repo.rows.links.board,
-                repo.rows.links.app,
-                repo.rows.links.deploy
-            ].map((l) => l.length),
-            [0, 0, 0, 0, 0, 0, 0]
-        );
-        assert.equal(repo.rows.links.uptime.length, 1);
-
-        // Les événements de déliaison sont écrits sous l'ancien étage puis convertis
-        // avec le reste ; la conversion elle-même l'est sous le nouveau.
-        const kinds = repo.rows.events.map((e) => e.kind);
-        assert.deepEqual(kinds, [
-            'projects.status',
-            'projects.repoUnlink',
-            'projects.databaseUnlink',
-            'projects.audienceUnlink',
-            'projects.hostingUnlink',
-            'projects.whiteboardUnlink',
-            'projects.appstoresUnlink',
-            'projects.deployUnlink',
-            'projects.securityTier'
-        ]);
-        assert.ok(repo.rows.events.every((e) => e.content.startsWith('session:')));
-        assert.equal(ctx.recorded.audits[0]?.action, 'projects.setSecurityTier');
+describe('un projet confidentiel : le serveur range ce que le navigateur scelle', () => {
+    const renamed = cell({ label: 'Projet renommé', from: 'Secret', to: 'Très secret' });
+    const next = cell({
+        title: 'Très secret',
+        icon: '',
+        description: '',
+        tags: [],
+        version: '1.0.0',
+        timelineZoom: 'week'
     });
 
-    it('exige une session déverrouillée dans les deux sens, et ne touche à rien sinon', async () => {
+    it('refuse la forme qui n’est pas celle du projet : du clair pour un confidentiel, une cellule pour un ouvert', async () => {
         const repo = fakeRepo();
-        seedLinked(repo);
-        const ctx = tagging(contextWith(repo, { kind: 'personal', unlocked: false }));
-        ctx.secrecy.isUnlocked = async () => false;
+        seedTwoTiers(repo);
+        const ctx = contextWith(repo);
+        const sealedProject = { ...SEALED_PROFILE, sealed: next };
+        await assert.rejects(handlerFor(projectUpdate)(ctx, { projectId: 2, project: DRAFT }), failsWith('validation'));
         await assert.rejects(
-            handlerFor(projectSetSecurityTier)(ctx, { projectId: 1, securityTier: 'guarded' }),
-            failsWith('locked')
+            handlerFor(projectUpdate)(ctx, { projectId: 1, project: sealedProject }),
+            failsWith('validation')
         );
-        assert.equal(repo.rows.projects[0].security_tier, 'open');
-        assert.equal(repo.rows.links.repo.length, 1);
-        assert.ok(repo.rows.cards[0].content.startsWith('server:'));
-    });
-
-    it('un projet confidentiel n’existe pas dans un espace partagé ; le même étage est un no-op', async () => {
-        const repo = fakeRepo();
-        seedLinked(repo);
         await assert.rejects(
-            handlerFor(projectSetSecurityTier)(tagging(contextWith(repo, { kind: 'shared' })), {
+            handlerFor(projectColumnAdd)(ctx, { projectId: 2, name: 'En clair', countsAsDone: false, wipLimit: null }),
+            failsWith('validation')
+        );
+        await assert.rejects(
+            handlerFor(projectColumnAdd)(ctx, {
                 projectId: 1,
-                securityTier: 'guarded'
+                sealed: SECRET_COLUMN,
+                countsAsDone: false,
+                wipLimit: null
             }),
             failsWith('validation')
         );
-        const same = await handlerFor(projectSetSecurityTier)(tagging(contextWith(repo)), {
-            projectId: 1,
-            securityTier: 'open'
+        await assert.rejects(
+            handlerFor(projectMessageSend)(ctx, { cardId: 21, text: 'en clair', mentions: [] }),
+            failsWith('validation')
+        );
+        await assert.rejects(
+            handlerFor(projectMessageSend)(ctx, { cardId: 11, sealed: cell({ text: 'scellé' }), mentions: [] }),
+            failsWith('validation')
+        );
+        // Un fait scellé n'a pas sa place sur un projet ouvert, dont le serveur écrit l'histoire.
+        await assert.rejects(
+            handlerFor(projectArchive)(ctx, { projectId: 1, events: [{ kind: 'projects.archived', sealed: CREATED }] }),
+            failsWith('validation')
+        );
+        assert.deepEqual([repo.rows.columns.length, repo.rows.messages.length, repo.rows.events.length], [2, 0, 0]);
+        assert.equal(repo.rows.projects[1].content, SECRET);
+    });
+
+    it('le profil se réécrit par sa cellule, avec les faits que le navigateur a scellés pour ce geste', async () => {
+        const repo = fakeRepo();
+        seedTwoTiers(repo);
+        const ctx = contextWith(repo);
+        const updated = await handlerFor(projectUpdate)(ctx, {
+            projectId: 2,
+            project: { ...SEALED_PROFILE, sealed: next, status: 'paused' },
+            events: [{ kind: 'projects.renamed', sealed: renamed }]
         });
-        assert.equal(same.project.securityTier, 'open');
-        assert.equal(repo.rows.links.repo.length, 1);
+        assert.deepEqual([updated.project.sealed, updated.project.status, updated.project.title], [next, 'paused', '']);
+        assert.equal(repo.rows.projects[1].content, next);
         assert.deepEqual(
-            repo.rows.events.map((e) => e.kind),
-            ['projects.status']
+            repo.rows.events.map((e) => [e.project_id, e.kind, e.content]),
+            [[2, 'projects.renamed', renamed]]
+        );
+
+        // Un fait que ce geste n'inscrit pas, ou scellé sous une clé périmée, refuse le geste entier.
+        await assert.rejects(
+            handlerFor(projectUpdate)(ctx, {
+                projectId: 2,
+                project: { ...SEALED_PROFILE, sealed: SECRET },
+                events: [{ kind: 'card.archived', sealed: renamed }]
+            }),
+            failsWith('validation')
+        );
+        await assert.rejects(
+            handlerFor(projectArchive)(contextWith(repo, { clientKid: 2 }), {
+                projectId: 2,
+                events: [{ kind: 'projects.archived', sealed: renamed }]
+            }),
+            failsWith('conflict')
+        );
+        assert.equal(repo.rows.projects[1].content, next);
+        assert.equal(repo.rows.projects[1].archived_at, null);
+    });
+
+    it('la version vit dans le profil scellé : elle arrive avec lui, et suivre les releases reste refusé', async () => {
+        const repo = fakeRepo();
+        seedTwoTiers(repo);
+        const ctx = contextWith(repo);
+        const version = cell({ label: 'Version modifiée', from: null, to: '1.0.0' });
+        const set = await handlerFor(projectSetVersion)(ctx, {
+            projectId: 2,
+            source: 'manual',
+            version: '',
+            sealed: next,
+            events: [{ kind: 'projects.version', sealed: version }]
+        });
+        assert.deepEqual([set.project.sealed, set.project.version], [next, '']);
+        assert.deepEqual(
+            repo.rows.events.map((e) => e.content),
+            [version]
+        );
+        await assert.rejects(
+            handlerFor(projectSetVersion)(ctx, { projectId: 2, source: 'manual', version: '2.0.0' }),
+            failsWith('validation')
+        );
+        await assert.rejects(
+            handlerFor(projectSetVersion)(ctx, { projectId: 1, source: 'manual', version: '2.0.0', sealed: next }),
+            failsWith('validation')
         );
     });
 
-    it('revenir en ouvert re-chiffre l’arbre sous le codec ouvert', async () => {
+    it('une carte arrive scellée avec son compte de sous-tâches obligatoires, que le serveur applique sans le lire', async () => {
         const repo = fakeRepo();
-        repo.rows.projects.push(project({ id: 2, security_tier: 'guarded', content: `session:${body('Secret')}` }));
-        repo.rows.cards.push(
-            card({
-                id: 21,
-                project_id: 2,
-                column_id: 20,
-                content: 'session:{"title":"T","description":"","checklist":[]}'
-            })
+        seedTwoTiers(repo);
+        repo.rows.columns.push(column({ id: 22, project_id: 2, counts_as_done: 1, content: SECRET_COLUMN }));
+        const ctx = contextWith(repo);
+        const draft = {
+            sealed: cell({ title: 'Relire', description: '', checklist: [{ id: 'a', label: 'obligatoire' }] }),
+            priority: 'high' as const,
+            assigneeUserId: 1,
+            startDate: null,
+            dueDate: null,
+            estimateMinutes: null,
+            requiredOpenCount: 1
+        };
+        const added = await handlerFor(projectCardAdd)(ctx, { projectId: 2, columnId: 20, card: draft });
+        assert.deepEqual(
+            [added.card.sealed, added.card.title, added.card.checklist, added.card.priority],
+            [draft.sealed, '', [], 'high']
         );
-        const ctx = tagging(contextWith(repo, { kind: 'personal' }));
-        const converted = await handlerFor(projectSetSecurityTier)(ctx, { projectId: 2, securityTier: 'open' });
-        assert.equal(converted.project.securityTier, 'open');
-        assert.ok(repo.rows.projects[0].content.startsWith('server:'));
-        assert.ok(repo.rows.cards[0].content.startsWith('server:'));
+        const row = repo.rows.cards.find((c) => c.id === added.card.id);
+        assert.deepEqual([row?.content, row?.required_open_count, row?.assignee_user_id], [draft.sealed, 1, 1]);
+
+        // Le compteur, en clair, tient la carte hors d'une colonne terminée.
+        await assert.rejects(
+            handlerFor(projectCardMove)(ctx, { columnId: 22, cardIds: [added.card.id] }),
+            failsWith('conflict')
+        );
+        await assert.rejects(
+            handlerFor(projectCardAdd)(ctx, { projectId: 2, columnId: 22, card: draft }),
+            failsWith('conflict')
+        );
+        // Terminée, puis rouverte dans sa colonne de fin : refusé comme pour un projet ouvert.
+        const done = {
+            ...draft,
+            sealed: cell({ title: 'Relire', description: '', checklist: [] }),
+            requiredOpenCount: 0
+        };
+        await handlerFor(projectCardUpdate)(ctx, { cardId: added.card.id, card: done });
+        await handlerFor(projectCardMove)(ctx, { columnId: 22, cardIds: [added.card.id] });
+        await assert.rejects(
+            handlerFor(projectCardUpdate)(ctx, { cardId: added.card.id, card: draft }),
+            failsWith('conflict')
+        );
+        // Un assigné qui n'est pas membre reste refusé : c'est une colonne claire.
+        await assert.rejects(
+            handlerFor(projectCardUpdate)(ctx, { cardId: added.card.id, card: { ...done, assigneeUserId: 99 } }),
+            failsWith('validation')
+        );
+    });
+
+    it('archiver et restaurer une carte, vider une colonne : le titre entre dans l’histoire par sa cellule', async () => {
+        const repo = fakeRepo();
+        seedTwoTiers(repo);
+        const ctx = contextWith(repo);
+        const archived = cell({ label: 'Carte secrète', from: null, to: null });
+        await handlerFor(projectCardArchive)(ctx, {
+            cardId: 21,
+            events: [{ kind: 'card.archived', sealed: archived }]
+        });
+        await handlerFor(projectCardRestore)(ctx, {
+            cardId: 21,
+            events: [{ kind: 'card.restored', sealed: archived }]
+        });
+        const purged = cell({ label: 'À faire', from: null, to: '1' });
+        await handlerFor(projectColumnPurge)(ctx, {
+            columnId: 20,
+            events: [{ kind: 'column.purged', sealed: purged }]
+        });
+        assert.deepEqual(
+            repo.rows.events.map((e) => [e.kind, e.ref_type, e.ref_id, e.content]),
+            [
+                ['card.archived', 'card', 21, archived],
+                ['card.restored', 'card', 21, archived],
+                ['column.purged', null, null, purged]
+            ]
+        );
+        // Sans fait scellé, le geste passe et l'histoire n'en garde rien : le serveur ne saurait pas l'écrire.
+        await handlerFor(projectCardRestore)(ctx, { cardId: 21 });
+        assert.equal(repo.rows.events.length, 3);
+    });
+
+    it('la discussion, la frise et l’historique passent par leurs cellules', async () => {
+        const repo = fakeRepo();
+        seedTwoTiers(repo);
+        const ctx = contextWith(repo);
+        const text = cell({ text: 'Rien que pour moi' });
+        const sent = await handlerFor(projectMessageSend)(ctx, { cardId: 21, sealed: text, mentions: [1, 99] });
+        assert.deepEqual([sent.message.text, sent.message.sealed, sent.message.mentions], ['', text, [1]]);
+        const edited = cell({ text: 'Corrigé' });
+        await handlerFor(projectMessageEdit)(ctx, { messageId: sent.message.id, sealed: edited, mentions: [] });
+        const thread = await handlerFor(projectMessageList)(ctx, { cardId: 21 });
+        assert.deepEqual(
+            thread.messages.map((m) => [m.text, m.sealed]),
+            [['', edited]]
+        );
+
+        const milestone = cell({ name: 'Version 1', description: '', color: null });
+        const added = await handlerFor(projectMilestoneAdd)(ctx, {
+            projectId: 2,
+            milestone: { sealed: milestone, dueDate: 1_800_000_000 }
+        });
+        assert.deepEqual([added.milestone.name, added.milestone.sealed], ['', milestone]);
+        const reached = cell({ label: 'Version 1', from: null, to: null });
+        const set = await handlerFor(projectMilestoneSetReached)(ctx, {
+            milestoneId: added.milestone.id,
+            reached: true,
+            events: [{ kind: 'milestone.reached', sealed: reached }]
+        });
+        assert.deepEqual([set.milestone.sealed, set.milestone.reachedAt !== null], [milestone, true]);
+        const plan = await handlerFor(projectPlan)(ctx, { projectId: 2 });
+        assert.deepEqual(
+            plan.milestones.map((m) => [m.name, m.sealed]),
+            [['', milestone]]
+        );
+
+        const history = await handlerFor(projectEventList)(ctx, { projectId: 2 });
+        assert.deepEqual(
+            history.events.map((e) => [e.kind, e.label, e.sealed, e.refType]),
+            [['milestone.reached', '', reached, 'milestone']]
+        );
+        // Une session verrouillée ne pose pas un jalon qu'elle ne saurait pas inscrire.
+        await assert.rejects(
+            handlerFor(projectMilestoneSetReached)(contextWith(repo, { unlocked: false }), {
+                milestoneId: added.milestone.id,
+                reached: false
+            }),
+            failsWith('locked')
+        );
     });
 });
 
@@ -1424,12 +1569,18 @@ describe('projects.board : le tableau', () => {
         );
         const board = await handlerFor(projectBoard)(contextWith(repo), { projectId: 2 });
         assert.deepEqual(
-            board.columns.map((c) => c.name),
-            ['Colonne 20']
+            board.columns.map((c) => [c.name, c.sealed]),
+            [['', SECRET_COLUMN]]
         );
         assert.deepEqual(
-            board.cards.map((c) => [c.title, c.unread]),
-            [['Carte 21', 1]]
+            board.cards.map((c) => [c.title, c.sealed, c.unread]),
+            [['', SECRET_CARD, 1]]
+        );
+        // Le tableau d'un projet ouvert part lu, sans cellule.
+        const open = await handlerFor(projectBoard)(contextWith(repo), { projectId: 1 });
+        assert.deepEqual(
+            open.cards.map((c) => [c.title, c.sealed]),
+            [['Carte 11', undefined]]
         );
     });
 
@@ -1854,6 +2005,11 @@ describe('les liaisons par les contrats d’éléments', () => {
         );
         assert.deepEqual((await handlerFor(projectUptimeLink)(ctx, { projectId: 1, serviceId: 9 })).serviceIds, [9]);
         assert.deepEqual((await handlerFor(projectUptimeUnlink)(ctx, { projectId: 1, serviceId: 9 })).serviceIds, []);
+        // Un service se relève sans session : un projet confidentiel n'en relie aucun.
+        await assert.rejects(
+            handlerFor(projectUptimeLink)(ctx, { projectId: 2, serviceId: 9 }),
+            failsWith('validation')
+        );
     });
 
     it('les compteurs d’onglets lisent les liaisons en clair, une clé par feature reliée', async () => {
@@ -1990,12 +2146,15 @@ describe('projects.myTasks : mes tâches à travers les projets', () => {
                 [2, '', '', true]
             ]
         );
+        assert.ok(!JSON.stringify(sealed).includes(SECRET_CARD));
+        // Déverrouillée, la tâche part par ses cellules : celle de la carte, et
+        // celle du projet pour son titre.
         const open = await handlerFor(projectMyTasks)(contextWith(repo), {});
         assert.deepEqual(
-            open.tasks.map((t) => [t.projectTitle, t.card.title, t.masked]),
+            open.tasks.map((t) => [t.projectTitle, t.card.title, t.masked, t.card.sealed, t.projectSealed]),
             [
-                ['Projet 1', 'Carte 11', false],
-                ['Secret', 'Carte 21', false]
+                ['Projet 1', 'Carte 11', false, undefined, undefined],
+                ['', '', false, SECRET_CARD, SECRET]
             ]
         );
     });
@@ -2360,7 +2519,7 @@ describe('le partage inter-espaces', () => {
         });
     });
 
-    it('refuse depuis la fenêtre ce qui référence l’espace d’origine : liaisons, palier, suivi des releases, classement', async () => {
+    it('refuse depuis la fenêtre ce qui référence l’espace d’origine : liaisons, suivi des releases, classement', async () => {
         const { repo, window } = projected();
         repo.rows.links.repo.push({ project_id: 1, workspace_id: 42, item_id: 5 });
         const present = { exists: async () => true, labelOf: async () => null };
@@ -2402,10 +2561,6 @@ describe('le partage inter-espaces', () => {
         );
 
         await assert.rejects(
-            handlerFor(projectSetSecurityTier)(window, { projectId: 1, securityTier: 'guarded' }),
-            refused
-        );
-        await assert.rejects(
             handlerFor(projectSetVersion)(window, { projectId: 1, source: 'github_release', version: '' }),
             refused
         );
@@ -2421,40 +2576,6 @@ describe('le partage inter-espaces', () => {
         assert.equal(repo.rows.events.length, 0);
         // Le portefeuille d'ici se range sans lui.
         assert.deepEqual(await handlerFor(projectReorder)(window, { projectIds: [2] }), { projectIds: [2] });
-    });
-
-    it('passer un projet en confidentiel chez lui oublie ses projections et ses restrictions, et ses fenêtres ne le voient plus', async () => {
-        // Le projet 1 vit dans l'espace 1 (personnel) et se projette vers le 7.
-        const projections: Record<number, number[]> = { 1: [7] };
-        const repo = fakeRepo(projections);
-        repo.rows.projects.push(project({ id: 1, content: `server:${body('Bientôt secret')}` }));
-        repo.rows.columns.push(column({ id: 10, project_id: 1, content: 'server:{"name":"À faire"}' }));
-        const home = tagging(contextWith(repo, { kind: 'personal' }));
-        const window = windowTagging(contextWith(repo, { workspaceId: 7, kind: 'shared', shares: { 1: 1 } }), 'server');
-        assert.deepEqual(
-            (await handlerFor(projectList)(window, {})).projects.map((p) => [p.project.id, p.foreign]),
-            [[1, true]]
-        );
-
-        // Le ménage est demandé à l'app une seule fois, et seulement vers le palier
-        // gardé.
-        await handlerFor(projectSetSecurityTier)(home, { projectId: 1, securityTier: 'guarded' });
-        assert.deepEqual(home.forgotten, ['1']);
-        assert.equal(repo.rows.projects[0].security_tier, 'guarded');
-        // Avant même le ménage de l'app, la fenêtre ne voit plus un projet gardé : la
-        // projection ne rend que l'étage ouvert.
-        assert.deepEqual((await handlerFor(projectList)(window, {})).projects, []);
-        await assert.rejects(handlerFor(projectGet)(window, { projectId: 1 }), failsWith('not_found'));
-        await handlerFor(projectSetSecurityTier)(home, { projectId: 1, securityTier: 'open' });
-        assert.deepEqual(home.forgotten, ['1']);
-
-        // Après l'oubli, la projection n'existe plus et la fenêtre ne voit plus rien,
-        // ni en liste, ni au compte, ni par l'id.
-        projections[1] = [];
-        const after = windowTagging(contextWith(repo, { workspaceId: 7, kind: 'shared' }), 'server');
-        assert.deepEqual((await handlerFor(projectList)(after, {})).projects, []);
-        assert.deepEqual(await handlerFor(projectCount)(after, {}), { count: 0 });
-        await assert.rejects(handlerFor(projectGet)(after, { projectId: 1 }), failsWith('not_found'));
     });
 });
 
@@ -2845,15 +2966,5 @@ describe('la page publique d’un projet', () => {
         assert.equal(slugify('???'), 'projet');
         assert.equal(uniqueSlug('site', new Set(['site', 'site-2'])), 'site-3');
         assert.ok(uniqueSlug('x'.repeat(48), new Set(['x'.repeat(48)])).length <= 48);
-    });
-
-    it('tombe, lien compris, quand le projet passe en confidentiel', async () => {
-        const repo = fakeRepo();
-        repo.rows.projects.push(project({ id: 1, content: `server:${body('Projet 1')}` }));
-        const ctx = tagging(contextWith(repo, { kind: 'personal' }));
-        await publish(ctx, { projectId: 1, publication: DRAFT });
-        await handlerFor(projectSetSecurityTier)(ctx, { projectId: 1, securityTier: 'guarded' });
-        assert.deepEqual(repo.publication.rows, []);
-        assert.ok(eventsOf(repo).some((e) => e.content.includes('passé en confidentiel')));
     });
 });

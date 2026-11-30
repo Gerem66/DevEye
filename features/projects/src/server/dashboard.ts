@@ -19,7 +19,8 @@ import {
 import { DATABASE_MEASURE_PROVIDER, type DatabaseMeasureProvider } from '@deveye/types/sdk';
 import { defineSdkFeature, FeatureError, type SdkCipher } from '@deveye/types/sdk/server';
 
-import { assertAtHome, LINKS, loadProject, projectCipher, type Ctx } from './_shared';
+import { assertAtHome, isSealed, LINKS, loadProject, projectCipher, type Ctx } from './_shared';
+import type { ProjectRow } from '../contracts/domain';
 
 /**
  * La vue d'ensemble d'un projet : l'agencement de ses tuiles, et les indicateurs
@@ -43,17 +44,24 @@ function parseKpi(plain: string): DashboardKpiDraft | null {
 }
 
 /**
- * Une ligne rendue au client. Un corps illisible (session scellée, blob abîmé)
- * garde la tuile : son rang et son masquage sont en clair et valent toujours.
+ * Le chiffre des indicateurs d'un projet ouvert. `null` pour un projet
+ * confidentiel, qui n'en porte pas : il ne relie aucune base.
  */
-async function toTile(cipher: SdkCipher, row: DashboardTileRow): Promise<DashboardTile> {
+const tileCipher = async (ctx: Ctx, project: ProjectRow): Promise<SdkCipher | null> =>
+    isSealed(ctx, project) ? null : projectCipher(ctx, project);
+
+/**
+ * Une ligne rendue au client. Un corps illisible garde la tuile : son rang et
+ * son masquage sont en clair et valent toujours.
+ */
+async function toTile(cipher: SdkCipher | null, row: DashboardTileRow): Promise<DashboardTile> {
     const tile: DashboardTile = {
         key: row.tile_key,
         sortOrder: row.sort_order,
         hidden: row.hidden === 1,
         kpi: null
     };
-    if (row.content === '' || row.database_id === null) return tile;
+    if (row.content === '' || row.database_id === null || !cipher) return tile;
     const plain = await cipher.tryDecrypt(row.content);
     const draft = plain === null ? null : parseKpi(plain);
     if (!draft) return tile;
@@ -69,7 +77,12 @@ async function toTile(cipher: SdkCipher, row: DashboardTileRow): Promise<Dashboa
     };
 }
 
-async function tilesOf(ctx: Ctx, projectId: number, workspaceId: number, cipher: SdkCipher): Promise<DashboardTile[]> {
+async function tilesOf(
+    ctx: Ctx,
+    projectId: number,
+    workspaceId: number,
+    cipher: SdkCipher | null
+): Promise<DashboardTile[]> {
     const rows = await ctx.repo.dashboard.list(projectId, workspaceId);
     return Promise.all(rows.map((row) => toTile(cipher, row)));
 }
@@ -107,7 +120,7 @@ export const projectDashboardFeature = defineSdkFeature({
         const project = await loadProject(ctx, input.projectId);
         const home = project.workspace_id;
         const [tiles, git, database, audience, deploy, uptime, hosting, whiteboard, appstores] = await Promise.all([
-            projectCipher(ctx, project).then((cipher) => tilesOf(ctx, input.projectId, home, cipher)),
+            tileCipher(ctx, project).then((cipher) => tilesOf(ctx, input.projectId, home, cipher)),
             ctx.repo.links.listRepoIds(input.projectId, home),
             ctx.repo.links.listDatabaseIds(input.projectId, home),
             ctx.repo.links.listSiteIds(input.projectId, home),
@@ -150,7 +163,7 @@ export const projectDashboardArrangeFeature = defineSdkFeature({
             seen.add(tile.key);
         }
         await ctx.repo.dashboard.arrange(input.projectId, home, input.tiles);
-        return { tiles: await tilesOf(ctx, input.projectId, home, await projectCipher(ctx, project)) };
+        return { tiles: await tilesOf(ctx, input.projectId, home, await tileCipher(ctx, project)) };
     }
 });
 
@@ -205,7 +218,7 @@ export const projectDashboardKpiRemoveFeature = defineSdkFeature({
         if (!(await ctx.repo.dashboard.removeKpi(input.projectId, home, input.tileKey))) {
             throw new FeatureError('not_found', 'Cet indicateur n’existe plus.');
         }
-        return { tiles: await tilesOf(ctx, input.projectId, home, await projectCipher(ctx, project)) };
+        return { tiles: await tilesOf(ctx, input.projectId, home, await tileCipher(ctx, project)) };
     }
 });
 
@@ -217,7 +230,7 @@ export const projectDashboardKpiRunFeature = defineSdkFeature({
         const project = await loadProject(ctx, input.projectId, 'write');
         assertAtHome(ctx, project, 'mesurer un indicateur');
         const home = project.workspace_id;
-        const cipher = await projectCipher(ctx, project);
+        const cipher = await tileCipher(ctx, project);
         const wanted = input.tileKeys === undefined ? null : new Set(input.tileKeys);
         const linked = new Set(await linkedDatabaseIds(ctx, input.projectId, home));
 
@@ -233,7 +246,7 @@ export const projectDashboardKpiRunFeature = defineSdkFeature({
         const measures: DashboardMeasure[] = [];
         for (const row of rows) {
             const databaseId = row.database_id as number;
-            const plain = await cipher.tryDecrypt(row.content);
+            const plain = cipher ? await cipher.tryDecrypt(row.content) : null;
             const draft = plain === null ? null : parseKpi(plain);
             if (!draft) {
                 measures.push({ key: row.tile_key, value: null, error: 'Cet indicateur est illisible.', at });

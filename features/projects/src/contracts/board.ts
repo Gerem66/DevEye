@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { sealedCardSchema, sealedLineSchema } from './cells';
+
 /**
  * Le tableau d'un projet : ses colonnes, et les blocs qui y circulent. Reste en
  * clair tout ce qui sert à ordonner, filtrer et compter sans clé (colonne, rang,
@@ -26,8 +28,10 @@ export const PROJECT_PRIORITIES = projectPrioritySchema.options;
 
 /**
  * `id` est engendré par le client : c'est sa clé de rendu. Les trois horodatages
- * sont posés par le serveur, qui compare à la liste enregistrée : ce que le client
- * en envoie est ignoré, personne ne peut donc signer une coche à la place d'un autre.
+ * d'un projet ouvert sont posés par le serveur, qui compare à la liste
+ * enregistrée : ce que le client en envoie est ignoré, personne ne peut donc
+ * signer une coche à la place d'un autre. Dans un projet confidentiel, que son
+ * seul titulaire écrit, c'est le navigateur qui les pose (`stampChecklist`).
  */
 export const projectChecklistItemSchema = z.object({
     id: z.string().min(1).max(64),
@@ -53,7 +57,9 @@ export const projectColumnSchema = z.object({
     /** En clair : l'avancement d'un projet reste calculable en SQL. */
     countsAsDone: z.boolean(),
     /** Limite de travail en cours ; `null` = aucune. Indicative, jamais bloquante. */
-    wipLimit: z.number().int().positive().nullable()
+    wipLimit: z.number().int().positive().nullable(),
+    /** Projet confidentiel : la cellule du nom, qui arrive vide (voir `Project.sealed`). */
+    sealed: sealedLineSchema.nullable().optional()
 });
 export type ProjectColumn = z.infer<typeof projectColumnSchema>;
 
@@ -83,6 +89,11 @@ export const projectCardSchema = z.object({
     /** Le total du fil, et ce que l'appelant n'a pas encore lu. */
     messageCount: z.number().int().nonnegative(),
     unread: z.number().int().nonnegative(),
+    /**
+     * Projet confidentiel : la cellule du titre, de la description et des
+     * sous-tâches, qui arrivent vides (voir `Project.sealed`).
+     */
+    sealed: sealedCardSchema.nullable().optional(),
     created: z.number().int(),
     updated: z.number().int()
 });

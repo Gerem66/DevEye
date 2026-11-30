@@ -1,9 +1,9 @@
-import type { ProjectVersionSource } from '../contracts/domain';
+import type { ProjectVersionSource, StoredEvent } from '../contracts/domain';
 import { type ProjectLinkTarget, type ProjectsUsageProvider, type ProjectUsage } from '@deveye/types/sdk';
 import type { FeatureServiceDeps } from '@deveye/types/sdk/server';
 
 import type { ProjectsRepo, ProjectUsageRow } from './repo';
-import { encryptProject, tryDecryptProject, type StoredEvent } from './_shared';
+import { encryptProject, tryDecryptProject } from './_shared';
 
 /**
  * Ce que les autres modules demandent à Projets (`PROJECTS_USAGE_PROVIDER`) : pour

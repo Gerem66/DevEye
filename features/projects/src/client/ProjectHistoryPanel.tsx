@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ErrorNote,
     errorNote,
@@ -7,12 +7,11 @@ import {
     settingsStyles as shell,
     useResourceVersion,
     useWorkspacePermissions,
-    withSecrecy,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import type { SettingsPanelProps } from '@deveye/types/sdk/client';
 
-import { api } from './api';
+import { loadBoard, setCardArchived } from './gestures';
 import type { ProjectCard } from '../contracts/domain';
 import { ArchivedCardDialog } from './History/ArchivedCardDialog';
 import { History } from './History/History';
@@ -42,12 +41,15 @@ export default function ProjectHistoryPanel({ scope, canWrite }: SettingsPanelPr
     /** Dite dans la popup de la tâche, que le refus laisse ouverte par-dessus le panneau. */
     const [restoreError, setRestoreError] = useState<ErrorNoteInput | null>(null);
     const version = useResourceVersion('projects.board');
+    /** Ce que la lecture des archives a dit du projet : la restauration en dépend. */
+    const confidential = useRef(false);
 
     const load = useCallback(async () => {
         if (projectId === null) return;
         try {
-            const res = await withSecrecy(() => api.send('projects.board', { projectId, archived: true }));
-            setArchived(res.cards);
+            const board = await loadBoard({ id: projectId }, true);
+            setArchived(board.cards);
+            confidential.current = board.confidential;
             setError(null);
         } catch (e) {
             setError(errorNote(e, 'Impossible de charger les tâches archivées.'));
@@ -63,7 +65,11 @@ export default function ProjectHistoryPanel({ scope, canWrite }: SettingsPanelPr
         setBusy(true);
         setRestoreError(null);
         try {
-            await withSecrecy(() => api.send('projects.cardRestore', { cardId: viewing.id }));
+            await setCardArchived(
+                { id: viewing.projectId, securityTier: confidential.current ? 'guarded' : 'open' },
+                viewing,
+                false
+            );
             invalidate('projects.board', 'projects.list');
             setViewing(null);
         } catch (e) {

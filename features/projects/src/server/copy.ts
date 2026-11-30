@@ -4,14 +4,15 @@ import type { ProjectsRepo } from './repo';
 
 /**
  * Ce dont un projet est fait : tout son arbre, colonnes, jalons, cartes,
- * dépendances, messages, tuiles du tableau de bord et frise. C'est la liste que le déplacement rescelle et
- * que la copie emporte.
+ * dépendances, messages, tuiles du tableau de bord et frise. C'est la liste que
+ * le déplacement rescelle et que la copie emporte.
  *
- * ⚠️ À tenir à jour, comme celle de `repo/rekey.ts` qu'elle double pour un autre
- * geste : toute nouvelle colonne chiffrée suspendue à un projet doit y figurer
- * (`sealed`), sinon un déplacement la laisse sous l'ancienne clé, où elle
- * devient illisible, et une copie l'emporte sous une clé que la destination n'a
- * pas. Rien ne peut le détecter, un blob chiffré est indistinguable d'un autre.
+ * ⚠️ À tenir à jour, avec les cellules déclarées à l'étage navigateur
+ * (`PROJECT_CLIENT_CELLS`) : toute nouvelle colonne chiffrée suspendue à un
+ * projet doit figurer ici (`sealed`), sinon un déplacement la laisse sous
+ * l'ancienne clé, où elle devient illisible, et une copie l'emporte sous une clé
+ * que la destination n'a pas. Rien ne peut le détecter, un blob chiffré est
+ * indistinguable d'un autre.
  */
 export const projectsTree: ItemTree = [
     {
@@ -23,7 +24,9 @@ export const projectsTree: ItemTree = [
         orderColumn: 'sort_order',
         sealed: ['content'],
         omit: ['created', 'updated'],
-        tier: { column: 'security_tier', open: 'open', session: 'guarded' }
+        // Un projet confidentiel voyage scellé : le navigateur de qui copie
+        // l'ouvre et le rescelle en route.
+        tier: { column: 'security_tier', open: 'open', client: 'guarded' }
     },
     {
         table: 'project_columns',

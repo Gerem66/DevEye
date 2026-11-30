@@ -43,6 +43,8 @@ const PRIORITY_OPTIONS: readonly SearchSelectOption<ProjectPriority>[] = PROJECT
 
 interface CardDialogProps {
     open: boolean;
+    /** Le projet est confidentiel : le fil de la carte part scellé par ce navigateur. */
+    confidential: boolean;
     /** `null` = création. */
     card: ProjectCard | null;
     /** L'onglet demandé à l'ouverture ; sans lui, le fil s'il a du non-lu, le suivi sinon. */
@@ -116,6 +118,7 @@ function isChanged(draft: ProjectCardDraft, card: ProjectCard | null): boolean {
 
 export function CardDialog({
     open,
+    confidential,
     card,
     focus,
     dates,
@@ -514,6 +517,7 @@ export function CardDialog({
                             >
                                 <Chat
                                     cardId={card.id}
+                                    confidential={confidential}
                                     members={members}
                                     meUserId={meUserId}
                                     canWrite={canChat}

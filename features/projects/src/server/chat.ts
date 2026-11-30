@@ -1,13 +1,17 @@
 import { projectMarkRead, projectMessageEdit, projectMessageList, projectMessageSend } from '../contracts/commands';
-import { PROJECT_MESSAGE_PAGE_SIZE, projectMessageSchema } from '../contracts/domain';
-import type { ProjectMessage, ProjectMessageRow } from '../contracts/domain';
+import { parseStoredMessage, PROJECT_MESSAGE_PAGE_SIZE, projectMessageSchema } from '../contracts/domain';
+import type { ProjectMessage, ProjectMessageRow, ProjectRow } from '../contracts/domain';
 import { defineSdkFeature, FeatureError, type SdkCipher } from '@deveye/types/sdk/server';
 
 import { loadCard } from './board';
 import {
+    acceptCell,
+    assertForm,
     assertProjectUnlocked,
+    cellOf,
     CHAT,
     isMember,
+    isSealed,
     loadProject,
     projectCipher,
     projectOfCard,
@@ -49,29 +53,39 @@ function parseMentions(raw: string | null): number[] {
 }
 
 /**
- * Déchiffre un message sans jamais lever : un message illisible reste dans le fil,
- * le corps vide, plutôt que de faire disparaître la conversation entière.
+ * Un message tel qu'il part. `cipher` ouvre celui d'un projet ouvert, sans jamais
+ * lever : un message illisible reste dans le fil, le corps vide, plutôt que de
+ * faire disparaître la conversation entière. `null` : un projet confidentiel, dont
+ * le message part par sa cellule.
  */
-async function toMessage(cipher: SdkCipher, row: ProjectMessageRow): Promise<ProjectMessage> {
-    const plain = await cipher.tryDecrypt(row.content);
-    let text = '';
-    if (plain !== null) {
-        try {
-            const parsed = JSON.parse(plain) as { text?: unknown };
-            text = typeof parsed.text === 'string' ? parsed.text : '';
-        } catch {
-            text = '';
-        }
-    }
+async function toMessage(cipher: SdkCipher | null, row: ProjectMessageRow): Promise<ProjectMessage> {
+    const plain = cipher ? await cipher.tryDecrypt(row.content) : null;
     return projectMessageSchema.parse({
+        ...(cipher ? {} : { sealed: cellOf(row.content) }),
         id: row.id,
         cardId: row.card_id,
         authorUserId: row.author_user_id,
-        text,
+        text: plain === null ? '' : parseStoredMessage(plain).text,
         mentions: parseMentions(row.mentions),
         created: row.created,
         edited: row.edited
     });
+}
+
+/** Le chiffre des messages d'un projet ouvert ; `null` pour un projet confidentiel. */
+const messageCipher = async (ctx: Ctx, project: ProjectRow): Promise<SdkCipher | null> =>
+    isSealed(ctx, project) ? null : projectCipher(ctx, project);
+
+/** Le contenu à ranger : la cellule du navigateur, ou le texte chiffré ici. */
+async function messageContent(
+    ctx: Ctx,
+    project: ProjectRow,
+    cipher: SdkCipher | null,
+    input: { sealed: string } | { text: string }
+): Promise<string> {
+    assertForm(ctx, project, 'sealed' in input);
+    if ('sealed' in input) return acceptCell(ctx, input.sealed);
+    return (cipher as SdkCipher).encrypt(JSON.stringify({ text: input.text }));
 }
 
 export const projectMessageListFeature = defineSdkFeature({
@@ -92,7 +106,7 @@ export const projectMessageListFeature = defineSdkFeature({
         const hasMore = rows.length > limit;
         const page = hasMore ? rows.slice(0, limit) : rows;
 
-        const cipher = await projectCipher(ctx, project);
+        const cipher = await messageCipher(ctx, project);
         // Le repo pagine du plus récent au plus ancien, l'affichage veut l'inverse.
         const messages = await Promise.all([...page].reverse().map((row) => toMessage(cipher, row)));
         return { messages, hasMore };
@@ -107,14 +121,14 @@ export const projectMessageSendFeature = defineSdkFeature({
         const { card, project } = await loadCard(ctx, input.cardId, 'write');
         await assertProjectUnlocked(ctx, project);
 
-        const cipher = await projectCipher(ctx, project);
+        const cipher = await messageCipher(ctx, project);
         const row = await ctx.repo.chat.create({
             cardId: input.cardId,
             projectId: card.project_id,
             workspaceId: project.workspace_id,
             authorUserId: ctx.userId,
             mentions: await cleanMentions(ctx, input.mentions),
-            content: await cipher.encrypt(JSON.stringify({ text: input.text }))
+            content: await messageContent(ctx, project, cipher, input)
         });
 
         // Son propre message est lu d'office : sinon l'auteur verrait un badge de
@@ -141,10 +155,10 @@ export const projectMessageEditFeature = defineSdkFeature({
         }
         await assertProjectUnlocked(ctx, project);
 
-        const cipher = await projectCipher(ctx, project);
+        const cipher = await messageCipher(ctx, project);
         const row = await ctx.repo.chat.update(input.messageId, project.workspace_id, {
             mentions: await cleanMentions(ctx, input.mentions),
-            content: await cipher.encrypt(JSON.stringify({ text: input.text }))
+            content: await messageContent(ctx, project, cipher, input)
         });
         if (!row) throw new FeatureError('not_found', 'Message introuvable');
         return { message: await toMessage(cipher, row) };

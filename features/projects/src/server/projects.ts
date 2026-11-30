@@ -6,36 +6,38 @@ import {
     projectList,
     projectReorder,
     projectRestore,
-    projectSetSecurityTier,
     projectSetStatus,
     projectSetVersion,
     projectUpdate
 } from '../contracts/commands';
-import type { ProjectDraft, ProjectRow, ProjectSummary } from '../contracts/domain';
+import { PROJECT_DEFAULT_COLUMNS, projectEventText } from '../contracts/domain';
+import type { Project, ProjectDraft, ProjectRow, ProjectSummary, StoredProject } from '../contracts/domain';
 import { defineSdkFeature, FeatureError } from '@deveye/types/sdk/server';
 
 import {
+    acceptCell,
+    acceptEvents,
     assertAtHome,
+    assertForm,
     assertGuardedAllowed,
     assertProjectUnlocked,
-    cipherFor,
     decryptProject,
     encryptColumn,
     encryptProject,
     isForeign,
+    isSealed,
     loadProject,
     MANAGE,
     projectCipher,
     recordEvent,
-    reencryptProjectTree,
-    toMaskedSummary,
+    recordSealedEvents,
     toProject,
+    toSealedProject,
+    toSealedSummary,
     toSummary,
     tryDecryptProject,
-    type Ctx,
-    type StoredProject
+    type Ctx
 } from './_shared';
-import { forgetPublicPage } from './publication';
 
 /**
  * Le portefeuille : les projets de l'espace actif, plus ceux qu'un autre espace y
@@ -43,18 +45,12 @@ import { forgetPublicPage } from './publication';
  * lui, sous le codec ouvert de son domicile, mais les droits restent ceux de
  * l'espace actif, restriction par élément comprise. Depuis la fenêtre, tout se fait
  * sauf ce qui référence d'autres objets de l'espace d'origine (`assertAtHome`).
+ *
+ * Un projet confidentiel est scellé par le navigateur de son titulaire : le
+ * serveur range son profil sans l'ouvrir, et c'est le navigateur qui apporte, avec
+ * chaque geste, ce que le serveur écrit lui-même pour un projet ouvert (les
+ * colonnes de départ, les faits de son histoire).
  */
-
-/**
- * Colonnes posées d'office : un tableau sans colonne est une impasse, aucune carte
- * ne peut y naître. La dernière porte `countsAsDone`, ce qui rend l'avancement du
- * projet calculable dès la première carte.
- */
-const DEFAULT_COLUMNS: { name: string; countsAsDone: boolean }[] = [
-    { name: 'À faire', countsAsDone: false },
-    { name: 'En cours', countsAsDone: false },
-    { name: 'Terminé', countsAsDone: true }
-];
 
 function toPayload(draft: ProjectDraft, version: string): StoredProject {
     return {
@@ -68,7 +64,8 @@ function toPayload(draft: ProjectDraft, version: string): StoredProject {
 }
 
 /** Relit une ligne fraîchement écrite, sous son codec, pour la renvoyer entière. */
-async function readProject(ctx: Ctx, row: ProjectRow) {
+async function readProject(ctx: Ctx, row: ProjectRow): Promise<Project> {
+    if (isSealed(ctx, row)) return toSealedProject(row);
     const payload = await decryptProject(await projectCipher(ctx, row), row.content);
     if (!payload) throw new FeatureError('internal', 'Le corps du projet est illisible');
     return toProject(row, payload, isForeign(ctx, row));
@@ -100,17 +97,16 @@ export const projectListFeature = defineSdkFeature({
             ).map((s) => [s.project_id, s])
         );
 
-        // Un projet gardé n'est révélé que si la DEK est déjà vivante, et la
-        // question n'est posée (elle fait glisser la fenêtre de grâce) que s'il y a
-        // vraiment un projet gardé à révéler.
-        const canReadGuarded = rows.some((r) => r.security_tier === 'guarded') ? await ctx.secrecy.isUnlocked() : false;
+        // La cellule d'un projet confidentiel ne part que session déverrouillée, et
+        // la question n'est posée (elle fait glisser la fenêtre de grâce) que s'il y
+        // en a vraiment un à rendre.
+        const unlocked = rows.some((r) => isSealed(ctx, r)) ? await ctx.secrecy.isUnlocked() : false;
 
         let skipped = 0;
         const projects = (
             await Promise.all(
                 rows.map(async (row): Promise<ProjectSummary | null> => {
-                    const guarded = row.security_tier === 'guarded';
-                    if (guarded && !canReadGuarded) return toMaskedSummary(row, stats.get(row.id));
+                    if (isSealed(ctx, row)) return toSealedSummary(row, stats.get(row.id), unlocked);
                     // Un projet projeté reste chiffré sous la clé de son espace
                     // d'origine, d'où un codec choisi projet par projet.
                     const payload = await tryDecryptProject(await projectCipher(ctx, row, scope), row.content);
@@ -150,8 +146,8 @@ export const projectGetFeature = defineSdkFeature({
     ...projectGet,
     handler: async (ctx: Ctx, input) => {
         const row = await loadProject(ctx, input.projectId);
-        // `decrypt` et non `tryDecrypt` : l'échec doit remonter en `locked` pour
-        // que le client ouvre l'invite, au lieu de rendre un projet vide.
+        // `locked` plutôt qu'un projet vide : c'est ce qui ouvre l'invite du client.
+        await assertProjectUnlocked(ctx, row);
         return { project: await readProject(ctx, row) };
     }
 });
@@ -162,9 +158,7 @@ export const projectAddFeature = defineSdkFeature({
     access: MANAGE,
     handler: async (ctx: Ctx, input) => {
         assertGuardedAllowed(ctx, input.securityTier);
-        const cipher = cipherFor(ctx, input.securityTier);
-        const payload = toPayload(input.project, '');
-        const row = await ctx.repo.projects.create({
+        const base = {
             userId: ctx.userId,
             workspaceId: ctx.workspaceId,
             status: input.project.status,
@@ -172,11 +166,51 @@ export const projectAddFeature = defineSdkFeature({
             showTimeline: input.project.showTimeline,
             securityTier: input.securityTier,
             startDate: input.project.startDate,
-            dueDate: input.project.dueDate,
-            content: await encryptProject(cipher, payload)
-        });
-        // Les colonnes suivent l'étage du projet, comme tout le reste de son arbre.
-        for (const column of DEFAULT_COLUMNS) {
+            dueDate: input.project.dueDate
+        };
+        const audit = (projectId: number): void =>
+            ctx.audit({
+                action: 'projects.create',
+                description: 'Projet créé',
+                metadata: { projectId, securityTier: input.securityTier }
+            });
+
+        if (input.securityTier === 'guarded') {
+            // Tout est contrôlé avant la première écriture : une cellule sous une
+            // clé périmée refuse la création entière, pas sa moitié.
+            if (!(await ctx.secrecy.isUnlocked())) {
+                throw new FeatureError(
+                    'locked',
+                    'Le chiffrement par mot de passe est verrouillé ; saisissez-le pour continuer'
+                );
+            }
+            const content = await acceptCell(ctx, input.project.sealed);
+            for (const column of input.columns) await acceptCell(ctx, column.sealed);
+            for (const event of input.events ?? []) {
+                if (event.kind !== 'projects.created') {
+                    throw new FeatureError('validation', 'Ce geste n’inscrit pas ce fait dans l’histoire du projet.');
+                }
+                await acceptCell(ctx, event.sealed);
+            }
+            const row = await ctx.repo.projects.create({ ...base, content });
+            for (const column of input.columns) {
+                await ctx.repo.board.createColumn({
+                    projectId: row.id,
+                    workspaceId: ctx.workspaceId,
+                    content: column.sealed,
+                    countsAsDone: column.countsAsDone,
+                    wipLimit: column.wipLimit
+                });
+            }
+            await recordSealedEvents(ctx, row, input.events ?? []);
+            audit(row.id);
+            return { project: toSealedProject(row) };
+        }
+
+        const cipher = ctx.cipher();
+        const payload = toPayload(input.project, '');
+        const row = await ctx.repo.projects.create({ ...base, content: await encryptProject(cipher, payload) });
+        for (const column of PROJECT_DEFAULT_COLUMNS) {
             await ctx.repo.board.createColumn({
                 projectId: row.id,
                 workspaceId: ctx.workspaceId,
@@ -185,12 +219,8 @@ export const projectAddFeature = defineSdkFeature({
             });
         }
 
-        await recordEvent(ctx, row, { kind: 'projects.created', label: payload.title });
-        ctx.audit({
-            action: 'projects.create',
-            description: 'Projet créé',
-            metadata: { projectId: row.id, securityTier: input.securityTier }
-        });
+        await recordEvent(ctx, row, projectEventText.created(payload.title));
+        audit(row.id);
         return { project: toProject(row, payload, false) };
     }
 });
@@ -202,6 +232,28 @@ export const projectUpdateFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const existing = await loadProject(ctx, input.projectId, 'write');
         await assertProjectUnlocked(ctx, existing);
+        const draft = input.project;
+        assertForm(ctx, existing, 'sealed' in draft);
+        const events = await acceptEvents(ctx, existing, input.events, ['projects.renamed', 'projects.status']);
+        const columns = {
+            status: draft.status,
+            showOverview: draft.showOverview,
+            showTimeline: draft.showTimeline,
+            startDate: draft.startDate,
+            dueDate: draft.dueDate
+        };
+
+        if ('sealed' in draft) {
+            // Le navigateur a rescellé le profil entier, version comprise : c'est
+            // lui qui la tenait.
+            const row = await ctx.repo.projects.update(input.projectId, existing.workspace_id, {
+                ...columns,
+                content: await acceptCell(ctx, draft.sealed)
+            });
+            if (!row) throw new FeatureError('not_found', 'Projet introuvable');
+            await recordSealedEvents(ctx, row, events);
+            return { project: toSealedProject(row) };
+        }
 
         // Le profil se réécrit d'où l'on est, mais chez lui : codec et ligne du
         // domicile.
@@ -211,13 +263,9 @@ export const projectUpdateFeature = defineSdkFeature({
         const previous = await decryptProject(cipher, existing.content);
         if (!previous) throw new FeatureError('internal', 'Le corps du projet est illisible');
 
-        const payload = toPayload(input.project, previous.version);
+        const payload = toPayload(draft, previous.version);
         const row = await ctx.repo.projects.update(input.projectId, existing.workspace_id, {
-            status: input.project.status,
-            showOverview: input.project.showOverview,
-            showTimeline: input.project.showTimeline,
-            startDate: input.project.startDate,
-            dueDate: input.project.dueDate,
+            ...columns,
             content: await encryptProject(cipher, payload)
         });
         if (!row) throw new FeatureError('not_found', 'Projet introuvable');
@@ -225,20 +273,10 @@ export const projectUpdateFeature = defineSdkFeature({
         // Seuls les changements qu'on cherche des mois plus tard entrent dans la
         // frise : un renommage ou un statut, pas une retouche de description.
         if (previous.title !== payload.title) {
-            await recordEvent(ctx, row, {
-                kind: 'projects.renamed',
-                label: 'Projet renommé',
-                from: previous.title,
-                to: payload.title
-            });
+            await recordEvent(ctx, row, projectEventText.renamed(previous.title, payload.title));
         }
-        if (existing.status !== input.project.status) {
-            await recordEvent(ctx, row, {
-                kind: 'projects.status',
-                label: 'Statut modifié',
-                from: existing.status,
-                to: input.project.status
-            });
+        if (existing.status !== draft.status) {
+            await recordEvent(ctx, row, projectEventText.status(existing.status, draft.status));
         }
         return { project: toProject(row, payload, isForeign(ctx, row)) };
     }
@@ -251,15 +289,12 @@ export const projectSetStatusFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const existing = await loadProject(ctx, input.projectId, 'write');
         await assertProjectUnlocked(ctx, existing);
+        const events = await acceptEvents(ctx, existing, input.events, ['projects.status']);
         const row = await ctx.repo.projects.setStatus(input.projectId, existing.workspace_id, input.status);
         if (!row) throw new FeatureError('not_found', 'Projet introuvable');
         if (existing.status !== input.status) {
-            await recordEvent(ctx, row, {
-                kind: 'projects.status',
-                label: 'Statut modifié',
-                from: existing.status,
-                to: input.status
-            });
+            await recordEvent(ctx, row, projectEventText.status(existing.status, input.status));
+            await recordSealedEvents(ctx, row, events);
         }
         return { project: await readProject(ctx, row) };
     }
@@ -287,6 +322,29 @@ export const projectSetVersionFeature = defineSdkFeature({
             }
         }
 
+        const events = await acceptEvents(ctx, existing, input.events, ['projects.version']);
+        const columns = {
+            status: existing.status,
+            showOverview: existing.show_overview === 1,
+            showTimeline: existing.show_timeline === 1,
+            startDate: existing.start_date,
+            dueDate: existing.due_date
+        };
+
+        if (isSealed(ctx, existing)) {
+            // La version vit dans le profil scellé : le navigateur le rescelle
+            // en entier avec la version neuve.
+            if (input.sealed === undefined) assertForm(ctx, existing, false);
+            const row = await ctx.repo.projects.update(input.projectId, existing.workspace_id, {
+                ...columns,
+                content: await acceptCell(ctx, input.sealed ?? '')
+            });
+            if (!row) throw new FeatureError('not_found', 'Projet introuvable');
+            await recordSealedEvents(ctx, row, events);
+            return { project: toSealedProject(row) };
+        }
+        if (input.sealed !== undefined) assertForm(ctx, existing, true);
+
         const cipher = await projectCipher(ctx, existing);
         const previous = await decryptProject(cipher, existing.content);
         if (!previous) throw new FeatureError('internal', 'Le corps du projet est illisible');
@@ -297,166 +355,16 @@ export const projectSetVersionFeature = defineSdkFeature({
         const payload: StoredProject = { ...previous, version };
 
         const updated = await ctx.repo.projects.update(input.projectId, existing.workspace_id, {
-            status: existing.status,
-            showOverview: existing.show_overview === 1,
-            showTimeline: existing.show_timeline === 1,
-            startDate: existing.start_date,
-            dueDate: existing.due_date,
+            ...columns,
             content: await encryptProject(cipher, payload)
         });
         if (!updated) throw new FeatureError('not_found', 'Projet introuvable');
         const row = await ctx.repo.projects.setVersionSource(input.projectId, existing.workspace_id, input.source);
         if (!row) throw new FeatureError('not_found', 'Projet introuvable');
         if (previous.version !== version) {
-            await recordEvent(ctx, row, {
-                kind: 'projects.version',
-                label: 'Version modifiée',
-                from: previous.version || null,
-                to: version || null
-            });
+            await recordEvent(ctx, row, projectEventText.version(previous.version, version));
         }
         return { project: toProject(row, payload, isForeign(ctx, row)) };
-    }
-});
-
-export const projectSetSecurityTierFeature = defineSdkFeature({
-    ...projectSetSecurityTier,
-    mutates: true,
-    access: { ...MANAGE, item: 'projectId' },
-    handler: async (ctx: Ctx, input) => {
-        const existing = await loadProject(ctx, input.projectId, 'write');
-        // Le palier relie l'arbre au mot de passe d'un membre de l'espace
-        // d'origine : il se règle là-bas, quel que soit le sens de la bascule.
-        assertAtHome(ctx, existing, 'la confidentialité');
-        assertGuardedAllowed(ctx, input.securityTier);
-        const home = existing.workspace_id;
-
-        if (existing.security_tier === input.securityTier) {
-            return { project: await readProject(ctx, existing) };
-        }
-
-        // Déverrouillage exigé dans les deux sens : on ne re-chiffre pas ce
-        // qu'on ne peut pas lire, et on n'écrit pas sous une clé qu'on n'a pas.
-        if (!(await ctx.secrecy.isUnlocked())) {
-            throw new FeatureError(
-                'locked',
-                'Le chiffrement par mot de passe est verrouillé ; saisissez-le pour convertir ce projet'
-            );
-        }
-
-        // Passer en confidentiel retire les liaisons aux objets d'espace, en clair
-        // par construction : rattacher un projet confidentiel à un dépôt nommé
-        // montrerait ce que le palier est censé cacher. Seules les liaisons tombent,
-        // pas les objets ni les autres projets qui s'en servent.
-        //
-        // Avant la conversion, pour que les événements de frise soient écrits sous
-        // l'ancien palier, celui du reste de l'historique du projet.
-        if (input.securityTier === 'guarded') {
-            const repos = await ctx.repo.links.unlinkAllRepos(input.projectId, home);
-            if (repos > 0) {
-                await recordEvent(ctx, existing, {
-                    kind: 'projects.repoUnlink',
-                    label: `${repos} dépôt${repos > 1 ? 's' : ''} git délié${repos > 1 ? 's' : ''} (projet passé en confidentiel)`
-                });
-            }
-
-            const databases = await ctx.repo.links.listDatabaseIds(input.projectId, home);
-            if (databases.length > 0) {
-                await ctx.repo.links.unlinkAllDatabases(input.projectId, home);
-                await recordEvent(ctx, existing, {
-                    kind: 'projects.databaseUnlink',
-                    label: `${databases.length} base${databases.length > 1 ? 's' : ''} déliée${databases.length > 1 ? 's' : ''} (projet passé en confidentiel)`
-                });
-            }
-
-            const sites = await ctx.repo.links.listSiteIds(input.projectId, home);
-            if (sites.length > 0) {
-                await ctx.repo.links.unlinkAllSites(input.projectId, home);
-                await recordEvent(ctx, existing, {
-                    kind: 'projects.audienceUnlink',
-                    label: `${sites.length} site${sites.length > 1 ? 's' : ''} de suivi délié${sites.length > 1 ? 's' : ''} (projet passé en confidentiel)`
-                });
-            }
-
-            const packs = await ctx.repo.links.listPackIds(input.projectId, home);
-            if (packs.length > 0) {
-                await ctx.repo.links.unlinkAllPacks(input.projectId, home);
-                await recordEvent(ctx, existing, {
-                    kind: 'projects.hostingUnlink',
-                    label: `${packs.length} dossier${packs.length > 1 ? 's' : ''} délié${packs.length > 1 ? 's' : ''} (projet passé en confidentiel)`
-                });
-            }
-
-            const boards = await ctx.repo.links.listBoardIds(input.projectId, home);
-            if (boards.length > 0) {
-                await ctx.repo.links.unlinkAllBoards(input.projectId, home);
-                await recordEvent(ctx, existing, {
-                    kind: 'projects.whiteboardUnlink',
-                    label: `${boards.length} tableau${boards.length > 1 ? 'x' : ''} blanc${boards.length > 1 ? 's' : ''} délié${boards.length > 1 ? 's' : ''} (projet passé en confidentiel)`
-                });
-            }
-
-            const apps = await ctx.repo.links.listAppIds(input.projectId, home);
-            if (apps.length > 0) {
-                await ctx.repo.links.unlinkAllApps(input.projectId, home);
-                await recordEvent(ctx, existing, {
-                    kind: 'projects.appstoresUnlink',
-                    label: `${apps.length} app${apps.length > 1 ? 's' : ''} déliée${apps.length > 1 ? 's' : ''} (projet passé en confidentiel)`
-                });
-            }
-
-            const targets = await ctx.repo.links.unlinkAllDeployTargets(input.projectId, home);
-            if (targets > 0) {
-                await recordEvent(ctx, existing, {
-                    kind: 'projects.deployUnlink',
-                    label: `${targets} cible${targets > 1 ? 's' : ''} de déploiement déliée${targets > 1 ? 's' : ''} (projet passé en confidentiel)`
-                });
-            }
-
-            // La page publique tombe, lien compris : un lien donné comme public ne
-            // doit jamais rouvrir un projet devenu confidentiel.
-            if (await ctx.repo.publication.remove(input.projectId)) {
-                forgetPublicPage(input.projectId);
-                await recordEvent(ctx, existing, {
-                    kind: 'projects.publication',
-                    label: 'Page publique fermée (projet passé en confidentiel)'
-                });
-            }
-        }
-
-        const from = cipherFor(ctx, existing.security_tier);
-        const to = cipherFor(ctx, input.securityTier);
-        const content = await reencryptProjectTree(ctx, existing, from, to);
-
-        const row = await ctx.repo.projects.setSecurityTier(input.projectId, home, input.securityTier, content);
-        if (!row) throw new FeatureError('not_found', 'Projet introuvable');
-
-        // Passer en gardé coupe les intégrations : elles lisent sans session.
-        const settled =
-            input.securityTier === 'guarded' && row.version_source === 'github_release'
-                ? await ctx.repo.projects.setVersionSource(input.projectId, home, 'manual')
-                : row;
-        if (!settled) throw new FeatureError('not_found', 'Projet introuvable');
-
-        // Un projet gardé ne se lit que chez son auteur : ses projections n'ont plus
-        // d'objet, et `ctx.items.forget` les retire avec les restrictions par
-        // élément, sans perte puisqu'un projet gardé vit dans un espace personnel.
-        // Sans ce ménage, une ligne `item_shares` dormante remontrerait le projet le
-        // jour où il rouvre.
-        if (input.securityTier === 'guarded') await ctx.items.forget(String(input.projectId));
-
-        await recordEvent(ctx, settled, {
-            kind: 'projects.securityTier',
-            label: 'Confidentialité modifiée',
-            from: existing.security_tier,
-            to: input.securityTier
-        });
-        ctx.audit({
-            action: 'projects.setSecurityTier',
-            description: `Projet converti en ${input.securityTier === 'guarded' ? 'confidentiel' : 'standard'}`,
-            metadata: { projectId: settled.id, from: existing.security_tier, to: input.securityTier }
-        });
-        return { project: await readProject(ctx, settled) };
     }
 });
 
@@ -467,6 +375,7 @@ export const projectArchiveFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const existing = await loadProject(ctx, input.projectId, 'write');
         await assertProjectUnlocked(ctx, existing);
+        const events = await acceptEvents(ctx, existing, input.events, ['projects.archived']);
         // Chez lui, même depuis une fenêtre : le projet quitte toutes ses fenêtres
         // à la fois.
         const ok = await ctx.repo.projects.archive(
@@ -475,7 +384,8 @@ export const projectArchiveFeature = defineSdkFeature({
             Math.floor(Date.now() / 1000)
         );
         if (!ok) throw new FeatureError('not_found', 'Projet introuvable');
-        await recordEvent(ctx, existing, { kind: 'projects.archived', label: 'Projet archivé' });
+        await recordEvent(ctx, existing, projectEventText.archived());
+        await recordSealedEvents(ctx, existing, events);
         ctx.audit({
             action: 'projects.archive',
             description: 'Projet archivé',
@@ -492,9 +402,11 @@ export const projectRestoreFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const existing = await loadProject(ctx, input.projectId, 'write');
         await assertProjectUnlocked(ctx, existing);
+        const events = await acceptEvents(ctx, existing, input.events, ['projects.restored']);
         const ok = await ctx.repo.projects.restore(input.projectId, existing.workspace_id);
         if (!ok) throw new FeatureError('not_found', 'Projet introuvable');
-        await recordEvent(ctx, existing, { kind: 'projects.restored', label: 'Projet restauré' });
+        await recordEvent(ctx, existing, projectEventText.restored());
+        await recordSealedEvents(ctx, existing, events);
         return { projectId: input.projectId };
     }
 });
@@ -531,7 +443,6 @@ export const projectPortfolioFeatures = [
     projectUpdateFeature,
     projectSetStatusFeature,
     projectSetVersionFeature,
-    projectSetSecurityTierFeature,
     projectArchiveFeature,
     projectRestoreFeature,
     projectReorderFeature

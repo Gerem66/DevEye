@@ -7,11 +7,11 @@ import {
     useResourceVersion,
     useTypers,
     useTypingSignal,
-    withSecrecy,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import type { MinimalUser } from '@deveye/types';
 import { api } from '../api';
+import { listMessages, sendMessage } from '../gestures';
 import { PROJECT_MESSAGE_MAX_LENGTH, type ProjectMessage } from '../../contracts/domain';
 import { MemberAvatar, MemberName } from '../Member';
 import { renderMessage } from './markdown';
@@ -22,6 +22,8 @@ const GROUP_WINDOW_SECONDS = 5 * 60;
 
 interface ChatProps {
     cardId: number;
+    /** La carte est celle d'un projet confidentiel : ses messages partent scellés par ce navigateur. */
+    confidential: boolean;
     members: readonly MinimalUser[];
     meUserId: number;
     canWrite: boolean;
@@ -37,7 +39,7 @@ interface ChatProps {
  * niveau que déclare le dialogue de carte : le serveur ne diffuse la frappe qu'aux
  * pairs situés exactement là, rien à déclarer de plus ici.
  */
-export function Chat({ cardId, members, meUserId, canWrite, active, onRead }: ChatProps) {
+export function Chat({ cardId, confidential, members, meUserId, canWrite, active, onRead }: ChatProps) {
     const [messages, setMessages] = useState<ProjectMessage[] | null>(null);
     const [hasMore, setHasMore] = useState(false);
     const [text, setText] = useState('');
@@ -52,9 +54,7 @@ export function Chat({ cardId, members, meUserId, canWrite, active, onRead }: Ch
     const load = useCallback(
         async (before?: number) => {
             try {
-                const res = await withSecrecy(() =>
-                    api.send('projects.messageList', before === undefined ? { cardId } : { cardId, before })
-                );
+                const res = await listMessages(confidential, cardId, before);
                 setHasMore(res.hasMore);
                 setMessages((prev) => (before === undefined ? res.messages : [...res.messages, ...(prev ?? [])]));
                 setError(null);
@@ -100,9 +100,7 @@ export function Chat({ cardId, members, meUserId, canWrite, active, onRead }: Ch
         try {
             // Les mentions sont extraites à l'envoi : le serveur ne lit jamais le
             // corps pour le comprendre, il ne fait que le chiffrer.
-            await withSecrecy(() =>
-                api.send('projects.messageSend', { cardId, text: body, mentions: findMentions(body, members) })
-            );
+            await sendMessage(confidential, cardId, body, findMentions(body, members));
             setText('');
             // Le hub n'annonce rien à l'auteur de l'écriture : le compte de la carte
             // et celui du portefeuille ne bougeraient pas sous ses propres messages.

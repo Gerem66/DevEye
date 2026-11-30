@@ -8,12 +8,10 @@ import { projectLinksRepo, type ProjectLinksRepo } from './links';
 import { projectPlanRepo, type ProjectPlanRepo } from './plan';
 import { projectRepo, type ProjectRepo } from './projects';
 import { projectPublicationRepo, type ProjectPublicationRepo } from './publication';
-import { projectRekeyRepo, type ProjectRekeyRepo } from './rekey';
 
 export type { CardUnread } from './board';
 export type { ProjectUsageRow } from './links';
 export type { ProjectStats } from './projects';
-export type { ProjectEncryptedCell } from './rekey';
 export { publicStockId, type ProjectPublicationConfig } from './publication';
 export type {
     ProjectBoardRepo,
@@ -25,7 +23,6 @@ export type {
     ProjectPublicationRepo,
     ProjectRepo
 };
-export type { ProjectRekeyRepo };
 
 /**
  * Le dépôt du module : un fichier par agrégat, réunis en un seul contrat sur
@@ -44,7 +41,6 @@ export interface ProjectsRepo {
     history: ProjectHistoryRepo;
     links: ProjectLinksRepo;
     dashboard: ProjectDashboardRepo;
-    rekey: ProjectRekeyRepo;
     publication: ProjectPublicationRepo;
 }
 
@@ -57,7 +53,6 @@ export function createRepo(q: SdkQueryable): ProjectsRepo {
         history: projectHistoryRepo(q),
         links: projectLinksRepo(q),
         dashboard: projectDashboardRepo(q),
-        rekey: projectRekeyRepo(q),
         publication: projectPublicationRepo(q)
     };
 }

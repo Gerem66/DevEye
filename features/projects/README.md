@@ -60,30 +60,45 @@ Corollaire : **ce qui doit être unique ne peut pas être chiffré**, le chiffre
 l'unicité pendant que la valeur lisible vit dans `content`. Le module Git en fait
 l'usage le plus systématique (voir [Git](../git/README.md)).
 
-### 1.3 Le tier est choisi par projet, et tout son arbre le suit
+### 1.3 Le tier est choisi par projet, à sa création, et tout son arbre le suit
 
-Sur le modèle du mail : `projects.security_tier` vaut `open` ou `guarded`, et
-**toutes** les lignes rattachées au projet sont chiffrées sous cet étage : pas
-de tier par carte. C'est ce qui rend la bascule atomique
-(`reencryptProjectTree`) et évite d'avoir à raisonner ligne par ligne.
+`projects.security_tier` vaut `open` ou `guarded`, et **toutes** les lignes
+rattachées au projet sont au même étage : pas de tier par carte. Le choix se
+fait à la création et ne se change pas : un projet se copie (§4, « Déplacer,
+copier, exporter »).
 
-Dans le module, l'étage est le codec du SDK : `cipherFor(ctx, tier)` rend
-`ctx.cipher()` (l'étage ouvert) ou `ctx.cipher('session')` (l'étage de session), et
-`assertProjectUnlocked` pose la question au verrou de la session
-(`ctx.secrecy.isUnlocked()`) avant toute écriture qui n'a pas besoin de lire.
-Choisir le codec **est** le contrôle d'accès.
-
-- `guarded` n'existe **qu'en espace personnel** (`assertGuardedAllowed`). En
-  espace partagé, cette clé serait celle du _propriétaire_ : le projet
-  deviendrait illisible pour les autres membres, ou (si l'espace a sa propre
-  clé) lisible par tous tout en s'annonçant confidentiel. Les deux issues sont
-  pires que le refus.
+- Un projet **ouvert** est chiffré par le serveur, à l'étage ouvert
+  (`projectCipher`, soit `ctx.cipher()`).
+- Un projet **confidentiel** est à l'étage navigateur : chaque `content` est
+  une cellule que le navigateur de son auteur scelle sous les clés du compte
+  (`client/sealed.ts`, `client/gestures.ts`), et que le serveur range sans
+  l'ouvrir. Un objet part avec sa cellule (`sealed`) et ses champs de contenu
+  vides ; une écriture arrive scellée, avec en clair ce qu'une requête lit
+  (dates, priorité, assigné, statut). `assertForm` refuse la forme qui n'est
+  pas celle du projet, `ctx.clientTier.assertFresh` une cellule sous une clé
+  retirée.
+- Ce que le serveur calcule en lisant un projet ouvert, le navigateur le
+  calcule pour un projet confidentiel : l'horodatage des sous-tâches
+  (`stampChecklist`), `required_open_count`, et les faits de la frise
+  (`projectEventText`), scellés et remis avec le geste (`events`). Le serveur
+  vérifie que leur genre est de ceux que ce geste inscrit (`acceptEvents`).
+  Ce code vit dans `contracts/stored.ts`, commun aux deux côtés.
+- `guarded` n'existe **qu'en espace personnel** (`assertGuardedAllowed`).
+  L'étage navigateur d'un espace partagé est sous une clé que tous ses membres
+  reçoivent : le projet y serait lisible par tous tout en s'annonçant
+  confidentiel.
 - Un espace partagé n'est pas pour autant en clair : son arbre est chiffré sous
   la clé de l'espace, à l'étage ouvert.
-- Session scellée, un projet gardé **se liste masqué** (`masked: true`, ses
-  compteurs restent justes : ils sont en clair), **se lit `locked`** (le client
-  ouvre l'invite) et **s'écrit `locked`**, sauf ce qui ne touche aucun corps
-  chiffré : réordonner le portefeuille, déplacer une carte.
+- Session verrouillée, un projet confidentiel **se liste masqué**
+  (`masked: true`, ses compteurs restent justes : ils sont en clair), **se lit
+  `locked`** (le client ouvre l'invite) et **s'écrit `locked`**
+  (`assertProjectUnlocked`), sauf ce qui ne touche aucun corps chiffré :
+  réordonner le portefeuille, déplacer une carte. Session déverrouillée, il se
+  liste par sa cellule : un onglet qui n'a pas ses clés l'affiche masqué
+  jusqu'à ce qu'on l'ouvre.
+- Un projet écrit avant l'étage navigateur est converti par l'hôte, d'après
+  `PROJECT_CLIENT_CELLS` (`server/index.ts`) : au démarrage quand le serveur
+  en a la clé, par le navigateur du compte sinon.
 
 ### 1.4 Un projet gardé n'a pas d'intégration externe
 
@@ -94,10 +109,8 @@ l'étage de session ; et une liaison est une ligne **en clair**, qui rattacherai
 projet confidentiel à un dépôt nommé : exactement ce que le palier est censé
 cacher.
 
-`projects.repoLink` refuse donc un projet gardé (et ses sept sœurs avec lui),
-et passer un projet en gardé **retire ses liaisons** (`projects.setSecurityTier`),
-avec un événement de frise par famille, ainsi que sa page publique. Le dépôt,
-lui, n'est pas touché : il appartient à l'espace.
+`projects.repoLink` refuse donc un projet gardé (et ses sept sœurs avec lui).
+Il n'a pas non plus de page publique, ni d'indicateurs sur mesure.
 
 ---
 
@@ -166,8 +179,8 @@ Trois conséquences à connaître :
 - **Un projet confidentiel n'a pas de « + »**, pas plus qu'un projet projeté
   depuis un autre espace : les huit liaisons lui sont refusées (§1.4) ou
   réservées à son domicile. Ses compteurs se lisent quand même : un projet
-  gardé peut porter des services surveillés rattachés avant sa conversion, et
-  l'onglet Uptime reste le seul endroit d'où les atteindre.
+  confidentiel qui porte encore un service surveillé garde son onglet Uptime,
+  le seul endroit d'où le délier.
 - **Retirer le dernier élément referme l'onglet sous soi**, et renvoie au
   tableau. C'est le prix de la règle, et le geste inverse est à un clic dans le
   « + ».
@@ -388,8 +401,8 @@ contenu la laisse s'intégrer dans le site de son propriétaire
   monte. Le module prouve qu'un domaine est le sien par le jeton que sa route
   publique rend sous `/.well-known/deveye-projects` (`server/domains.ts`).
 - **Les gardes** : seul un projet ouvert se publie (le serveur n'a pas la clé
-  d'un projet gardé hors session), et le passer en gardé retire sa publication,
-  lien compris. Publier est un geste du domicile, sous `manageProjects`. Un
+  d'un projet confidentiel). Publier est un geste du domicile, sous
+  `manageProjects`. Un
   projet déplacé perd sa publication, comme ses liaisons ; une copie arrive sans.
   Un tableau ne paraît que sous l'adresse de DevEye ou sous un domaine de son
   espace.
@@ -494,7 +507,10 @@ history.ts      événements de la frise verticale (genres `projects.*`, `card.*
 link.ts         « mes tâches », compteurs d'onglets, lignes des huit tables de liaison
 dashboard.ts    la vue d'ensemble : agencement des tuiles, indicateurs sur mesure, ligne SQL
 publication.ts  la page publique : `PUBLIC_PATH`, le chemin sous un domaine, les thèmes, `PUBLIC_BOARD_PALETTE`, ligne SQL
-domain.ts       le barrel des huit
+cells.ts        les cellules d'un projet confidentiel : leurs noms (`PROJECT_CELL`), leurs tailles
+stored.ts       ce qu'un `content` porte une fois ouvert, ses lectures tolérantes, et ce que le serveur et le navigateur
+                calculent pareil : horodatage des sous-tâches, `requiredOpenCount`, textes de la frise, brouillons scellés
+domain.ts       le barrel des dix
 commands.ts     les commandes du module (préfixe unique `projects.`)
 ```
 
@@ -518,13 +534,12 @@ index.ts            serverEntry : createRepo, features, migrationsDir, domains, 
                     (publie PROJECTS_USAGE_PROVIDER, sert les tableaux publics et la racine d'un domaine), items (homeOf,
                     labelOf, shareable, move, copy), accountExport
 handlers.ts         l'agrégat des fichiers de commandes, ce que serverEntry.features expose
-_shared.ts          Ctx, les niveaux d'accès (WRITE, MANAGE, TASKS, PLAN, LINKS, CHAT, HISTORY), cipherFor (création et
-                    conversion, chez lui), projectCipher (par projet, chez lui ou projeté), isForeign, assertAtHome, codecs
-                    (projet, colonne, carte, jalon, événement), toProject / toSummary / toMaskedSummary, loadProject
+_shared.ts          Ctx, les niveaux d'accès (WRITE, MANAGE, TASKS, PLAN, LINKS, CHAT, HISTORY), projectCipher (un projet
+                    ouvert, chez lui ou projeté), isSealed, assertForm, acceptCell, isForeign, assertAtHome, codecs (projet,
+                    colonne, carte, jalon) et leurs pendants scellés (toSealedProject, toSealedSummary…), loadProject
                     (findVisible puis items.assert), assertGuardedAllowed, assertProjectUnlocked, isMember, linkLabels,
-                    recordEvent, reencryptProjectTree
-projects.ts         le portefeuille : list, count, get, add, update, setStatus, setVersion, setSecurityTier, archive, restore,
-                    reorder
+                    recordEvent, acceptEvents, recordSealedEvents
+projects.ts         le portefeuille : list, count, get, add, update, setStatus, setVersion, archive, restore, reorder
 board.ts            colonnes (ajout, mise à jour, retrait, purge, ordre) et cartes (ajout, mise à jour, déplacement,
                     archivage, restauration, jalon)
 chat.ts             le fil d'une carte (sujet `projectsChat`) et le point de lecture
@@ -549,6 +564,7 @@ usageProvider.ts    PROJECTS_USAGE_PROVIDER : usageOf, countByItem, detach, link
 copy.ts             l'arbre d'un projet (`projectsTree`) et ce qu'une copie abandonne
 move.ts             le changement d'espace : rescelle l'arbre, retire liaisons et page publique, détache les bases des indicateurs
 accountExport.ts    ce que l'export du compte écrit de chaque table (les points de lecture exceptés)
+e2e.ts              le scénario `projects.confidential`, joué sur une vraie base
 repo/index.ts       ProjectsRepo, createRepo(SdkQueryable) : les neuf dépôts, un fichier par agrégat
 repo/projects.ts    la table projects (listVisible, findVisible : les siens plus les projetés) et ses compteurs en clair (statsFor)
 repo/board.ts       project_columns, project_cards, les non-lus
@@ -558,7 +574,6 @@ repo/history.ts     project_events
 repo/links.ts       les huit tables de liaison, leurs lectures, leurs comptes et leurs usages
 repo/dashboard.ts   ft_projects_dashboard_tiles : l'agencement et les indicateurs
 repo/publication.ts ft_projects_public : la page publique d'un projet, la file d'un domaine, le stock de l'offre
-repo/rekey.ts       la liste des cellules chiffrées suspendues à un projet (conversion d'étage)
 uninstall.sql       les cinq tables propres au module
 testing/            le dépôt de la page publique en mémoire, pour les tests
 handlers.test.ts, usageProvider.test.ts, accountExport.test.ts, publicPage/routes.test.ts, publicPage/view.test.ts
@@ -579,6 +594,7 @@ Les migrations du module (`src/server/migrations/`) :
 010_hosting_links.sql        ft_projects_hosting_links, sans clé étrangère vers un module privé
 011_whiteboard_links.sql     ft_projects_whiteboard_links, sans clé étrangère vers le module
 012_appstores_links.sql      ft_projects_appstores_links, sans clé étrangère vers le module
+013_content_medium.sql       les six colonnes `content` en MEDIUMTEXT : une cellule du navigateur pèse plus que son clair
 ```
 
 Côté app, les migrations du socle qui ont créé les treize tables historiques :
@@ -600,6 +616,8 @@ index.tsx          clientEntry : Widget, Full, les trois panneaux de réglages, 
 Projects.tsx       portefeuille en cartes rangeables, archives, « mes tâches » ; possède le niveau live `l1`
 ProjectsWidget.tsx la tuile d'accueil
 api.ts             les appels typés du module (featureApi), les libellés et l'ordre des statuts
+gestures.ts        les gestes des écrans sur un projet, ouvert ou confidentiel : ce qui part scellé, ce qui revient ouvert
+sealed.ts          ouvrir et sceller les cellules d'un projet confidentiel
 rights.ts          les cinq droits propres, lus sur CE projet, et les phrases de refus
 ProjectDetail.tsx  en-tête + onglets ; possède les niveaux live `l2` et `l3`
 ProjectDialog.tsx  créer un projet (le niveau de confidentialité s'y choisit)
@@ -686,7 +704,7 @@ Projets **publie** un contrat et en **consomme** huit, tous par `providers`
 Le descripteur publié dit `'perItem'`, et le module le tient
 ([Docs/SHARING.md](../../Docs/SHARING.md)) : un projet **ouvert** se projette vers d'autres
 espaces de ses membres, un projet **gardé** jamais (`items.shareable`, que
-`share.set` refuse en le disant : il est chiffré par le mot de passe de son
+`share.set` refuse en le disant : il est scellé par le navigateur de son
 auteur, illisible partout ailleurs). Un projet projeté garde **un seul
 domicile** : il reste chiffré sous la clé ouverte de son espace d'origine, et
 la fenêtre le lit avec elle (`projectCipher` : `ctx.cipher()` chez lui,
@@ -725,23 +743,19 @@ les Notes et le Mail n'ont pas :
   l'élément a disparu. Relier et délier restent des gestes du domicile : une
   liaison référence un objet de l'espace d'origine, que la fenêtre ne voit pas.
 
-|         | Depuis la fenêtre                                                                                                                                                                                                                                                                                                                                                                                                        | Domicile seulement                                                                                                                                                                                                    |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Projets | lire (portefeuille avec `foreign: true`, compteurs, non-lus) ; tout l'arbre : colonnes, cartes (ajout, édition, déplacement, archivage, assignation parmi les membres d'ici), jalons, dépendances, discussion (envoi, édition, marquage lu), historique ; le profil (`update` : titre, description, étiquettes, statut, dates), `setStatus`, une version `manual`, archiver, restaurer ; les liaisons se lisent, nommées | `setSecurityTier`, `setVersion` en `github_release` (un dépôt de là-bas), relier et délier toute liaison, publier et régler la page publique, le classement du portefeuille (`reorder` refuse un identifiant projeté) |
+|         | Depuis la fenêtre                                                                                                                                                                                                                                                                                                                                                                                                        | Domicile seulement                                                                                                                                                                                 |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Projets | lire (portefeuille avec `foreign: true`, compteurs, non-lus) ; tout l'arbre : colonnes, cartes (ajout, édition, déplacement, archivage, assignation parmi les membres d'ici), jalons, dépendances, discussion (envoi, édition, marquage lu), historique ; le profil (`update` : titre, description, étiquettes, statut, dates), `setStatus`, une version `manual`, archiver, restaurer ; les liaisons se lisent, nommées | `setVersion` en `github_release` (un dépôt de là-bas), relier et délier toute liaison, publier et régler la page publique, le classement du portefeuille (`reorder` refuse un identifiant projeté) |
 
 Aucune commande de suppression n'existe (§1.1) : rien à interdire de ce côté.
 Le refus est `validation`, et son message dit que le geste « se règle dans son
 espace d'origine » (`assertAtHome`) ; l'écran ne le propose pas.
 
-**Passer en gardé oublie les projections.** `projects.setSecurityTier` vers
-`guarded` appelle `ctx.items.forget(id)` après la conversion : plus de
-projections ni de restrictions par élément. C'est juste parce qu'un projet
-gardé n'existe que dans un espace personnel (`assertGuardedAllowed`), où
-aucune restriction de rôle n'a de sens, et que sa clé est le mot de passe de
-son auteur, qu'aucune fenêtre ne détient. La requête de projection ne rend de
-toute façon que l'étage ouvert (`listVisible`, `findVisible`) : la fenêtre
-perd le projet avant même le ménage, et une ligne `item_shares` dormante ne le
-remontrerait pas le jour où il rouvre.
+**Un projet gardé ne se projette pas.** `shareable` le refuse : il n'existe
+que dans un espace personnel (`assertGuardedAllowed`), et ses clés sont celles
+du navigateur de son auteur, qu'aucune fenêtre ne détient. La requête de
+projection ne rend de toute façon que l'étage ouvert (`listVisible`,
+`findVisible`).
 
 Le provider d'usage (`PROJECTS_USAGE_PROVIDER`) n'a rien à savoir des
 projections : une liaison ne se pose qu'au domicile, vers un élément du même
@@ -754,7 +768,8 @@ s'appuient sur le même arbre, `projectsTree` dans `copy.ts` : le projet, ses
 colonnes, ses jalons, ses cartes, leurs dépendances, ses messages, les tuiles
 de sa vue d'ensemble et sa frise d'activité, avec pour chaque table les
 cellules scellées. Toute nouvelle colonne chiffrée suspendue à un projet doit y
-entrer, comme dans `repo/rekey.ts` : rien ne peut détecter un blob oublié.
+entrer, comme dans `PROJECT_CLIENT_CELLS` : rien ne peut détecter un blob
+oublié.
 
 - **Déplacer** (`move.ts`) rescelle l'arbre sous l'étage ouvert du nouvel
   espace, fait suivre les points de lecture, et range le projet en fin de
@@ -765,10 +780,15 @@ entrer, comme dans `repo/rekey.ts` : rien ne peut détecter un blob oublié.
 - **Copier** emporte l'arbre sous la clé de la destination, sans les auteurs,
   assignations et mentions (un compte d'ici n'existe pas forcément là-bas),
   sans la frise d'activité (elle reste l'histoire de l'original), sans les
-  bases des indicateurs ni les liaisons.
+  bases des indicateurs ni les liaisons. Un projet confidentiel se copie par
+  le navigateur (`tier` dans `copy.ts`) : ses cellules sont rouvertes, puis
+  rescellées pour un espace personnel, ou remises en clair à un espace partagé,
+  où la copie est un projet ouvert.
 - **Exporter** (`accountExport.ts`, [Docs/ACCOUNT_EXPORT.md](../../Docs/ACCOUNT_EXPORT.md))
   écrit chaque table du module en JSON, corps déchiffrés, sauf les points de
-  lecture des discussions, qui ne servent qu'à l'affichage des non-lus.
+  lecture des discussions, qui ne servent qu'à l'affichage des non-lus. Les
+  corps d'un projet confidentiel partent dans le fichier compagnon, que le
+  navigateur écrit.
 
 ---
 
@@ -787,20 +807,18 @@ membres jusqu'au rechargement.
 la liste des lectures dans `handlers.test.ts`, qui vérifie que tout le reste
 déclare `mutates` sous le droit `write`.
 
-### La liste de rekey
+### Les deux listes de cellules
 
 Toute nouvelle colonne chiffrée suspendue à un projet doit être inscrite dans
-`features/projects/src/server/repo/rekey.ts` (conversion du **tier d'un
-projet**) et dans `projectsTree` (`copy.ts`). Rien ne peut le détecter : un blob
-chiffré est indistinguable d'un autre. La liste de rekey ne cible une ligne que
-par **une seule** colonne identifiante, d'où les clés de substitution là où la
-paire naturelle serait composite.
+`projectsTree` (`copy.ts`, ce que la copie et le déplacement emportent) et dans
+`PROJECT_CLIENT_CELLS` (`server/index.ts`, ce que l'étage navigateur convertit,
+rescelle et exporte). Rien ne peut le détecter : un blob chiffré est
+indistinguable d'un autre.
 
-Ce qui est **toujours** sous l'étage ouvert ne relève jamais de la conversion
-d'un projet : les jetons des modules (`ft_git_credentials.secret_enc`,
+Ce qui est **toujours** sous l'étage ouvert n'a aucun tier de projet à suivre :
+les jetons des modules (`ft_git_credentials.secret_enc`,
 `ft_deploy_credentials.secret_enc`), le cache git (`git_*`) et les cibles de
-déploiement, qui appartiennent à l'espace et n'ont donc aucun tier de projet à
-suivre.
+déploiement, qui appartiennent à l'espace.
 
 ### Une classe CSS redéfinie ne se voit pas
 
@@ -855,9 +873,10 @@ Le serveur du module se teste sans base ni réseau, sur le harnais du SDK
   écriture, `projectsChat` et les sujets doubles des liaisons), le portefeuille
   masqué ou révélé selon la session, `locked` en lecture de détail et en
   écriture sur un projet gardé scellé, les deux étages à la création (codec
-  étiqueté), la conversion d'étage (tout l'arbre re-chiffré, les liaisons
-  retirées avec leur frise, le suivi des releases coupé, rien touché sans
-  session), le tableau et ses gardes (plafond de colonnes, colonne pleine,
+  étiqueté), un projet confidentiel rangé tel que le navigateur l'a scellé (la
+  forme refusée, les règles d'une carte tenues sur `required_open_count`, les
+  faits de frise vérifiés contre le geste, rien touché sans session), le
+  tableau et ses gardes (plafond de colonnes, colonne pleine,
   carte d'un autre projet, assigné non membre), la discussion (mentions,
   lecture d'office, pagination, mots d'autrui), la frise (cycle, jalon
   atteint, jalon d'un autre projet), l'historique paginé, les liaisons par
@@ -867,12 +886,10 @@ Le serveur du module se teste sans base ni réseau, sur le harnais du SDK
   l'appelant, l'arbre lu et écrit depuis la fenêtre chez lui, l'assigné parmi
   les membres d'ici, mes tâches avec un projet projeté, les liaisons nommées
   par le contrat au domicile et `null` sans module, les refus depuis la
-  fenêtre, `reorder` avec un identifiant projeté, le passage en gardé qui
-  oublie ses projections), l'entrée `items` (domicile, titre à l'étage
+  fenêtre, `reorder` avec un identifiant projeté), l'entrée `items` (domicile, titre à l'étage
   ouvert, `shareable` faux pour un gardé), la vue d'ensemble, et la page
   publique (lien stable, quota compté à la mise en ligne seulement, gardé et
-  fenêtre refusés, racine puis chemin sur un domaine, chemin unique,
-  publication qui tombe avec le passage en gardé) ;
+  fenêtre refusés, racine puis chemin sur un domaine, chemin unique) ;
 - `usageProvider.test.ts` : le contrat publié (usage et comptes par élément,
   titre de secours, feature inconnue vide, frise d'un projet gardé ignorée,
   version reportée sur les seuls suiveurs ouverts, le sujet ravivé seulement
@@ -885,6 +902,15 @@ Le serveur du module se teste sans base ni réseau, sur le harnais du SDK
 - `accountExport.test.ts` : chaque table du module a un sort dans l'export du
   compte.
 
+Côté client, `client/sealed.test.ts` tient l'aller-retour d'une cellule (un
+projet rempli depuis la sienne, ce qui ne s'ouvre pas laissé scellé et masqué
+au portefeuille, un profil, une colonne, un jalon et les faits d'un geste
+scellés sous leur nom, les sous-tâches horodatées comme le serveur le fait
+ailleurs). Et sur une vraie base, le scénario `projects.confidential`
+(`server/e2e.ts`, `npm run e2e -- projects.confidential`) crée un projet
+scellé, le relit, vérifie les refus et le copie vers un espace partagé puis
+vers le sien.
+
 ### Points d'attention à l'essai manuel
 
 1. **Droits** : un rôle sans `projects` ne voit qu'une tuile désaturée.
@@ -893,9 +919,9 @@ Le serveur du module se teste sans base ni réseau, sur le harnais du SDK
    alors avec sa pastille, ses liaisons nommées mais non modifiables, ses
    membres inconnus d'ici masqués, et son « + » absent.
 3. **Chiffrement** : `content` illisible en base ; un projet `guarded` en espace
-   personnel avec chiffrement actif déclenche l'invite, et passer un projet en
-   `guarded` **retire ses liaisons** et sa page publique (les objets, eux,
-   survivent).
+   personnel avec chiffrement actif part scellé par le navigateur (rien de
+   lisible sur le fil), se liste masqué dans un onglet sans clés, et s'ouvre
+   par l'invite, demandée une seule fois.
 4. **Direct, à deux onglets** : carte déplacée, message reçu, « X écrit… » qui
    **disparaît** quand l'onglet se ferme, contours de présence, badge non-lus.
 5. **Archives** : une carte archivée quitte le tableau, apparaît dans

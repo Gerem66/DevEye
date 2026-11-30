@@ -11,22 +11,29 @@ import {
     projectColumnReorder,
     projectColumnUpdate
 } from '../contracts/commands';
-import { PROJECT_MAX_COLUMNS } from '../contracts/domain';
+import { PROJECT_MAX_COLUMNS, projectEventText, requiredOpenCount, stampChecklist } from '../contracts/domain';
 import type {
     ProjectCardDraft,
     ProjectCardRow,
     ProjectChecklistItem,
     ProjectColumnRow,
-    ProjectRow
+    ProjectRow,
+    SealedCardDraft,
+    StoredCard,
+    StoredColumn
 } from '../contracts/domain';
 import { defineSdkFeature, FeatureError } from '@deveye/types/sdk/server';
 
 import {
+    acceptCell,
+    acceptEvents,
+    assertForm,
     assertProjectUnlocked,
     decryptCard,
     decryptColumn,
     encryptCard,
     encryptColumn,
+    isSealed,
     loadProject,
     MANAGE,
     priorityToDb,
@@ -34,21 +41,24 @@ import {
     projectOfCard,
     projectOfColumn,
     recordEvent,
+    recordSealedEvents,
     TASKS,
+    toSealedCard,
+    toSealedColumn,
     toCard,
     toColumn,
     WRITE,
     type Ctx,
-    type ItemLevel,
-    type StoredCard
+    type ItemLevel
 } from './_shared';
 
 /**
- * Le tableau d'un projet : colonnes et cartes. Toutes les lignes d'un projet sont
- * chiffrées sous l'étage du projet, jamais un palier par carte, ce qui rend la
- * bascule de confidentialité atomique (`reencryptProjectTree`). Et sous la clé de
- * son espace : un projet projeté ici se lit et s'écrit chez lui, avec les droits
- * d'ici.
+ * Le tableau d'un projet : colonnes et cartes. Toutes les lignes d'un projet
+ * suivent son étage, jamais un palier par carte. Un projet ouvert est chiffré
+ * sous la clé de son espace : projeté ici, il se lit et s'écrit chez lui, avec
+ * les droits d'ici. Un projet confidentiel est fait de cellules que le
+ * navigateur scelle : le serveur les range et les rend, et c'est le navigateur
+ * qui horodate les sous-tâches et compte celles qui restent.
  */
 
 /**
@@ -104,12 +114,13 @@ async function assertDatable(
  * Un assigné, de carte ou de sous-tâche, doit appartenir à l'espace actif, même sur
  * un projet projeté : on assigne parmi les gens qu'on voit. Sans cette garde, un
  * identifiant quelconque passerait et la carte s'afficherait attribuée à un inconnu.
+ * Les sous-tâches d'un projet confidentiel sont dans sa cellule : seul l'assigné de
+ * la carte, en clair, s'y contrôle.
  */
-async function assertAssignees(ctx: Ctx, draft: ProjectCardDraft): Promise<void> {
+async function assertAssignees(ctx: Ctx, draft: ProjectCardDraft | SealedCardDraft): Promise<void> {
+    const checklist: readonly ProjectChecklistItem[] = 'sealed' in draft ? [] : draft.checklist;
     const wanted = new Set(
-        [draft.assigneeUserId, ...draft.checklist.map((i) => i.assigneeUserId)].filter(
-            (id): id is number => id !== null
-        )
+        [draft.assigneeUserId, ...checklist.map((i) => i.assigneeUserId)].filter((id): id is number => id !== null)
     );
     if (wanted.size === 0) return;
     const members = new Set((await ctx.deveye.members.list()).map((m) => m.userId));
@@ -119,29 +130,34 @@ async function assertAssignees(ctx: Ctx, draft: ProjectCardDraft): Promise<void>
 }
 
 /**
- * Les horodatages d'une liste de sous-tâches, recalculés contre la liste
- * enregistrée : ce que le client en envoie ne compte pas.
+ * Une tâche rangée comme terminée ne peut pas rouvrir une sous-tâche obligatoire :
+ * sa colonne dirait le contraire de son contenu.
  */
-function stampChecklist(
-    next: readonly ProjectChecklistItem[],
-    saved: readonly ProjectChecklistItem[],
-    userId: number,
-    now: number
-): ProjectChecklistItem[] {
-    const before = new Map(saved.map((i) => [i.id, i]));
-    return next.map((item) => {
-        const old = before.get(item.id);
-        const createdAt = old ? old.createdAt : now;
-        if (!item.done) return { ...item, createdAt, doneAt: null, doneBy: null };
-        return old?.done
-            ? { ...item, createdAt, doneAt: old.doneAt, doneBy: old.doneBy }
-            : { ...item, createdAt, doneAt: now, doneBy: userId };
-    });
+async function assertNotReopened(ctx: Ctx, card: ProjectCardRow, requiredOpen: number): Promise<void> {
+    if (requiredOpen === 0 || card.column_id === null) return;
+    const column = await ctx.repo.board.findColumn(card.column_id);
+    if (column?.counts_as_done !== 1) return;
+    throw new FeatureError(
+        'conflict',
+        'Cette tâche est dans une colonne terminée : sortez-l’en avant de rouvrir une sous-tâche obligatoire.'
+    );
 }
 
-/** Ce que `cardMove` doit savoir sans rien déchiffrer. */
-function requiredOpen(checklist: readonly ProjectChecklistItem[]): number {
-    return checklist.filter((i) => i.required && !i.done).length;
+/**
+ * Le contenu d'une colonne à ranger : sa cellule pour un projet confidentiel
+ * (`payload` vaut alors `null`, le serveur n'en sait rien), son nom chiffré ici
+ * pour un projet ouvert.
+ */
+async function columnBody(
+    ctx: Ctx,
+    project: ProjectRow,
+    input: { name?: string; sealed?: string }
+): Promise<{ content: string; payload: StoredColumn | null }> {
+    assertForm(ctx, project, input.sealed !== undefined);
+    if (input.sealed !== undefined) return { content: await acceptCell(ctx, input.sealed), payload: null };
+    if (input.name === undefined) throw new FeatureError('validation', 'Le nom de la colonne manque.');
+    const payload = { name: input.name };
+    return { content: await encryptColumn(await projectCipher(ctx, project), payload), payload };
 }
 
 function toStoredCard(draft: ProjectCardDraft, checklist: ProjectChecklistItem[]): StoredCard {
@@ -152,11 +168,9 @@ export const projectBoardFeature = defineSdkFeature({
     ...projectBoard,
     handler: async (ctx: Ctx, input) => {
         const project = await loadProject(ctx, input.projectId);
-        const cipher = await projectCipher(ctx, project);
         const wantArchived = input.archived === true;
 
-        // Les titres d'un projet gardé sont sous l'étage de session : mieux vaut lever
-        // `locked` que rendre un tableau entier de cartes sans titre.
+        // Mieux vaut lever `locked` que rendre un tableau entier de cartes sans titre.
         await assertProjectUnlocked(ctx, project);
 
         // Les non-lus sont ceux de l'appelant, chez lui comme par une fenêtre.
@@ -167,11 +181,19 @@ export const projectBoardFeature = defineSdkFeature({
         ]);
 
         const unread = new Map(unreadRows.map((u) => [u.card_id, u.unread]));
+        const sealed = isSealed(ctx, project);
+        const cipher = sealed ? null : await projectCipher(ctx, project);
         const columns = await Promise.all(
-            columnRows.map(async (row) => toColumn(row, await decryptColumn(cipher, row.content)))
+            columnRows.map(async (row) =>
+                cipher ? toColumn(row, await decryptColumn(cipher, row.content)) : toSealedColumn(row)
+            )
         );
         const cards = await Promise.all(
-            cardRows.map(async (row) => toCard(row, await decryptCard(cipher, row.content), unread.get(row.id) ?? 0))
+            cardRows.map(async (row) =>
+                cipher
+                    ? toCard(row, await decryptCard(cipher, row.content), unread.get(row.id) ?? 0)
+                    : toSealedCard(row, unread.get(row.id) ?? 0)
+            )
         );
 
         // L'archive ne montre pas de colonnes : elles décrivent un flux de travail
@@ -193,16 +215,15 @@ export const projectColumnAddFeature = defineSdkFeature({
             throw new FeatureError('validation', `Un tableau ne peut pas dépasser ${PROJECT_MAX_COLUMNS} colonnes.`);
         }
 
-        const cipher = await projectCipher(ctx, project);
-        const payload = { name: input.name };
+        const body = await columnBody(ctx, project, input);
         const row = await ctx.repo.board.createColumn({
             projectId: input.projectId,
             workspaceId: project.workspace_id,
-            content: await encryptColumn(cipher, payload),
+            content: body.content,
             countsAsDone: input.countsAsDone,
             wipLimit: input.wipLimit
         });
-        return { column: toColumn(row, payload) };
+        return { column: body.payload ? toColumn(row, body.payload) : toSealedColumn(row) };
     }
 });
 
@@ -214,15 +235,14 @@ export const projectColumnUpdateFeature = defineSdkFeature({
         const { project } = await loadColumn(ctx, input.columnId, 'write');
         await assertProjectUnlocked(ctx, project);
 
-        const cipher = await projectCipher(ctx, project);
-        const payload = { name: input.name };
+        const body = await columnBody(ctx, project, input);
         const row = await ctx.repo.board.updateColumn(input.columnId, project.workspace_id, {
-            content: await encryptColumn(cipher, payload),
+            content: body.content,
             countsAsDone: input.countsAsDone,
             wipLimit: input.wipLimit
         });
         if (!row) throw new FeatureError('not_found', 'Colonne introuvable');
-        return { column: toColumn(row, payload) };
+        return { column: body.payload ? toColumn(row, body.payload) : toSealedColumn(row) };
     }
 });
 
@@ -273,23 +293,44 @@ export const projectCardAddFeature = defineSdkFeature({
             throw new FeatureError('validation', 'Cette colonne n’appartient pas à ce projet.');
         }
         await assertProjectUnlocked(ctx, project);
-        await assertAssignees(ctx, input.card);
+        const draft = input.card;
+        assertForm(ctx, project, 'sealed' in draft);
+        await assertAssignees(ctx, draft);
 
-        const cipher = await projectCipher(ctx, project);
-        const now = Math.floor(Date.now() / 1000);
-        const payload = toStoredCard(input.card, stampChecklist(input.card.checklist, [], ctx.userId, now));
-        const row = await ctx.repo.board.createCard({
+        const columns = {
             projectId: input.projectId,
             workspaceId: project.workspace_id,
             columnId: input.columnId,
             authorUserId: ctx.userId,
-            assigneeUserId: input.card.assigneeUserId,
-            priority: priorityToDb(input.card.priority),
-            startDate: input.card.startDate,
-            dueDate: input.card.dueDate,
-            estimateMinutes: input.card.estimateMinutes,
-            requiredOpen: requiredOpen(payload.checklist),
-            content: await encryptCard(cipher, payload)
+            assigneeUserId: draft.assigneeUserId,
+            priority: priorityToDb(draft.priority),
+            startDate: draft.startDate,
+            dueDate: draft.dueDate,
+            estimateMinutes: draft.estimateMinutes
+        };
+        if ('sealed' in draft) {
+            // Une carte ne naît pas dans une colonne terminée avec une sous-tâche
+            // obligatoire ouverte : la même règle qu'à l'entrée par `cardMove`.
+            if (column.counts_as_done === 1 && draft.requiredOpenCount > 0) {
+                throw new FeatureError(
+                    'conflict',
+                    'Il reste des sous-tâches obligatoires à terminer avant d’entrer dans cette colonne.'
+                );
+            }
+            const row = await ctx.repo.board.createCard({
+                ...columns,
+                requiredOpen: draft.requiredOpenCount,
+                content: await acceptCell(ctx, draft.sealed)
+            });
+            return { card: toSealedCard(row, 0) };
+        }
+
+        const now = Math.floor(Date.now() / 1000);
+        const payload = toStoredCard(draft, stampChecklist(draft.checklist, [], ctx.userId, now));
+        const row = await ctx.repo.board.createCard({
+            ...columns,
+            requiredOpen: requiredOpenCount(payload.checklist),
+            content: await encryptCard(await projectCipher(ctx, project), payload)
         });
         return { card: toCard(row, payload, 0) };
     }
@@ -302,40 +343,43 @@ export const projectCardUpdateFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const { card, project } = await loadCard(ctx, input.cardId, 'write');
         await assertProjectUnlocked(ctx, project);
-        await assertAssignees(ctx, input.card);
+        const draft = input.card;
+        assertForm(ctx, project, 'sealed' in draft);
+        await assertAssignees(ctx, draft);
         await assertDatable(
             ctx,
             project,
             { assigneeUserId: card.assignee_user_id, authorUserId: card.author_user_id },
-            input.card.startDate !== card.start_date || input.card.dueDate !== card.due_date
+            draft.startDate !== card.start_date || draft.dueDate !== card.due_date
         );
+        const columns = {
+            assigneeUserId: draft.assigneeUserId,
+            priority: priorityToDb(draft.priority),
+            startDate: draft.startDate,
+            dueDate: draft.dueDate,
+            estimateMinutes: draft.estimateMinutes
+        };
+
+        if ('sealed' in draft) {
+            await assertNotReopened(ctx, card, draft.requiredOpenCount);
+            const row = await ctx.repo.board.updateCard(input.cardId, project.workspace_id, {
+                ...columns,
+                requiredOpen: draft.requiredOpenCount,
+                content: await acceptCell(ctx, draft.sealed)
+            });
+            if (!row) throw new FeatureError('not_found', 'Carte introuvable');
+            return { card: toSealedCard(row, 0) };
+        }
 
         const cipher = await projectCipher(ctx, project);
         const saved = await decryptCard(cipher, card.content);
         const now = Math.floor(Date.now() / 1000);
-        const payload = toStoredCard(
-            input.card,
-            stampChecklist(input.card.checklist, saved.checklist, ctx.userId, now)
-        );
-        // Une tâche déjà rangée comme terminée ne peut pas rouvrir une sous-tâche
-        // obligatoire : sa colonne dirait le contraire de son contenu.
-        if (requiredOpen(payload.checklist) > 0 && card.column_id !== null) {
-            const column = await ctx.repo.board.findColumn(card.column_id);
-            if (column?.counts_as_done === 1) {
-                throw new FeatureError(
-                    'conflict',
-                    'Cette tâche est dans une colonne terminée : sortez-l’en avant de rouvrir une sous-tâche obligatoire.'
-                );
-            }
-        }
+        const payload = toStoredCard(draft, stampChecklist(draft.checklist, saved.checklist, ctx.userId, now));
+        await assertNotReopened(ctx, card, requiredOpenCount(payload.checklist));
 
         const row = await ctx.repo.board.updateCard(input.cardId, project.workspace_id, {
-            assigneeUserId: input.card.assigneeUserId,
-            priority: priorityToDb(input.card.priority),
-            startDate: input.card.startDate,
-            dueDate: input.card.dueDate,
-            estimateMinutes: input.card.estimateMinutes,
-            requiredOpen: requiredOpen(payload.checklist),
+            ...columns,
+            requiredOpen: requiredOpenCount(payload.checklist),
             content: await encryptCard(cipher, payload)
         });
         if (!row) throw new FeatureError('not_found', 'Carte introuvable');
@@ -390,18 +434,18 @@ export const projectCardArchiveFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const { card, project } = await loadCard(ctx, input.cardId, 'write');
         await assertProjectUnlocked(ctx, project);
+        const events = await acceptEvents(ctx, project, input.events, ['card.archived']);
         const ok = await ctx.repo.board.archiveCard(input.cardId, project.workspace_id, Math.floor(Date.now() / 1000));
         if (!ok) throw new FeatureError('not_found', 'Carte introuvable');
 
         // Le libellé fige le titre du moment : la frise reste lisible même si la
         // carte est renommée ensuite.
-        const title = (await decryptCard(await projectCipher(ctx, project), card.content)).title;
-        await recordEvent(ctx, project, {
-            kind: 'card.archived',
-            refType: 'card',
-            refId: card.id,
-            label: title
-        });
+        const ref = { refType: 'card', refId: card.id } as const;
+        if (isSealed(ctx, project)) await recordSealedEvents(ctx, project, events, ref);
+        else {
+            const { title } = await decryptCard(await projectCipher(ctx, project), card.content);
+            await recordEvent(ctx, project, { ...projectEventText.cardArchived(title), ...ref });
+        }
         ctx.audit({
             action: 'projects.cardArchive',
             description: 'Carte archivée',
@@ -418,6 +462,7 @@ export const projectColumnPurgeFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const { column, project } = await loadColumn(ctx, input.columnId, 'write');
         await assertProjectUnlocked(ctx, project);
+        const events = await acceptEvents(ctx, project, input.events, ['column.purged']);
 
         const archived = await ctx.repo.board.archiveColumnCards(
             input.columnId,
@@ -426,15 +471,10 @@ export const projectColumnPurgeFeature = defineSdkFeature({
         );
         // Une entrée pour la colonne et non une par carte : la frise du projet
         // garde le geste, sans que vingt lignes identiques la noient.
-        if (archived > 0) {
-            const name = (await decryptColumn(await projectCipher(ctx, project), column.content)).name;
-            await recordEvent(ctx, project, {
-                kind: 'column.purged',
-                refType: null,
-                refId: null,
-                label: name,
-                to: String(archived)
-            });
+        if (archived > 0 && isSealed(ctx, project)) await recordSealedEvents(ctx, project, events);
+        else if (archived > 0) {
+            const { name } = await decryptColumn(await projectCipher(ctx, project), column.content);
+            await recordEvent(ctx, project, projectEventText.columnPurged(name, archived));
         }
         ctx.audit({
             action: 'projects.columnPurge',
@@ -452,6 +492,7 @@ export const projectCardRestoreFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const { card, project } = await loadCard(ctx, input.cardId, 'write');
         await assertProjectUnlocked(ctx, project);
+        const events = await acceptEvents(ctx, project, input.events, ['card.restored']);
         // Sa colonne a pu être retirée pendant qu'elle dormait à l'archive : elle
         // revient alors dans la première du tableau.
         let columnId = card.column_id;
@@ -465,13 +506,12 @@ export const projectCardRestoreFeature = defineSdkFeature({
 
         const ok = await ctx.repo.board.restoreCard(input.cardId, project.workspace_id, columnId);
         if (!ok) throw new FeatureError('not_found', 'Carte introuvable');
-        const title = (await decryptCard(await projectCipher(ctx, project), card.content)).title;
-        await recordEvent(ctx, project, {
-            kind: 'card.restored',
-            refType: 'card',
-            refId: card.id,
-            label: title
-        });
+        const ref = { refType: 'card', refId: card.id } as const;
+        if (isSealed(ctx, project)) await recordSealedEvents(ctx, project, events, ref);
+        else {
+            const { title } = await decryptCard(await projectCipher(ctx, project), card.content);
+            await recordEvent(ctx, project, { ...projectEventText.cardRestored(title), ...ref });
+        }
         return { cardId: input.cardId };
     }
 });

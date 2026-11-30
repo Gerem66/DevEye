@@ -61,11 +61,12 @@ la raison pour laquelle les cases d'un élément sont inertes.
 
 Toute fonctionnalité dont le `shareTier` n'est pas `'never'` est branchée :
 l'étage `'open'` et les trois `'perItem'`, avec le test de palier ligne à
-ligne. Pour Notes et Mail, `items.shareable` refuse à l'entrée la note privée ou
-le compte gardé, et la bascule chez soi vers le palier de session, ou vers
-l'étage navigateur pour une note, appelle
+ligne. `items.shareable` refuse à l'entrée la note privée, le compte gardé ou
+le projet confidentiel. Pour Notes et Mail, la bascule chez soi vers le palier
+de session, ou vers l'étage navigateur pour une note, appelle
 `ctx.items.forget`, de sorte qu'aucune projection ne survit à un élément devenu
-illisible ailleurs. Pour Projets : un assigné ou un auteur n'est nommé que s'il
+illisible ailleurs ; l'étage d'un projet, lui, se choisit à sa création et ne
+change pas. Pour Projets : un assigné ou un auteur n'est nommé que s'il
 est membre de l'espace qu'on charge (sinon « Membre hors de cet espace ») ; un
 projet projeté compte dans « mes tâches » de la fenêtre ; ses liaisons sont
 visibles par leur nom (`labelOf` des contrats d'éléments, sous le codec de
@@ -427,7 +428,8 @@ exportait encore ses condensés n'est pas lisible ici.
 
 ### Un élément chiffré par le navigateur
 
-Un élément du palier `client` (une note privée) a des cellules que la source ne
+Un élément du palier `client` (une note privée, un projet confidentiel) a des
+cellules que la source ne
 sait pas ouvrir : elle les rend **scellées**, session déverrouillée, et
 `share.copyExport` nomme les colonnes concernées (`cells`). Le client
 (`copyItem.ts`, `copyBundle.ts`) prend alors le paquet entier au lieu de le

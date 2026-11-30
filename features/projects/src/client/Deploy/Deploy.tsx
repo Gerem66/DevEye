@@ -150,8 +150,8 @@ export function Deploy({ project, canWrite }: DeployProps) {
 
                 {guarded && (
                     <p className={styles.empty}>
-                        Ce projet est confidentiel : il ne peut pas être relié à un déploiement, car le suivi tourne
-                        sans session et n’a pas accès à sa clé.
+                        Ce projet est confidentiel : il ne peut pas être relié à un déploiement, car le suivi tourne sur
+                        le serveur, qui ne peut pas le lire.
                     </p>
                 )}
 

@@ -14,7 +14,7 @@ import { forgetPublicPage } from './publication';
 /**
  * Le changement d'espace d'un projet : tout son arbre, colonnes, cartes,
  * messages, jalons et frise. Un projet gardé est refusé en amont par
- * `shareable` : il est chiffré par le mot de passe de son auteur, et le palier
+ * `shareable` : il est scellé par le navigateur de son auteur, et le palier
  * gardé n'existe pas dans un espace partagé.
  *
  * Les cellules à resceller viennent de l'arbre de `copy.ts`, la seule liste à tenir.

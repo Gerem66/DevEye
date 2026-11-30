@@ -101,7 +101,7 @@ espace personnel utilise les DEK de son propriétaire, qui en est le seul membre
 (cf. §5). Un contenu est chiffré sous la clé de son espace et n'en change pas :
 partager le projette sans le re-chiffrer ([SHARING.md](./SHARING.md)). Deux
 exceptions, et elles se comptent : le passage d'un étage à l'autre à l'intérieur
-d'un espace personnel (projets, comptes mail, notes privées), et **déplacer** un
+d'un espace personnel (comptes mail, notes privées), et **déplacer** un
 élément d'un espace à un autre (§8), qui n'existe que pour les fonctionnalités
 ayant écrit leur conversion. Toute nouvelle exception se paie d'un arbre qu'on
 peut rendre illisible sans s'en apercevoir : c'est le principal réducteur de

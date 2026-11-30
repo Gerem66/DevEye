@@ -93,14 +93,14 @@ function showEncryptionInfo() {
                 </p>
                 <p>
                     Dans votre espace personnel, ce mode donne trois niveaux.{' '}
-                    <strong>Chiffré dans votre navigateur</strong> : votre coffre de mots de passe, vos notes privées et
-                    vos signatures de l&apos;atelier PDF. Le serveur les range sans jamais recevoir de quoi les lire,
-                    même pendant que vous vous en servez. <strong>Protégé par votre mot de passe</strong> : vos projets
-                    confidentiels, vos boîtes mail et vos bases protégées. Le serveur ne les lit que pendant que votre
-                    session est déverrouillée. <strong>Lisible par le serveur</strong> : tout le reste, dont ce
-                    qu&apos;une tâche de fond doit lire sans vous (relevés Uptime, identifiants de bases, de sauvegardes
-                    et de dépôts, CloudSync), chiffré au repos sous une clé que le serveur garde. Tout ce que contient
-                    un espace partagé est à ce dernier niveau.
+                    <strong>Chiffré dans votre navigateur</strong> : votre coffre de mots de passe, vos notes privées,
+                    vos projets confidentiels et vos signatures de l&apos;atelier PDF. Le serveur les range sans jamais
+                    recevoir de quoi les lire, même pendant que vous vous en servez.{' '}
+                    <strong>Protégé par votre mot de passe</strong> : vos boîtes mail et vos bases protégées. Le serveur
+                    ne les lit que pendant que votre session est déverrouillée. <strong>Lisible par le serveur</strong>{' '}
+                    : tout le reste, dont ce qu&apos;une tâche de fond doit lire sans vous (relevés Uptime, identifiants
+                    de bases, de sauvegardes et de dépôts, CloudSync), chiffré au repos sous une clé que le serveur
+                    garde. Tout ce que contient un espace partagé est à ce dernier niveau.
                 </p>
                 <p>
                     Le <strong>code de récupération</strong> chiffre une seconde copie de la DEK via une clé Argon2id

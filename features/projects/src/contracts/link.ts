@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { projectCardSchema } from './board';
+import { sealedProjectSchema } from './cells';
 
 /**
  * Ce qui relie un projet au reste de DevEye, et une personne à ses tâches à travers
@@ -16,6 +17,8 @@ export const myTaskSchema = z.object({
     card: projectCardSchema,
     projectId: z.number().int().positive(),
     projectTitle: z.string(),
+    /** Projet confidentiel : la cellule de son profil, d'où le navigateur tire `projectTitle`. */
+    projectSealed: sealedProjectSchema.nullable().optional(),
     masked: z.boolean()
 });
 export type MyTask = z.infer<typeof myTaskSchema>;

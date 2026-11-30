@@ -18,7 +18,7 @@ export const clientEntry: FeatureClient = {
     // Démonté à la fermeture : portefeuille, fils et présence vivent en
     // direct, une instance en cache continuerait de travailler sans être vue.
     cacheDurationMinutes: 0,
-    // Un projet confidentiel est chiffré par mot de passe : garder la DEK
-    // vivante tant que l'écran est ouvert évite l'invite au milieu d'une saisie.
+    // Un projet confidentiel ne s'écrit que session déverrouillée : la garder
+    // ouverte tant que l'écran l'est évite l'invite au milieu d'une saisie.
     holdSecrecy: true
 };

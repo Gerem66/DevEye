@@ -15,7 +15,6 @@ import {
     Switch,
     TextInput,
     useWorkspacePermissions,
-    withSecrecy,
     type ConfirmRequest,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
@@ -31,7 +30,8 @@ import {
 } from '../contracts/domain';
 
 import { ZOOM_LEVELS } from './Timeline/scale';
-import { api, dateInputToSeconds, dateInputValue, PROJECT_ICON_SIZE, STATUS_OPTIONS, TAG_KIND_OPTIONS } from './api';
+import { dateInputToSeconds, dateInputValue, PROJECT_ICON_SIZE, STATUS_OPTIONS, TAG_KIND_OPTIONS } from './api';
+import { getProject, setProjectArchived, updateProject } from './gestures';
 import styles from './style.module.css';
 
 function draftOf(project: Project): ProjectDraft {
@@ -60,8 +60,8 @@ function draftOf(project: Project): ProjectDraft {
  * viser, et le seul où le niveau de confidentialité se choisit.
  *
  * Le profil est de la donnée chiffrée et la coquille ne tient pas le
- * déverrouillage : chaque lecture et chaque écriture passe par `withSecrecy`,
- * qui ouvre l'invite sur un projet confidentiel verrouillé puis rejoue.
+ * déverrouillage : chaque lecture et chaque écriture passe par `gestures.ts`,
+ * qui demande les clés et la session d'un projet confidentiel.
  *
  * Un projet projeté d'un autre espace se règle d'ici : son profil se réécrit
  * chez lui, et l'archiver le sort de toutes ses fenêtres à la fois. Ce qui
@@ -89,9 +89,9 @@ export default function ProjectGeneralPanel({ scope, canWrite, gone }: SettingsP
         if (projectId === null) return;
         void (async () => {
             try {
-                const res = await withSecrecy(() => api.send('projects.get', { projectId }));
-                setProject(res.project);
-                setDraft(draftOf(res.project));
+                const read = await getProject({ id: projectId });
+                setProject(read);
+                setDraft(draftOf(read));
             } catch (e) {
                 setError(errorNote(e, 'Le projet n’a pas pu être lu.'));
             }
@@ -137,14 +137,9 @@ export default function ProjectGeneralPanel({ scope, canWrite, gone }: SettingsP
         setBusy(true);
         setError(null);
         try {
-            const res = await withSecrecy(() =>
-                api.send('projects.update', {
-                    projectId: project.id,
-                    project: { ...draft, title: draft.title.trim() }
-                })
-            );
-            setProject(res.project);
-            setDraft(draftOf(res.project));
+            const saved = await updateProject(project, { ...draft, title: draft.title.trim() });
+            setProject(saved);
+            setDraft(draftOf(saved));
             // Le portefeuille et la fiche portent le titre et le statut ;
             // l'historique, le renommage.
             invalidate('projects.list', 'projects.board');
@@ -162,7 +157,7 @@ export default function ProjectGeneralPanel({ scope, canWrite, gone }: SettingsP
         setBusy(true);
         setError(null);
         try {
-            await withSecrecy(() => api.send('projects.archive', { projectId: project.id }));
+            await setProjectArchived(project, true);
             // La fiche s'en va AVANT que le portefeuille ne se relise : relue
             // après coup, elle chercherait un projet qui l'a quitté.
             gone();

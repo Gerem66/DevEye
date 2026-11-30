@@ -166,7 +166,6 @@ function fakeRepo(): FakeRepo {
             },
             setStatus: unused,
             setVersionSource: unused,
-            setSecurityTier: unused,
             archive: unused,
             restore: unused,
             reorder: unused,
@@ -193,7 +192,6 @@ function fakeRepo(): FakeRepo {
             }
         },
         links,
-        rekey: {} as ProjectsRepo['rekey'],
         publication: {} as ProjectsRepo['publication']
     };
 }

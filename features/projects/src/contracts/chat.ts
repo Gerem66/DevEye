@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { sealedLineSchema } from './cells';
+
 /**
  * Le fil de discussion d'une carte. Seul le texte est chiffré sous l'étage du
  * projet ; l'auteur, l'horodatage et les mentions restent en colonnes claires, ce
@@ -17,6 +19,8 @@ export const projectMessageSchema = z.object({
     authorUserId: z.number().int().positive().nullable(),
     text: z.string().max(PROJECT_MESSAGE_MAX_LENGTH),
     mentions: z.array(z.number().int().positive()),
+    /** Projet confidentiel : la cellule du texte, qui arrive vide (voir `Project.sealed`). */
+    sealed: sealedLineSchema.nullable().optional(),
     created: z.number().int(),
     edited: z.number().int().nullable()
 });

@@ -74,14 +74,6 @@
     "src/server/repo/publication.ts#slugsOn": {
       "kind": "row",
       "reason": "Le domaine vient d'être relu dans l'espace de l'appelant (assertDomain)."
-    },
-    "src/server/repo/rekey.ts#readTree": {
-      "kind": "bounded",
-      "reason": "Parcourt la liste fixe des tables chiffrées d'un projet, chacune par project_id et workspace_id."
-    },
-    "src/server/repo/rekey.ts#write": {
-      "kind": "row",
-      "reason": "La cellule vient d'être relue par readTree, bornée au projet et à son espace."
     }
   }
 }

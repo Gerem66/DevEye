@@ -8,44 +8,38 @@ import {
     projectMilestoneUpdate,
     projectPlan
 } from '../contracts/commands';
-import { projectMilestoneSchema } from '../contracts/domain';
-import type { ProjectCardDepRow, ProjectMilestone, ProjectMilestoneRow, ProjectRow } from '../contracts/domain';
+import { projectEventText } from '../contracts/domain';
+import type { ProjectCardDepRow, ProjectMilestoneRow, ProjectRow } from '../contracts/domain';
 import { defineSdkFeature, FeatureError } from '@deveye/types/sdk/server';
 
 import {
+    acceptCell,
+    acceptEvents,
+    assertForm,
     assertProjectUnlocked,
     decryptMilestone,
     encryptMilestone,
+    isSealed,
     loadProject,
     PLAN,
     projectCipher,
     projectOfCard,
     projectOfMilestone,
     recordEvent,
+    recordSealedEvents,
+    toMilestone,
+    toSealedMilestone,
     type Ctx,
-    type ItemLevel,
-    type StoredMilestone
+    type ItemLevel
 } from './_shared';
 
 /**
  * Jalons et dépendances : ce que la frise chronologique lit en plus du tableau. Les
  * dates et le graphe des arêtes vivent en clair, ce qui permet de dessiner la frise,
  * de repérer un retard et de refuser un cycle sans rien déchiffrer. Seul le libellé
- * d'un jalon passe par le chiffre, sous le codec du projet.
+ * d'un jalon passe par le chiffre : celui de son espace pour un projet ouvert,
+ * celui du navigateur pour un projet confidentiel.
  */
-
-function toMilestone(row: ProjectMilestoneRow, payload: StoredMilestone): ProjectMilestone {
-    return projectMilestoneSchema.parse({
-        id: row.id,
-        projectId: row.project_id,
-        name: payload.name,
-        description: payload.description,
-        color: payload.color,
-        dueDate: row.due_date,
-        reachedAt: row.reached_at,
-        sortOrder: row.sort_order
-    });
-}
 
 /**
  * Charge le jalon et son projet, visible d'ici au niveau demandé. Le jalon se lit par
@@ -111,7 +105,7 @@ export const projectPlanFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const project = await loadProject(ctx, input.projectId);
         await assertProjectUnlocked(ctx, project);
-        const cipher = await projectCipher(ctx, project);
+        const cipher = isSealed(ctx, project) ? null : await projectCipher(ctx, project);
 
         const [rows, deps] = await Promise.all([
             ctx.repo.plan.listMilestones(input.projectId, project.workspace_id),
@@ -119,7 +113,9 @@ export const projectPlanFeature = defineSdkFeature({
         ]);
 
         const milestones = await Promise.all(
-            rows.map(async (row) => toMilestone(row, await decryptMilestone(cipher, row.content)))
+            rows.map(async (row) =>
+                cipher ? toMilestone(row, await decryptMilestone(cipher, row.content)) : toSealedMilestone(row)
+            )
         );
         return {
             milestones,
@@ -136,19 +132,19 @@ export const projectMilestoneAddFeature = defineSdkFeature({
         const project = await loadProject(ctx, input.projectId, 'write');
         await assertProjectUnlocked(ctx, project);
 
-        await assertMilestoneDateFree(ctx, project, input.milestone.dueDate);
+        const draft = input.milestone;
+        assertForm(ctx, project, 'sealed' in draft);
+        await assertMilestoneDateFree(ctx, project, draft.dueDate);
 
-        const cipher = await projectCipher(ctx, project);
-        const payload = {
-            name: input.milestone.name,
-            description: input.milestone.description,
-            color: input.milestone.color
-        };
+        const place = { projectId: input.projectId, workspaceId: project.workspace_id, dueDate: draft.dueDate };
+        if ('sealed' in draft) {
+            const row = await ctx.repo.plan.createMilestone({ ...place, content: await acceptCell(ctx, draft.sealed) });
+            return { milestone: toSealedMilestone(row) };
+        }
+        const payload = { name: draft.name, description: draft.description, color: draft.color };
         const row = await ctx.repo.plan.createMilestone({
-            projectId: input.projectId,
-            workspaceId: project.workspace_id,
-            dueDate: input.milestone.dueDate,
-            content: await encryptMilestone(cipher, payload)
+            ...place,
+            content: await encryptMilestone(await projectCipher(ctx, project), payload)
         });
         return { milestone: toMilestone(row, payload) };
     }
@@ -161,17 +157,22 @@ export const projectMilestoneUpdateFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const { project } = await loadMilestone(ctx, input.milestoneId, 'write');
         await assertProjectUnlocked(ctx, project);
-        await assertMilestoneDateFree(ctx, project, input.milestone.dueDate, input.milestoneId);
+        const draft = input.milestone;
+        assertForm(ctx, project, 'sealed' in draft);
+        await assertMilestoneDateFree(ctx, project, draft.dueDate, input.milestoneId);
 
-        const cipher = await projectCipher(ctx, project);
-        const payload = {
-            name: input.milestone.name,
-            description: input.milestone.description,
-            color: input.milestone.color
-        };
+        if ('sealed' in draft) {
+            const row = await ctx.repo.plan.updateMilestone(input.milestoneId, project.workspace_id, {
+                dueDate: draft.dueDate,
+                content: await acceptCell(ctx, draft.sealed)
+            });
+            if (!row) throw new FeatureError('not_found', 'Jalon introuvable');
+            return { milestone: toSealedMilestone(row) };
+        }
+        const payload = { name: draft.name, description: draft.description, color: draft.color };
         const row = await ctx.repo.plan.updateMilestone(input.milestoneId, project.workspace_id, {
-            dueDate: input.milestone.dueDate,
-            content: await encryptMilestone(cipher, payload)
+            dueDate: draft.dueDate,
+            content: await encryptMilestone(await projectCipher(ctx, project), payload)
         });
         if (!row) throw new FeatureError('not_found', 'Jalon introuvable');
         return { milestone: toMilestone(row, payload) };
@@ -184,23 +185,26 @@ export const projectMilestoneSetReachedFeature = defineSdkFeature({
     access: { ...PLAN, item: projectOfMilestone },
     handler: async (ctx: Ctx, input) => {
         const { project } = await loadMilestone(ctx, input.milestoneId, 'write');
+        // Le fait entre dans l'histoire du projet : une session verrouillée, qui
+        // ne saurait pas l'y inscrire, ne le pose pas non plus.
+        await assertProjectUnlocked(ctx, project);
+        const events = await acceptEvents(ctx, project, input.events, ['milestone.reached']);
         const row = await ctx.repo.plan.setMilestoneReached(
             input.milestoneId,
             project.workspace_id,
             input.reached ? Math.floor(Date.now() / 1000) : null
         );
         if (!row) throw new FeatureError('not_found', 'Jalon introuvable');
-        const cipher = await projectCipher(ctx, project);
-        const payload = await decryptMilestone(cipher, row.content);
         // Seule l'atteinte entre dans la frise : c'est un fait daté du projet, créer
         // ou renommer un jalon n'en est pas un.
+        const ref = { refType: 'milestone', refId: row.id } as const;
+        if (isSealed(ctx, project)) {
+            if (input.reached) await recordSealedEvents(ctx, project, events, ref);
+            return { milestone: toSealedMilestone(row) };
+        }
+        const payload = await decryptMilestone(await projectCipher(ctx, project), row.content);
         if (input.reached) {
-            await recordEvent(ctx, project, {
-                kind: 'milestone.reached',
-                refType: 'milestone',
-                refId: row.id,
-                label: payload.name
-            });
+            await recordEvent(ctx, project, { ...projectEventText.milestoneReached(payload.name), ...ref });
         }
         return { milestone: toMilestone(row, payload) };
     }

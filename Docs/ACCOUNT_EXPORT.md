@@ -68,9 +68,11 @@ laissé vide, puis écrit dans le fichier compagnon.
 
 L'étage navigateur ([SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur))
 tient ce que le navigateur scelle lui-même : le coffre de mots de passe, les
-notes privées et les signatures gardées de l'atelier PDF. Une table peut n'y
-avoir que certaines de ses lignes : dans `notes.json`, une note ordinaire est
-écrite par le serveur, et seule une note privée a son contenu laissé vide.
+notes privées, les projets confidentiels et les signatures gardées de l'atelier
+PDF. Une table peut n'y avoir que certaines de ses lignes : dans `notes.json`,
+une note ordinaire est écrite par le serveur, et seule une note privée a son
+contenu laissé vide ; de même pour les six fichiers de Projets, où seules les
+lignes d'un projet confidentiel sont laissées au navigateur.
 
 - Là où le serveur garde la clé (un espace partagé, un compte sans chiffrement
   par mot de passe), il ouvre ces cellules comme les autres : tout est dans

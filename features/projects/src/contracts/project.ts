@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import { projectStatusSchema, type ProjectStatus } from '@deveye/types';
 
+import { sealedProjectSchema } from './cells';
+
 /**
  * Projets : le suivi d'un travail, de ses premières phases à son déploiement. Reste
  * en clair ce qui sert à lister, trier, compter et router sans déchiffrer (espace,
  * statut, palier, rang, dates) ; tout ce qui identifie est chiffré. L'étage de
- * chiffrement n'est pas fixé par la feature mais choisi par projet
- * (`securityTier`) : un projet `open` se synchronise en tâche de fond, un projet
- * `guarded` ne se déchiffre qu'en session déverrouillée et perd ces automatismes.
+ * chiffrement n'est pas fixé par la feature mais choisi par projet, à sa
+ * création (`securityTier`) : un projet `open` est chiffré par le serveur et se
+ * synchronise en tâche de fond ; un projet `guarded`, confidentiel, est chiffré
+ * par le navigateur, le serveur ne le lit pas et il perd ces automatismes.
  */
 
 export const PROJECT_TITLE_MAX_LENGTH = 120;
@@ -31,7 +34,7 @@ export const projectIconSchema = z
         message: 'L’icône doit être une image encodée en base64.'
     });
 
-/** Quel coffre chiffre l'arbre du projet. */
+/** Qui chiffre l'arbre du projet : le serveur (`open`), ou le navigateur (`guarded`). */
 export const projectSecurityTierSchema = z.enum(['open', 'guarded']);
 export type ProjectSecurityTier = z.infer<typeof projectSecurityTierSchema>;
 
@@ -103,6 +106,13 @@ export const projectSchema = z.object({
      * le refuse d'ici et l'écran ne le propose pas.
      */
     foreign: z.boolean(),
+    /**
+     * Présente sur un projet confidentiel : la cellule que le navigateur ouvre
+     * pour en tirer le titre, la vignette, la description, les étiquettes, la
+     * version et l'échelle de la frise, qui arrivent vides. `null` tant qu'elle
+     * n'a pas été chiffrée par lui.
+     */
+    sealed: sealedProjectSchema.nullable().optional(),
     created: z.number().int(),
     updated: z.number().int()
 });
@@ -110,9 +120,10 @@ export type Project = z.infer<typeof projectSchema>;
 
 /**
  * La ligne du portefeuille : le projet, plus ce que le serveur sait compter sans
- * déchiffrer. `masked` désigne un projet `guarded` que la session verrouillée n'a
- * pas pu ouvrir ; la ligne reste listée avec ses compteurs, pour qu'on puisse le
- * déverrouiller en connaissance de cause plutôt que le voir disparaître.
+ * déchiffrer. `masked` désigne un projet confidentiel dont rien n'a été ouvert :
+ * la session est verrouillée, ou l'onglet n'a pas ses clés. La ligne reste
+ * listée avec ses compteurs, pour qu'on puisse le déverrouiller en connaissance
+ * de cause plutôt que le voir disparaître.
  */
 export const projectSummarySchema = z.object({
     project: projectSchema,

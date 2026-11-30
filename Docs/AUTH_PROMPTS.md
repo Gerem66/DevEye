@@ -175,6 +175,19 @@ d'une note privée et à son enregistrement. La même invite revient par
 `withSecrecy()` quand le serveur répond `locked` à `notes.get`, `notes.add`,
 `notes.edit`, `notes.archive`, `notes.restore` ou `notes.delete`.
 
+## 3. Projets confidentiels : aucune invite dédiée
+
+Un projet confidentiel est fait de cellules que le navigateur scelle (voir
+[SECURITY_MODEL.md](./SECURITY_MODEL.md)). Le portefeuille ne demande rien :
+un onglet qui n'a pas ses clés montre le projet masqué. Les clés viennent de
+**l'invite n°1**, à l'ouverture d'un projet masqué : elle révèle le
+portefeuille et charge le projet, son tableau et sa frise ensemble
+(`openSheet`, `features/projects/src/client/gestures.ts`), si bien qu'un compte
+réglé « à chaque action » ne donne son mot de passe qu'une fois pour l'ouvrir.
+Chaque écriture demande ensuite son chiffre avant de partir, et ce compte-là
+redonne son mot de passe pour la modification, puis pour la relecture du
+tableau qui la suit.
+
 ## Composant sous-jacent
 
 L'invite n°1 est un `Dialog` piloté par le store `client/src/stores/secrecy.ts`,

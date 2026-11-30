@@ -3,17 +3,25 @@ import {
     PROJECT_VERSION_MAX_LENGTH,
     projectDraftSchema,
     projectSchema,
-    projectSecurityTierSchema,
     projectSummarySchema,
     projectVersionSourceSchema
 } from './project';
 import { projectStatusSchema } from '@deveye/types';
 import {
     PROJECT_COLUMN_NAME_MAX_LENGTH,
+    PROJECT_MAX_COLUMNS,
     projectCardDraftSchema,
     projectCardSchema,
     projectColumnSchema
 } from './board';
+import { sealedLineSchema, sealedProjectSchema } from './cells';
+import {
+    sealedCardDraftSchema,
+    sealedColumnDraftSchema,
+    sealedEventsSchema,
+    sealedMilestoneDraftSchema,
+    sealedProjectDraftSchema
+} from './stored';
 import { PROJECT_MESSAGE_MAX_LENGTH, PROJECT_MESSAGE_PAGE_SIZE, projectMessageSchema } from './chat';
 import { projectCardDepSchema, projectMilestoneDraftSchema, projectMilestoneSchema } from './plan';
 import { PROJECT_EVENT_PAGE_SIZE, projectEventSchema } from './history';
@@ -71,15 +79,28 @@ export const projectGet = {
 };
 
 /**
- * Crée un projet. `securityTier` est figé à la création et ne se change ensuite
- * que par {@link projectSetSecurityTier}, qui re-chiffre tout l'arbre.
+ * Les faits qu'un geste inscrit dans l'histoire d'un projet confidentiel,
+ * scellés par le navigateur. Sans objet sur un projet ouvert, dont le serveur
+ * écrit l'histoire lui-même.
+ */
+const events = sealedEventsSchema.optional();
+
+/**
+ * Crée un projet. `securityTier` est figé à la création. Un projet confidentiel
+ * arrive scellé par le navigateur, avec les colonnes de départ de son tableau,
+ * que le serveur ne saurait pas nommer.
  */
 export const projectAdd = {
     command: 'projects.add' as const,
-    input: z.object({
-        project: projectDraftSchema,
-        securityTier: projectSecurityTierSchema
-    }),
+    input: z.discriminatedUnion('securityTier', [
+        z.object({ securityTier: z.literal('open'), project: projectDraftSchema }),
+        z.object({
+            securityTier: z.literal('guarded'),
+            project: sealedProjectDraftSchema,
+            columns: z.array(sealedColumnDraftSchema).min(1).max(PROJECT_MAX_COLUMNS),
+            events
+        })
+    ]),
     output: z.object({ project: projectSchema })
 };
 
@@ -89,7 +110,7 @@ export const projectAdd = {
  */
 export const projectUpdate = {
     command: 'projects.update' as const,
-    input: z.object({ projectId, project: projectDraftSchema }),
+    input: z.object({ projectId, project: z.union([sealedProjectDraftSchema, projectDraftSchema]), events }),
     output: z.object({ project: projectSchema })
 };
 
@@ -104,28 +125,17 @@ export const projectSetVersion = {
     input: z.object({
         projectId,
         source: projectVersionSourceSchema,
-        version: z.string().max(PROJECT_VERSION_MAX_LENGTH)
+        version: z.string().max(PROJECT_VERSION_MAX_LENGTH),
+        /** Projet confidentiel : son profil rescellé avec la version neuve, `version` ne servant alors pas. */
+        sealed: sealedProjectSchema.optional(),
+        events
     }),
     output: z.object({ project: projectSchema })
 };
 
 export const projectSetStatus = {
     command: 'projects.setStatus' as const,
-    input: z.object({ projectId, status: projectStatusSchema }),
-    output: z.object({ project: projectSchema })
-};
-
-/**
- * Bascule l'étage de chiffrement et re-chiffre dans la foulée tout l'arbre du projet
- * sous la nouvelle clé. Exige une session déverrouillée dans les deux sens : on ne
- * re-chiffre pas ce qu'on ne peut pas lire. Passer en `guarded` désactive les
- * intégrations, qui ont besoin de lire sans session, et retire les projections du
- * projet, chiffré dès lors par le mot de passe de son auteur. Domicile seulement
- * (`validation` depuis une fenêtre).
- */
-export const projectSetSecurityTier = {
-    command: 'projects.setSecurityTier' as const,
-    input: z.object({ projectId, securityTier: projectSecurityTierSchema }),
+    input: z.object({ projectId, status: projectStatusSchema, events }),
     output: z.object({ project: projectSchema })
 };
 
@@ -136,13 +146,13 @@ export const projectSetSecurityTier = {
  */
 export const projectArchive = {
     command: 'projects.archive' as const,
-    input: z.object({ projectId }),
+    input: z.object({ projectId, events }),
     output: z.object({ projectId })
 };
 
 export const projectRestore = {
     command: 'projects.restore' as const,
-    input: z.object({ projectId }),
+    input: z.object({ projectId, events }),
     output: z.object({ projectId })
 };
 
@@ -164,6 +174,18 @@ const columnId = z.number().int().positive();
 const cardId = z.number().int().positive();
 
 /**
+ * Ce qu'on pose sur une colonne : son `name` pour un projet ouvert, la cellule
+ * qui le porte (`sealed`) pour un projet confidentiel. L'un des deux, selon le
+ * projet : le serveur refuse l'autre.
+ */
+const columnDraft = {
+    name: z.string().min(1).max(PROJECT_COLUMN_NAME_MAX_LENGTH).optional(),
+    sealed: sealedLineSchema.optional(),
+    countsAsDone: z.boolean(),
+    wipLimit: z.number().int().positive().nullable()
+};
+
+/**
  * Le tableau complet d'un projet, colonnes et cartes vivantes, en un aller-retour :
  * le client ne tient aucun cache normalisé, il re-sollicite. Exige une session
  * déverrouillée sur un projet confidentiel. `archived: true` renvoie à la place les
@@ -180,23 +202,13 @@ export const projectBoard = {
 
 export const projectColumnAdd = {
     command: 'projects.columnAdd' as const,
-    input: z.object({
-        projectId,
-        name: z.string().min(1).max(PROJECT_COLUMN_NAME_MAX_LENGTH),
-        countsAsDone: z.boolean(),
-        wipLimit: z.number().int().positive().nullable()
-    }),
+    input: z.object({ projectId, ...columnDraft }),
     output: z.object({ column: projectColumnSchema })
 };
 
 export const projectColumnUpdate = {
     command: 'projects.columnUpdate' as const,
-    input: z.object({
-        columnId,
-        name: z.string().min(1).max(PROJECT_COLUMN_NAME_MAX_LENGTH),
-        countsAsDone: z.boolean(),
-        wipLimit: z.number().int().positive().nullable()
-    }),
+    input: z.object({ columnId, ...columnDraft }),
     output: z.object({ column: projectColumnSchema })
 };
 
@@ -219,13 +231,13 @@ export const projectColumnReorder = {
 
 export const projectCardAdd = {
     command: 'projects.cardAdd' as const,
-    input: z.object({ projectId, columnId, card: projectCardDraftSchema }),
+    input: z.object({ projectId, columnId, card: z.union([sealedCardDraftSchema, projectCardDraftSchema]) }),
     output: z.object({ card: projectCardSchema })
 };
 
 export const projectCardUpdate = {
     command: 'projects.cardUpdate' as const,
-    input: z.object({ cardId, card: projectCardDraftSchema }),
+    input: z.object({ cardId, card: z.union([sealedCardDraftSchema, projectCardDraftSchema]) }),
     output: z.object({ card: projectCardSchema })
 };
 
@@ -247,7 +259,7 @@ export const projectCardMove = {
  */
 export const projectCardArchive = {
     command: 'projects.cardArchive' as const,
-    input: z.object({ cardId }),
+    input: z.object({ cardId, events }),
     output: z.object({ cardId })
 };
 
@@ -258,13 +270,13 @@ export const projectCardArchive = {
  */
 export const projectColumnPurge = {
     command: 'projects.columnPurge' as const,
-    input: z.object({ columnId }),
+    input: z.object({ columnId, events }),
     output: z.object({ columnId, archived: z.number().int().nonnegative() })
 };
 
 export const projectCardRestore = {
     command: 'projects.cardRestore' as const,
-    input: z.object({ cardId }),
+    input: z.object({ cardId, events }),
     output: z.object({ cardId })
 };
 
@@ -288,19 +300,25 @@ export const projectPlan = {
 
 export const projectMilestoneAdd = {
     command: 'projects.milestoneAdd' as const,
-    input: z.object({ projectId, milestone: projectMilestoneDraftSchema }),
+    input: z.object({
+        projectId,
+        milestone: z.union([sealedMilestoneDraftSchema, projectMilestoneDraftSchema])
+    }),
     output: z.object({ milestone: projectMilestoneSchema })
 };
 
 export const projectMilestoneUpdate = {
     command: 'projects.milestoneUpdate' as const,
-    input: z.object({ milestoneId, milestone: projectMilestoneDraftSchema }),
+    input: z.object({
+        milestoneId,
+        milestone: z.union([sealedMilestoneDraftSchema, projectMilestoneDraftSchema])
+    }),
     output: z.object({ milestone: projectMilestoneSchema })
 };
 
 export const projectMilestoneSetReached = {
     command: 'projects.milestoneSetReached' as const,
-    input: z.object({ milestoneId, reached: z.boolean() }),
+    input: z.object({ milestoneId, reached: z.boolean(), events }),
     output: z.object({ milestone: projectMilestoneSchema })
 };
 
@@ -646,6 +664,7 @@ export const projectEventList = {
 // -------------------------------------------------------------- discussion
 
 const messageId = z.number().int().positive();
+const mentions = z.array(z.number().int().positive()).max(32);
 
 /**
  * Le fil d'une carte, du plus ancien au plus récent. Pagination par curseur
@@ -672,22 +691,20 @@ export const projectMessageList = {
  */
 export const projectMessageSend = {
     command: 'projects.messageSend' as const,
-    input: z.object({
-        cardId,
-        text: z.string().min(1).max(PROJECT_MESSAGE_MAX_LENGTH),
-        mentions: z.array(z.number().int().positive()).max(32)
-    }),
+    input: z.union([
+        z.object({ cardId, sealed: sealedLineSchema, mentions }),
+        z.object({ cardId, text: z.string().min(1).max(PROJECT_MESSAGE_MAX_LENGTH), mentions })
+    ]),
     output: z.object({ message: projectMessageSchema })
 };
 
 /** Retouche son propre message. Un autre auteur est refusé (`forbidden`). */
 export const projectMessageEdit = {
     command: 'projects.messageEdit' as const,
-    input: z.object({
-        messageId,
-        text: z.string().min(1).max(PROJECT_MESSAGE_MAX_LENGTH),
-        mentions: z.array(z.number().int().positive()).max(32)
-    }),
+    input: z.union([
+        z.object({ messageId, sealed: sealedLineSchema, mentions }),
+        z.object({ messageId, text: z.string().min(1).max(PROJECT_MESSAGE_MAX_LENGTH), mentions })
+    ]),
     output: z.object({ message: projectMessageSchema })
 };
 
@@ -818,7 +835,6 @@ export const projectCommands = [
     projectUpdate,
     projectSetVersion,
     projectSetStatus,
-    projectSetSecurityTier,
     projectArchive,
     projectRestore,
     projectReorder,

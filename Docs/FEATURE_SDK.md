@@ -485,8 +485,10 @@ Le coffre (`features/password`) est le module de référence, les signatures de
 l'atelier PDF (`features/pdf`) celui d'une donnée du compte
 (`scope: 'account'`, et une bibliothèque qui attend qu'on la déverrouille au
 lieu d'ouvrir l'invite d'office), les notes (`features/notes`) celui d'un
-élément qui choisit son étage, se liste sans rien demander et se copie ; le
-détail de ce que l'étage garantit est dans
+élément qui choisit son étage, se liste sans rien demander et se copie, les
+projets (`features/projects`) celui d'un arbre entier, dont le navigateur
+calcule ce que le serveur calculait en lisant ; le détail de ce que l'étage
+garantit est dans
 [SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur).
 
 ### Le magasin d'objets

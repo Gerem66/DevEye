@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ErrorNote, errorNote, useResourceVersion, withSecrecy, type ErrorNoteInput } from 'deveye-sdk-client';
+import { ErrorNote, errorNote, useResourceVersion, type ErrorNoteInput } from 'deveye-sdk-client';
 import type { ProjectStatus } from '@deveye/types';
-import { api, STATUS_LABELS } from '../api';
+import { STATUS_LABELS } from '../api';
+import { listEvents } from '../gestures';
 import type { ProjectCard, ProjectEvent, ProjectEventKind } from '../../contracts/domain';
 import { MemberAvatar } from '../Member';
 import { historyEntries } from './entries';
@@ -60,9 +61,7 @@ export function History({ projectId, withEvents, archivedCards, onOpenArchived }
     const load = useCallback(
         async (before?: number) => {
             try {
-                const res = await withSecrecy(() =>
-                    api.send('projects.eventList', before === undefined ? { projectId } : { projectId, before })
-                );
+                const res = await listEvents({ id: projectId }, before);
                 setHasMore(res.hasMore);
                 setEvents((prev) => (before === undefined ? res.events : [...(prev ?? []), ...res.events]));
                 setError(null);

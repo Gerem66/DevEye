@@ -1,28 +1,36 @@
+import { sealedKid } from '@deveye/types/crypto';
 import type {
     Project,
     ProjectCard,
     ProjectCardRow,
-    ProjectChecklistItem,
     ProjectColumn,
     ProjectColumnRow,
     ProjectEventKind,
     ProjectLinkLabel,
-    ProjectMilestoneColor,
+    ProjectMilestone,
+    ProjectMilestoneRow,
     ProjectPriority,
     ProjectRow,
     ProjectSecurityTier,
     ProjectSummary,
-    ProjectTag,
-    ProjectTimelineZoom
+    SealedEvent,
+    StoredCard,
+    StoredColumn,
+    StoredEvent,
+    StoredMilestone,
+    StoredProject
 } from '../contracts/domain';
 import {
-    PROJECT_CHECKLIST_LABEL_MAX_LENGTH,
+    EMPTY_PROJECT,
+    parseStoredCard,
+    parseStoredColumn,
+    parseStoredMilestone,
+    parseStoredProject,
     PROJECT_PRIORITIES,
     projectCardSchema,
     projectColumnSchema,
-    projectMilestoneColorSchema,
-    projectSchema,
-    projectTimelineZoomSchema
+    projectMilestoneSchema,
+    projectSchema
 } from '../contracts/domain';
 import { FeatureError, type SdkCipher, type SdkFeatureContext, type SdkShareScope } from '@deveye/types/sdk/server';
 
@@ -66,52 +74,56 @@ export const CHAT = { level: 'write', extras: ['chat'] } as const;
 /** Le niveau qu'une commande exige sur le projet qu'elle vise. */
 export type ItemLevel = 'read' | 'write';
 
-/**
- * Payload chiffré d'un projet (`projects.content`) : n'y vit que ce qui identifie,
- * le reste est en colonnes claires pour que le portefeuille se liste sans clé.
- */
-export interface StoredProject {
-    title: string;
-    /** URL de données de la vignette, ou chaîne vide. */
-    icon: string;
-    description: string;
-    tags: ProjectTag[];
-    version: string;
-    /** L'échelle d'ouverture de la frise. Ici et non en clair : rien ne la requête. */
-    timelineZoom: ProjectTimelineZoom;
-}
-
-/**
- * L'étage sous lequel vit l'arbre d'un projet d'ici, par son palier. Choisir le
- * chiffre est le contrôle d'accès : un projet gardé ne se lit ni ne s'écrit tant que
- * la session n'est pas déverrouillée, sans qu'aucune garde n'ait à le dire, et le
- * palier est une colonne en clair pour que ce choix précède toute lecture.
- *
- * Pour un projet existant, voir {@link projectCipher} : l'étage ouvert est celui de
- * son domicile, pas forcément celui d'ici. Ceci ne sert qu'à la création et à la
- * conversion d'étage, deux gestes du domicile.
- */
-export function cipherFor(ctx: Ctx, tier: ProjectSecurityTier): SdkCipher {
-    return tier === 'guarded' ? ctx.cipher('session') : ctx.cipher();
-}
-
 /** Vrai quand le projet vient d'un autre espace, qui le projette ici. */
 export function isForeign(ctx: Ctx, row: ProjectRow): boolean {
     return row.workspace_id !== ctx.workspaceId;
 }
 
 /**
- * Le codec sous lequel l'arbre d'un projet existant est écrit, choisi projet par
- * projet : chez lui {@link cipherFor} par son palier, projeté d'ailleurs le codec
- * ouvert de son espace d'origine que seul `ctx.sharing.scope()` sait rendre. Le
- * déchiffrer avec celui d'ici rendrait des lignes que les listes prendraient pour
- * corrompues. Un projet projeté est toujours ouvert, l'étage ouvert du domicile
- * suffit donc. `scope` évite de recharger les projections dans un listage qui les a
- * déjà.
+ * Un projet confidentiel : son arbre est fait de cellules que le navigateur
+ * scelle, et que le serveur range sans les ouvrir. Toujours chez lui, un projet
+ * projeté étant ouvert.
+ */
+export function isSealed(ctx: Ctx, row: ProjectRow): boolean {
+    return row.security_tier === 'guarded' && !isForeign(ctx, row);
+}
+
+/**
+ * Le codec sous lequel l'arbre d'un projet OUVERT est écrit : chez lui la clé de
+ * l'espace, projeté d'ailleurs le codec ouvert de son espace d'origine, que seul
+ * `ctx.sharing.scope()` sait rendre. Le déchiffrer avec celui d'ici rendrait des
+ * lignes que les listes prendraient pour corrompues. `scope` évite de recharger
+ * les projections dans un listage qui les a déjà. Un projet confidentiel n'a pas
+ * de codec ici : y arriver est une faute du handler.
  */
 export async function projectCipher(ctx: Ctx, row: ProjectRow, scope?: SdkShareScope): Promise<SdkCipher> {
-    if (!isForeign(ctx, row)) return cipherFor(ctx, row.security_tier);
+    if (isSealed(ctx, row)) throw new Error(`projects: le projet ${row.id} est scellé par le navigateur`);
+    if (!isForeign(ctx, row)) return ctx.cipher();
     return (scope ?? (await ctx.sharing.scope())).cipherFor(String(row.id));
+}
+
+/** La cellule rangée dans une ligne ; `null` tant que son contenu est resté sous l'étage d'où il vient. */
+export const cellOf = (content: string): string | null => (sealedKid(content) === null ? null : content);
+
+/**
+ * Refuse la forme qui n'est pas celle du projet : un contenu en clair pour un
+ * projet confidentiel, que le serveur ne saurait pas sceller, ou une cellule
+ * pour un projet ouvert, que personne d'autre ne saurait lire.
+ */
+export function assertForm(ctx: Ctx, row: ProjectRow, sealed: boolean): void {
+    if (isSealed(ctx, row) === sealed) return;
+    throw new FeatureError(
+        'validation',
+        sealed
+            ? 'Ce projet n’est pas confidentiel : son contenu s’envoie en clair.'
+            : 'Ce projet est confidentiel : son contenu s’envoie chiffré par le navigateur.'
+    );
+}
+
+/** Une cellule reçue du navigateur, bonne à ranger : scellée sous la clé courante. */
+export async function acceptCell(ctx: Ctx, blob: string): Promise<string> {
+    await ctx.clientTier.assertFresh(blob);
+    return blob;
 }
 
 /**
@@ -132,40 +144,24 @@ export async function encryptProject(cipher: SdkCipher, payload: StoredProject):
     return cipher.encrypt(JSON.stringify(payload));
 }
 
-export function parseProject(plain: string): StoredProject | null {
-    try {
-        const parsed = JSON.parse(plain) as Partial<StoredProject>;
-        const zoom = projectTimelineZoomSchema.safeParse(parsed.timelineZoom);
-        return {
-            title: typeof parsed.title === 'string' ? parsed.title : '',
-            icon: typeof parsed.icon === 'string' ? parsed.icon : '',
-            description: typeof parsed.description === 'string' ? parsed.description : '',
-            tags: Array.isArray(parsed.tags) ? (parsed.tags as ProjectTag[]) : [],
-            version: typeof parsed.version === 'string' ? parsed.version : '',
-            timelineZoom: zoom.success ? zoom.data : 'week'
-        };
-    } catch {
-        return null;
-    }
-}
-
-/** Propage l'erreur du chiffre, `locked` compris : c'est l'invite du client. */
 export async function decryptProject(cipher: SdkCipher, content: string): Promise<StoredProject | null> {
-    return parseProject(await cipher.decrypt(content));
+    return parseStoredProject(await cipher.decrypt(content));
 }
 
 /** Variante non levante, pour les listes où une ligne fautive ne doit pas tout casser. */
 export async function tryDecryptProject(cipher: SdkCipher, content: string): Promise<StoredProject | null> {
     const plain = await cipher.tryDecrypt(content);
-    return plain === null ? null : parseProject(plain);
+    return plain === null ? null : parseStoredProject(plain);
 }
 
 /**
  * Le DTO d'un projet. Les identifiants d'utilisateurs voyagent tels quels : c'est le
  * client qui nomme, parmi les membres de l'espace actif, et masque le reste.
+ * `sealed` est la cellule d'un projet confidentiel, dont le corps part vide.
  */
-export function toProject(row: ProjectRow, payload: StoredProject, foreign: boolean): Project {
+export function toProject(row: ProjectRow, payload: StoredProject, foreign: boolean, sealed?: string | null): Project {
     return projectSchema.parse({
+        ...(sealed === undefined ? {} : { sealed }),
         id: row.id,
         title: payload.title,
         icon: payload.icon,
@@ -189,21 +185,21 @@ export function toProject(row: ProjectRow, payload: StoredProject, foreign: bool
     });
 }
 
+/** Un projet confidentiel tel que le serveur le rend : sa cellule, et un corps vide. */
+export function toSealedProject(row: ProjectRow): Project {
+    return toProject(row, EMPTY_PROJECT, false, cellOf(row.content));
+}
+
 /**
- * La ligne de portefeuille d'un projet illisible : ses compteurs, et un corps vide
- * marqué `masked`. La liste doit dire qu'un projet existe même verrouillée, le faire
- * disparaître laisserait croire à une perte. Jamais projeté, un projet gardé n'étant
- * visible que chez lui.
+ * La ligne de portefeuille d'un projet confidentiel : ses compteurs, et sa cellule
+ * quand la session est déverrouillée. Verrouillée, rien n'en part, pas même la
+ * cellule : la ligne est `masked`. La liste doit dire qu'un projet existe même
+ * verrouillée, le faire disparaître laisserait croire à une perte.
  */
-export function toMaskedSummary(row: ProjectRow, stats: ProjectStats | undefined): ProjectSummary {
-    // Icône vide comprise : une vignette identifie autant qu'un titre, la laisser
-    // passer sur un projet verrouillé viderait la garde de son sens.
-    return withStats(
-        toProject(row, { title: '', icon: '', description: '', tags: [], version: '', timelineZoom: 'week' }, false),
-        true,
-        stats,
-        false
-    );
+export function toSealedSummary(row: ProjectRow, stats: ProjectStats | undefined, unlocked: boolean): ProjectSummary {
+    return unlocked
+        ? withStats(toSealedProject(row), false, stats, false)
+        : withStats(toProject(row, EMPTY_PROJECT, false), true, stats, false);
 }
 
 export function toSummary(
@@ -250,11 +246,11 @@ export async function loadProject(ctx: Ctx, projectId: number, level: ItemLevel 
 
 /**
  * Le palier `guarded` n'a de sens que dans un espace personnel : ce qui protège un
- * projet confidentiel n'est pas un contrôle d'accès mais la DEK emballée par le mot
- * de passe, et dans un espace partagé les deux étages utilisent la clé de l'espace.
+ * projet confidentiel n'est pas un contrôle d'accès mais les clés du navigateur de
+ * son titulaire, et celles d'un espace partagé sont remises à tous ses membres.
  * Le projet y serait lisible par tous tout en s'annonçant confidentiel, ce qui est
- * pire que le refus. Corollaire : un projet gardé ne connaît aucune restriction de
- * rôle, sa conversion peut tout oublier d'un geste (`ctx.items.forget`).
+ * pire que le refus. Corollaire : un projet confidentiel ne connaît aucune
+ * restriction de rôle.
  */
 export function assertGuardedAllowed(ctx: Ctx, tier: ProjectSecurityTier): void {
     if (tier !== 'guarded' || ctx.workspace.kind === 'personal') return;
@@ -266,10 +262,10 @@ export function assertGuardedAllowed(ctx: Ctx, tier: ProjectSecurityTier): void 
 }
 
 /**
- * Garde les chemins qui écrivent ou détruisent un projet gardé. Le chiffrement
- * protège les lectures, mais une archive ou un renommage n'a pas besoin de lire le
- * corps : sans cette garde, une session verrouillée écraserait un projet qu'elle ne
- * peut pas voir. Lève `locked`, que le client transforme en invite.
+ * La porte d'un projet confidentiel. Le serveur ne le lit pas, mais il ne le rend
+ * ni ne l'écrit sur une session verrouillée : sans cette garde, elle écraserait ou
+ * archiverait un projet qu'elle ne peut pas voir. Lève `locked`, que le client
+ * transforme en invite.
  */
 export async function assertProjectUnlocked(ctx: Ctx, row: ProjectRow): Promise<void> {
     if (row.security_tier !== 'guarded') return;
@@ -317,68 +313,12 @@ export async function linkLabels(
 
 // ------------------------------------------------------------------ tableau
 
-/** Payload chiffré d'une colonne (`project_columns.content`). */
-export interface StoredColumn {
-    name: string;
-}
-
-/** Payload chiffré d'une carte (`project_cards.content`). */
-export interface StoredCard {
-    title: string;
-    description: string;
-    checklist: ProjectChecklistItem[];
-}
-
 export async function encryptColumn(cipher: SdkCipher, payload: StoredColumn): Promise<string> {
     return cipher.encrypt(JSON.stringify(payload));
 }
 
 export async function encryptCard(cipher: SdkCipher, payload: StoredCard): Promise<string> {
     return cipher.encrypt(JSON.stringify(payload));
-}
-
-function parseColumn(plain: string): StoredColumn {
-    try {
-        const parsed = JSON.parse(plain) as Partial<StoredColumn>;
-        return { name: typeof parsed.name === 'string' ? parsed.name : '' };
-    } catch {
-        return { name: '' };
-    }
-}
-
-/** Le corps est une entrée non validée : chaque item en sort complet, `toCard` le parse strictement ensuite. */
-function parseChecklist(value: unknown): ProjectChecklistItem[] {
-    if (!Array.isArray(value)) return [];
-    return value.flatMap((raw): ProjectChecklistItem[] => {
-        const item = (raw ?? {}) as Partial<ProjectChecklistItem>;
-        if (typeof item.id !== 'string' || typeof item.label !== 'string') return [];
-        const stamp = (v: unknown): number | null => (typeof v === 'number' ? v : null);
-        return [
-            {
-                id: item.id,
-                label: item.label.slice(0, PROJECT_CHECKLIST_LABEL_MAX_LENGTH),
-                done: item.done === true,
-                assigneeUserId: stamp(item.assigneeUserId),
-                required: item.required === true,
-                createdAt: stamp(item.createdAt),
-                doneAt: stamp(item.doneAt),
-                doneBy: stamp(item.doneBy)
-            }
-        ];
-    });
-}
-
-function parseCard(plain: string): StoredCard {
-    try {
-        const parsed = JSON.parse(plain) as Partial<StoredCard>;
-        return {
-            title: typeof parsed.title === 'string' ? parsed.title : '',
-            description: typeof parsed.description === 'string' ? parsed.description : '',
-            checklist: parseChecklist(parsed.checklist)
-        };
-    } catch {
-        return { title: '', description: '', checklist: [] };
-    }
 }
 
 /**
@@ -388,16 +328,19 @@ function parseCard(plain: string): StoredCard {
  */
 export async function decryptColumn(cipher: SdkCipher, content: string): Promise<StoredColumn> {
     const plain = await cipher.tryDecrypt(content);
-    return plain === null ? { name: '' } : parseColumn(plain);
+    return plain === null ? { name: '' } : parseStoredColumn(plain);
 }
+
+const EMPTY_CARD: StoredCard = { title: '', description: '', checklist: [] };
 
 export async function decryptCard(cipher: SdkCipher, content: string): Promise<StoredCard> {
     const plain = await cipher.tryDecrypt(content);
-    return plain === null ? { title: '', description: '', checklist: [] } : parseCard(plain);
+    return plain === null ? EMPTY_CARD : parseStoredCard(plain);
 }
 
-export function toColumn(row: ProjectColumnRow, payload: StoredColumn): ProjectColumn {
+export function toColumn(row: ProjectColumnRow, payload: StoredColumn, sealed?: string | null): ProjectColumn {
     return projectColumnSchema.parse({
+        ...(sealed === undefined ? {} : { sealed }),
         id: row.id,
         projectId: row.project_id,
         name: payload.name,
@@ -417,8 +360,13 @@ export function priorityToDb(priority: ProjectPriority): number {
     return index < 0 ? 0 : index;
 }
 
-export function toCard(row: ProjectCardRow, payload: StoredCard, unread: number): ProjectCard {
+/** La colonne d'un projet confidentiel : sa cellule, et un nom vide. */
+export const toSealedColumn = (row: ProjectColumnRow): ProjectColumn =>
+    toColumn(row, { name: '' }, cellOf(row.content));
+
+export function toCard(row: ProjectCardRow, payload: StoredCard, unread: number, sealed?: string | null): ProjectCard {
     return projectCardSchema.parse({
+        ...(sealed === undefined ? {} : { sealed }),
         id: row.id,
         projectId: row.project_id,
         columnId: row.column_id,
@@ -442,14 +390,11 @@ export function toCard(row: ProjectCardRow, payload: StoredCard, unread: number)
     });
 }
 
-// -------------------------------------------------------------------- jalons
+/** La carte d'un projet confidentiel : sa cellule, et un corps vide. */
+export const toSealedCard = (row: ProjectCardRow, unread: number): ProjectCard =>
+    toCard(row, EMPTY_CARD, unread, cellOf(row.content));
 
-/** Payload chiffré d'un jalon (`project_milestones.content`). */
-export interface StoredMilestone {
-    name: string;
-    description: string;
-    color: ProjectMilestoneColor | null;
-}
+// -------------------------------------------------------------------- jalons
 
 export async function encryptMilestone(cipher: SdkCipher, payload: StoredMilestone): Promise<string> {
     return cipher.encrypt(JSON.stringify(payload));
@@ -457,36 +402,49 @@ export async function encryptMilestone(cipher: SdkCipher, payload: StoredMilesto
 
 /** Ne lève jamais : un jalon illisible reste sur la frise, sans son nom. */
 export async function decryptMilestone(cipher: SdkCipher, content: string): Promise<StoredMilestone> {
-    const empty: StoredMilestone = { name: '', description: '', color: null };
     const plain = await cipher.tryDecrypt(content);
-    if (plain === null) return empty;
-    try {
-        const parsed = JSON.parse(plain) as Partial<StoredMilestone>;
-        return {
-            name: typeof parsed.name === 'string' ? parsed.name : '',
-            description: typeof parsed.description === 'string' ? parsed.description : '',
-            color: projectMilestoneColorSchema.nullable().catch(null).parse(parsed.color)
-        };
-    } catch {
-        return empty;
-    }
+    return plain === null ? EMPTY_MILESTONE : parseStoredMilestone(plain);
 }
+
+const EMPTY_MILESTONE: StoredMilestone = { name: '', description: '', color: null };
+
+export function toMilestone(
+    row: ProjectMilestoneRow,
+    payload: StoredMilestone,
+    sealed?: string | null
+): ProjectMilestone {
+    return projectMilestoneSchema.parse({
+        ...(sealed === undefined ? {} : { sealed }),
+        id: row.id,
+        projectId: row.project_id,
+        name: payload.name,
+        description: payload.description,
+        dueDate: row.due_date,
+        color: payload.color,
+        reachedAt: row.reached_at,
+        sortOrder: row.sort_order
+    });
+}
+
+/** Le jalon d'un projet confidentiel : sa cellule, et un corps vide. */
+export const toSealedMilestone = (row: ProjectMilestoneRow): ProjectMilestone =>
+    toMilestone(row, EMPTY_MILESTONE, cellOf(row.content));
 
 // --------------------------------------------------------------- historique
 
-/** Ce qu'un événement de la frise porte, chiffré sous l'étage du projet. */
-export interface StoredEvent {
-    label: string;
-    from: string | null;
-    to: string | null;
+/** Ce à quoi un fait de l'histoire renvoie, pour que la frise sache quoi ouvrir. */
+export interface EventRef {
+    refType: 'card' | 'milestone';
+    refId: number;
 }
 
 /**
- * Inscrit un fait dans l'histoire du projet, chez lui : la ligne porte le domicile du
- * projet et son codec, même quand le geste vient d'une fenêtre. L'acteur reste
- * l'appelant, que l'espace d'origine nommera s'il le connaît. Ne lève jamais, la
- * mutation qui l'appelle a déjà eu lieu et perdre une ligne de frise ne doit pas
- * transformer un succès en erreur.
+ * Inscrit un fait dans l'histoire d'un projet OUVERT, chez lui : la ligne porte le
+ * domicile du projet et son codec, même quand le geste vient d'une fenêtre.
+ * L'acteur reste l'appelant, que l'espace d'origine nommera s'il le connaît. Ne
+ * lève jamais, la mutation qui l'appelle a déjà eu lieu et perdre une ligne de
+ * frise ne doit pas transformer un succès en erreur. Sans effet sur un projet
+ * confidentiel, dont l'histoire s'écrit par {@link recordSealedEvents}.
  */
 export async function recordEvent(
     ctx: Ctx,
@@ -500,6 +458,7 @@ export async function recordEvent(
         to?: string | null;
     }
 ): Promise<void> {
+    if (isSealed(ctx, project)) return;
     try {
         const payload: StoredEvent = {
             label: event.label,
@@ -522,34 +481,51 @@ export async function recordEvent(
 }
 
 /**
- * Re-chiffre l'arbre entier d'un projet d'un étage vers l'autre, un geste du
- * domicile. Tout est lu et re-chiffré avant la moindre écriture : si une seule ligne
- * résiste, on abandonne sans rien avoir touché plutôt que de laisser un projet à
- * moitié converti, dont la seconde moitié serait définitivement illisible.
- *
- * Renvoie le `content` du projet lui-même, ré-encodé : l'appelant l'écrit en même
- * temps que `security_tier`, pour que le palier et le corps ne divergent jamais.
+ * Les faits qu'un geste a le droit d'inscrire dans l'histoire d'un projet
+ * confidentiel, contrôlés AVANT qu'il n'écrive : une cellule sous une clé périmée
+ * doit refuser le geste, pas se perdre après lui. Sans objet sur un projet ouvert,
+ * dont le serveur écrit l'histoire.
  */
-export async function reencryptProjectTree(ctx: Ctx, row: ProjectRow, from: SdkCipher, to: SdkCipher): Promise<string> {
-    const plain = await from.tryDecrypt(row.content);
-    if (plain === null) {
-        throw new FeatureError('internal', 'Le corps du projet est illisible : conversion annulée.');
+export async function acceptEvents(
+    ctx: Ctx,
+    project: ProjectRow,
+    events: readonly SealedEvent[] | undefined,
+    allowed: readonly ProjectEventKind[]
+): Promise<readonly SealedEvent[]> {
+    const sent = events ?? [];
+    if (!isSealed(ctx, project)) {
+        if (sent.length > 0) assertForm(ctx, project, true);
+        return [];
     }
-
-    const cells = await ctx.repo.rekey.readTree(row.id, row.workspace_id);
-    const converted: typeof cells = [];
-    for (const cell of cells) {
-        const decrypted = await from.tryDecrypt(cell.value);
-        if (decrypted === null) {
-            throw new FeatureError(
-                'internal',
-                `Une ligne de ${cell.table} est illisible : conversion annulée, rien n’a été modifié.`
-            );
+    for (const event of sent) {
+        if (!allowed.includes(event.kind)) {
+            throw new FeatureError('validation', 'Ce geste n’inscrit pas ce fait dans l’histoire du projet.');
         }
-        converted.push({ ...cell, value: await to.encrypt(decrypted) });
+        await ctx.clientTier.assertFresh(event.sealed);
     }
+    return sent;
+}
 
-    for (const cell of converted) await ctx.repo.rekey.write(row.id, cell);
-
-    return to.encrypt(plain);
+/** Range les faits d'un projet confidentiel, tels que le navigateur les a scellés. Ne lève jamais. */
+export async function recordSealedEvents(
+    ctx: Ctx,
+    project: ProjectRow,
+    events: readonly SealedEvent[],
+    ref?: EventRef
+): Promise<void> {
+    for (const event of events) {
+        try {
+            await ctx.repo.history.record({
+                projectId: project.id,
+                workspaceId: project.workspace_id,
+                actorUserId: ctx.userId,
+                kind: event.kind,
+                refType: ref?.refType ?? null,
+                refId: ref?.refId ?? null,
+                content: event.sealed
+            });
+        } catch (e) {
+            ctx.logger.warn({ err: e, projectId: project.id, kind: event.kind }, 'projects: événement non enregistré');
+        }
+    }
 }

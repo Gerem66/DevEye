@@ -62,13 +62,6 @@ export interface ProjectRepo {
     setStatus(id: number, workspaceId: number, status: ProjectStatus): Promise<ProjectRow | null>;
     /** Pose la source de version ; le numéro lui-même vit dans `content`. */
     setVersionSource(id: number, workspaceId: number, source: ProjectVersionSource): Promise<ProjectRow | null>;
-    /** Bascule le palier après que l'arbre a été re-chiffré par l'appelant. */
-    setSecurityTier(
-        id: number,
-        workspaceId: number,
-        tier: ProjectSecurityTier,
-        content: string
-    ): Promise<ProjectRow | null>;
     archive(id: number, workspaceId: number, at: number): Promise<boolean>;
     restore(id: number, workspaceId: number): Promise<boolean>;
     reorder(workspaceId: number, projectIds: number[]): Promise<void>;
@@ -186,15 +179,6 @@ export function projectRepo(q: SdkQueryable): ProjectRepo {
             const res = await q.execute(
                 'UPDATE projects SET version_source = ?, updated = UNIX_TIMESTAMP() WHERE id = ? AND workspace_id = ?',
                 [source, id, workspaceId]
-            );
-            if (res.affectedRows === 0) return null;
-            return this.findById(id, workspaceId);
-        },
-        async setSecurityTier(id, workspaceId, tier, content) {
-            const res = await q.execute(
-                `UPDATE projects SET security_tier = ?, content = ?, updated = UNIX_TIMESTAMP()
-                 WHERE id = ? AND workspace_id = ?`,
-                [tier, content, id, workspaceId]
             );
             if (res.affectedRows === 0) return null;
             return this.findById(id, workspaceId);

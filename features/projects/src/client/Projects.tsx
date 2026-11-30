@@ -10,17 +10,19 @@ import {
     useActiveWorkspace,
     useCurrentUser,
     useDragReorder,
+    UnlockCancelledError,
     useLiveOutlines,
     useLiveSegment,
     useResourceVersion,
+    useSecrecy,
     useSubView,
     useWorkspaceMembers,
     useWorkspacePermissions,
-    withSecrecy,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
-import type { FeatureViewProps } from '@deveye/types/sdk/client';
+import type { ClientCipher, FeatureViewProps } from '@deveye/types/sdk/client';
 import { api, formatDate, STATUS_LABELS } from './api';
+import { addProject, listProjects, openSheet, projectKeys, setProjectArchived, type ProjectSheet } from './gestures';
 import type { Project, ProjectSummary } from '../contracts/domain';
 import ProjectDialog, { type ProjectDialogResult } from './ProjectDialog';
 import ProjectDetail from './ProjectDetail';
@@ -39,9 +41,10 @@ function byHome(a: ProjectSummary, b: ProjectSummary): number {
 /**
  * Le portefeuille de l'espace actif. Pas de routeur ici : la navigation interne
  * est une machine à états locale, le détail se greffe par un identifiant
- * sélectionné. Ne demande jamais de mot de passe, `projects.list` ne lit que
- * l'étage ouvert ; seules l'ouverture et la création passent par `withSecrecy`.
- * Le profil d'un projet se règle dans l'onglet Général de sa fiche.
+ * sélectionné. Ne demande jamais de mot de passe à l'affichage : un projet
+ * confidentiel dont l'onglet n'a pas les clés y figure masqué, et c'est son
+ * ouverture ou sa création qui les demandent. Le profil d'un projet se règle
+ * dans l'onglet Général de sa fiche.
  */
 export function FeatureProjects(_props: FeatureViewProps) {
     const permissions = useWorkspacePermissions();
@@ -72,6 +75,8 @@ export function FeatureProjects(_props: FeatureViewProps) {
     const [dialogOpen, setDialogOpen] = useState(false);
     /** Le projet ouvert en vue détail ; `null` = on est sur le portefeuille. */
     const [opened, setOpened] = useState<Project | null>(null);
+    /** Le tableau et la frise arrivés avec le projet ouvert ; `null` = sa fiche les lit elle-même. */
+    const [sheet, setSheet] = useState<ProjectSheet | null>(null);
     const [busy, setBusy] = useState(false);
     const [dialogError, setDialogError] = useState<ErrorNoteInput | null>(null);
 
@@ -86,24 +91,43 @@ export function FeatureProjects(_props: FeatureViewProps) {
     const liveTarget = useLiveSegment('l1', selectedId === null ? null : String(selectedId));
     const outlineFor = useLiveOutlines('l1');
 
-    const reload = useCallback(async () => {
-        if (reloadRef.current) return reloadRef.current;
-        const task = (async () => {
+    /**
+     * Relit le portefeuille et ouvre ce que cet onglet sait ouvrir. `cipher` :
+     * les clés qu'un geste vient de demander, pour révéler les projets masqués.
+     */
+    const reload = useCallback(
+        async (cipher?: ClientCipher) => {
+            if (reloadRef.current && !cipher) return reloadRef.current;
+            const task = (async () => {
+                try {
+                    setSummaries([...(await listProjects(showArchived, cipher))].sort(byHome));
+                    setError(null);
+                } catch (e) {
+                    setError(errorNote(e, 'Impossible de charger les projets.'));
+                }
+            })();
+            reloadRef.current = task;
             try {
-                const res = await api.send('projects.list', { archived: showArchived });
-                setSummaries([...res.projects].sort(byHome));
-                setError(null);
-            } catch (e) {
-                setError(errorNote(e, 'Impossible de charger les projets.'));
+                await task;
+            } finally {
+                if (reloadRef.current === task) reloadRef.current = null;
             }
-        })();
-        reloadRef.current = task;
-        try {
-            await task;
-        } finally {
-            reloadRef.current = null;
-        }
-    }, [showArchived]);
+        },
+        [showArchived]
+    );
+
+    /**
+     * La session qui se verrouille remasque les projets confidentiels (l'onglet
+     * lâche ses clés), celle qui se déverrouille les révèle : seule la transition
+     * relit.
+     */
+    const { unlocked } = useSecrecy();
+    const wasUnlocked = useRef(unlocked);
+    useEffect(() => {
+        if (unlocked === wasUnlocked.current) return;
+        wasUnlocked.current = unlocked;
+        void reload();
+    }, [unlocked, reload]);
 
     /**
      * Repartir de rien seulement quand l'écran change vraiment : vider la liste
@@ -177,16 +201,28 @@ export function FeatureProjects(_props: FeatureViewProps) {
         setDialogOpen(true);
     };
 
-    /** Charge le projet en entier : c'est ici que l'invite peut apparaître. */
-    const fetchProject = useCallback(async (projectId: number): Promise<Project | null> => {
-        try {
-            const res = await withSecrecy(() => api.send('projects.get', { projectId }));
-            return res.project;
-        } catch (e) {
-            setError(errorNote(e, 'Impossible d’ouvrir ce projet.'));
-            return null;
-        }
-    }, []);
+    /**
+     * Charge le projet en entier : c'est ici que l'invite peut apparaître. Les
+     * clés d'un projet confidentiel sont demandées une fois, pour sa fiche et
+     * pour révéler le portefeuille s'il y était masqué.
+     */
+    const fetchProject = useCallback(
+        async (summary: ProjectSummary): Promise<{ project: Project; sheet: ProjectSheet | null } | null> => {
+            try {
+                const cipher = summary.project.securityTier === 'guarded' ? await projectKeys() : undefined;
+                const [whole] = await Promise.all([
+                    openSheet(summary.project, cipher),
+                    summary.masked ? reload(cipher) : undefined
+                ]);
+                return whole;
+            } catch (e) {
+                // L'invite refermée : le portefeuille reste comme il était.
+                if (!(e instanceof UnlockCancelledError)) setError(errorNote(e, 'Impossible d’ouvrir ce projet.'));
+                return null;
+            }
+        },
+        [reload]
+    );
 
     /**
      * Mémoïsée parce que l'effet de téléportation en dépend : recréée à chaque
@@ -194,10 +230,11 @@ export function FeatureProjects(_props: FeatureViewProps) {
      */
     const openProject = useCallback(
         async (summary: ProjectSummary) => {
-            const project = await fetchProject(summary.project.id);
-            if (!project) return;
-            setOpened(project);
-            setSelectedId(project.id);
+            const whole = await fetchProject(summary);
+            if (!whole) return;
+            setSheet(whole.sheet);
+            setOpened(whole.project);
+            setSelectedId(whole.project.id);
         },
         [fetchProject]
     );
@@ -206,11 +243,11 @@ export function FeatureProjects(_props: FeatureViewProps) {
         setBusy(true);
         setDialogError(null);
         try {
-            await withSecrecy(() => api.send('projects.add', { project: draft, securityTier }));
+            await addProject(draft, securityTier);
             invalidate('projects.list', 'projects.count');
             setDialogOpen(false);
         } catch (e) {
-            setDialogError(errorNote(e, 'L’enregistrement a échoué.'));
+            if (!(e instanceof UnlockCancelledError)) setDialogError(errorNote(e, 'L’enregistrement a échoué.'));
         } finally {
             setBusy(false);
         }
@@ -218,13 +255,10 @@ export function FeatureProjects(_props: FeatureViewProps) {
 
     const setArchived = async (summary: ProjectSummary, archived: boolean) => {
         try {
-            await withSecrecy(() =>
-                archived
-                    ? api.send('projects.archive', { projectId: summary.project.id })
-                    : api.send('projects.restore', { projectId: summary.project.id })
-            );
+            await setProjectArchived(summary.project, archived);
             invalidate('projects.list', 'projects.count');
         } catch (e) {
+            if (e instanceof UnlockCancelledError) return;
             setError(errorNote(e, archived ? 'L’archivage a échoué.' : 'La restauration a échoué.'));
         }
     };
@@ -301,6 +335,7 @@ export function FeatureProjects(_props: FeatureViewProps) {
         return (
             <ProjectDetail
                 project={opened}
+                sheet={sheet}
                 members={members}
                 meUserId={me.id}
                 onBack={() => {

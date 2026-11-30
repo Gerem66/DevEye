@@ -7,7 +7,8 @@ import {
     useResourceVersion,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
-import { api, formatDate, PRIORITY_LABELS } from './api';
+import { formatDate, PRIORITY_LABELS } from './api';
+import { listMyTasks } from './gestures';
 import type { MyTask } from '../contracts/domain';
 import styles from './style.module.css';
 
@@ -32,8 +33,7 @@ export function MyTasks({ foreignProjectIds, onOpenProject }: MyTasksProps) {
 
     const load = useCallback(async () => {
         try {
-            const res = await api.send('projects.myTasks', {});
-            setTasks(res.tasks);
+            setTasks(await listMyTasks());
             setError(null);
         } catch (e) {
             setError(errorNote(e, 'Impossible de charger vos tâches.'));

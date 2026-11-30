@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { sealedLineSchema } from './cells';
+
 /**
  * La planification d'un projet : ses jalons, et les dépendances entre cartes. Les
  * dates, l'atteinte et le graphe des dépendances restent en colonnes claires, ce
@@ -37,7 +39,9 @@ export const projectMilestoneSchema = z.object({
     dueDate: z.number().int(),
     color: projectMilestoneColorSchema.nullable(),
     reachedAt: z.number().int().nullable(),
-    sortOrder: z.number().int().nonnegative()
+    sortOrder: z.number().int().nonnegative(),
+    /** Projet confidentiel : la cellule du nom, de la description et de la teinte (voir `Project.sealed`). */
+    sealed: sealedLineSchema.nullable().optional()
 });
 export type ProjectMilestone = z.infer<typeof projectMilestoneSchema>;
 

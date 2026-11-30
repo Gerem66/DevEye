@@ -11,12 +11,15 @@ import { defineSdkFeature, FeatureError } from '@deveye/types/sdk/server';
 
 import {
     assertAtHome,
+    cellOf,
     decryptCard,
+    isSealed,
     linkLabels,
     LINKS,
     loadProject,
     projectCipher,
     toCard,
+    toSealedCard,
     tryDecryptProject,
     type Ctx
 } from './_shared';
@@ -45,35 +48,39 @@ export const projectMyTasksFeature = defineSdkFeature({
         const rows = await ctx.repo.board.listAssignedIn([...projects.keys()], ctx.userId);
         if (rows.length === 0) return { tasks: [] };
 
-        // Un projet gardé n'est lisible que si la session l'est déjà. La question
-        // n'est posée qu'une fois, et seulement s'il y a du gardé en jeu :
-        // interroger le coffre fait glisser la fenêtre de grâce.
+        // Les cellules d'un projet confidentiel ne partent que session
+        // déverrouillée. La question n'est posée qu'une fois, et seulement s'il y en
+        // a un en jeu : interroger le coffre fait glisser la fenêtre de grâce.
         const concerned = [...new Set(rows.map((r) => r.project_id))].map((id) => projects.get(id));
-        const anyGuarded = concerned.some((p) => p?.security_tier === 'guarded');
-        const canReadGuarded = anyGuarded ? await ctx.secrecy.isUnlocked() : false;
+        const unlocked = concerned.some((p) => p && isSealed(ctx, p)) ? await ctx.secrecy.isUnlocked() : false;
 
         const tasks: MyTask[] = [];
         for (const row of rows) {
             const project = projects.get(row.project_id);
             if (!project) continue;
 
-            const guarded = project.security_tier === 'guarded';
-            const masked = guarded && !canReadGuarded;
+            if (isSealed(ctx, project)) {
+                // Masquée plutôt qu'absente : une liste de tâches incomplète serait
+                // pire qu'une liste qui dit ce qu'elle ne peut pas lire.
+                tasks.push({
+                    card: unlocked
+                        ? toSealedCard(row, 0)
+                        : toCard(row, { title: '', description: '', checklist: [] }, 0),
+                    projectId: project.id,
+                    projectTitle: '',
+                    ...(unlocked ? { projectSealed: cellOf(project.content) } : {}),
+                    masked: !unlocked
+                });
+                continue;
+            }
             // Le codec du projet, chez lui : celui d'ici ou celui de son domicile.
             const cipher = await projectCipher(ctx, project, scope);
-
-            // Masqué plutôt qu'absent : une liste de tâches incomplète serait pire
-            // qu'une liste qui dit ce qu'elle ne peut pas lire.
-            const payload = masked
-                ? { title: '', description: '', checklist: [] }
-                : await decryptCard(cipher, row.content);
-            const projectBody = masked ? null : await tryDecryptProject(cipher, project.content);
-
+            const projectBody = await tryDecryptProject(cipher, project.content);
             tasks.push({
-                card: toCard(row, payload, 0),
+                card: toCard(row, await decryptCard(cipher, row.content), 0),
                 projectId: project.id,
                 projectTitle: projectBody?.title ?? '',
-                masked
+                masked: false
             });
         }
         return { tasks };
@@ -133,6 +140,14 @@ export const projectUptimeLinkFeature = defineSdkFeature({
     handler: async (ctx: Ctx, input) => {
         const project = await loadProject(ctx, input.projectId, 'write');
         assertAtHome(ctx, project, 'relier un service surveillé');
+        // La liaison est une ligne en clair, et le service se relève sans session :
+        // même refus que pour un dépôt.
+        if (project.security_tier === 'guarded') {
+            throw new FeatureError(
+                'validation',
+                'Un projet confidentiel ne peut pas être relié à un service surveillé.'
+            );
+        }
         // Le service est-il visible de cet espace, chez lui ou projeté ? Sans cette
         // garde on rattacherait n'importe quel identifiant, dont celui d'un service
         // d'un espace qui ne partage rien ici, dont l'existence n'a pas à fuiter.

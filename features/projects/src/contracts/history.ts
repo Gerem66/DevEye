@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { sealedLineSchema } from './cells';
+
 /**
  * L'historique d'un projet : la mémoire de ce qui lui est arrivé, pas un journal
  * technique (celui-là existe déjà, c'est l'audit). Le type, l'auteur, l'horodatage
@@ -63,6 +65,8 @@ export const projectEventSchema = z.object({
     /** Avant / après, quand le changement en a un (renommage, version, statut). */
     from: z.string().max(PROJECT_EVENT_LABEL_MAX_LENGTH).nullable(),
     to: z.string().max(PROJECT_EVENT_LABEL_MAX_LENGTH).nullable(),
+    /** Projet confidentiel : la cellule du libellé et du avant/après (voir `Project.sealed`). */
+    sealed: sealedLineSchema.nullable().optional(),
     created: z.number().int()
 });
 export type ProjectEvent = z.infer<typeof projectEventSchema>;

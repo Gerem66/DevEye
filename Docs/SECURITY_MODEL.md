@@ -23,8 +23,9 @@ vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Deux
 exceptions : un partage CloudSync **chiffré de bout en bout**, dont seuls les
 appareils ont la clé (voir la section CloudSync), et l'**étage navigateur**, ce
 que le navigateur scelle lui-même sous une clé que le serveur ne reçoit pas
-(le coffre de mots de passe, les notes privées et les signatures gardées de
-l'atelier PDF, voir [L'étage navigateur](#létage-navigateur)).
+(le coffre de mots de passe, les notes privées, les projets confidentiels et
+les signatures gardées de l'atelier PDF, voir
+[L'étage navigateur](#létage-navigateur)).
 
 L'étage de session n'est donc pas du « zero knowledge » : le mot promet un
 serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit la clé qui ouvre
@@ -126,11 +127,11 @@ le serveur ne fait que ranger (voir [L'étage navigateur](#létage-navigateur)).
 Dans un **espace partagé**, les deux étages utilisent la clé de l'espace (WDK),
 toujours emballée par la clé serveur : l'étage de session y est lisible par le
 serveur et par tout membre, feature ON ou non (`SecureStore.resolveDek`). C'est
-pourquoi un projet confidentiel et une boîte mail protégée y sont refusés. Une
-note privée l'est aussi : l'étage navigateur d'un espace partagé est sous une
-clé que tous ses membres reçoivent. Le coffre, lui, y existe : c'est le coffre
-de l'espace, à l'étage navigateur sous une clé que le serveur garde, donc
-lisible par lui, et son écran le dit.
+pourquoi une boîte mail protégée y est refusée. Une note privée et un projet
+confidentiel le sont aussi : l'étage navigateur d'un espace partagé est sous
+une clé que tous ses membres reçoivent. Le coffre, lui, y existe : c'est le
+coffre de l'espace, à l'étage navigateur sous une clé que le serveur garde,
+donc lisible par lui, et son écran le dit.
 
 Un module écrit par le SDK : `ctx.cipher()` et `ctx.cipher('session')` pour les
 codecs, `ctx.secrecy.isUnlocked()` pour l'état de verrou. `ctx.secure` est le
@@ -292,8 +293,10 @@ gardées de l'atelier PDF y sont aussi, sous les clés du compte quel que soit
 l'espace d'où l'atelier est ouvert : le serveur sait qu'une cellule est une
 signature ou un paraphe, pas ce qu'elle dessine. L'atelier s'ouvre sans rien
 demander ; c'est la bibliothèque de signatures qui demande le mot de passe, à
-un onglet qui n'a pas ses clés. Les notes privées y sont enfin, une cellule par
-note (voir [Notes privées](#notes-privées)).
+un onglet qui n'a pas ses clés. Les notes privées y sont, une cellule par
+note (voir [Notes privées](#notes-privées)). Les projets confidentiels y sont
+enfin, une cellule par projet, colonne, carte, jalon, message et fait
+d'historique (voir [Projets](#projets--létage-choisi-par-lutilisateur)).
 
 - **Qui lit.** Dans un espace personnel dont le compte a activé le chiffrement
   par mot de passe : le navigateur seul. La clé n'existe qu'emballée par une
@@ -985,50 +988,74 @@ Google sans passer par DevEye. Voir [le README de Stores](../features/appstores/
 ## Projets : l'étage choisi par l'utilisateur
 
 Contrairement à Uptime (toujours ouvert) et au coffre (toujours à l'étage
-navigateur), les projets
-laissent le choix **par projet** : `projects.security_tier` vaut `open` ou
-`guarded`, exactement comme `mail_accounts.security_tier`. Comme pour une note
-privée, la fenêtre de création ne propose le palier confidentiel qu'aux comptes
-qui ont activé le chiffrement par mot de passe : sans lui, le projet s'ouvrirait
-sans saisie et resterait lisible par le serveur.
+navigateur), les projets laissent le choix **par projet**, à sa création :
+`projects.security_tier` vaut `open` (l'étage ouvert) ou `guarded` (l'étage
+navigateur, sous les clés du compte). Le choix ne se change pas ensuite : un
+projet se copie, et la copie d'un projet confidentiel dans un espace partagé y
+arrive ouverte. Comme pour une note privée, la fenêtre de création ne propose
+le palier confidentiel qu'aux comptes qui ont activé le chiffrement par mot de
+passe : sans lui, le serveur garderait une copie de la clé et saurait lire le
+projet.
 
-Les étages vivent dans le module (`features/projects/src/server/_shared.ts`) :
-`cipherFor(ctx, tier)` rend `ctx.cipher()` (l'étage ouvert) ou
-`ctx.cipher('session')` (l'étage de session, qui n'existe que dans une session
-déverrouillée), `assertProjectUnlocked` interroge `ctx.secrecy.isUnlocked()`
-avant une écriture qui n'a pas besoin de lire, et le service du module ne
-connaît que `deps.cipherFor(ws)`, l'étage ouvert : ce qu'il offre aux autres
-modules (`PROJECTS_USAGE_PROVIDER`) ne touche jamais un projet gardé.
+Un projet confidentiel est fait de cellules que le navigateur scelle
+(`features/projects/src/client/sealed.ts`, `gestures.ts`) : le profil du
+projet, le nom d'une colonne, le corps d'une carte, un jalon, un message, un
+fait d'historique. Le serveur les range sans les ouvrir
+(`features/projects/src/server/_shared.ts`) :
+
+- il rend chaque objet avec sa cellule (`sealed`) et ses champs de contenu
+  vides, que le navigateur remplit ;
+- une écriture arrive scellée, avec en clair ce dont une requête a besoin
+  (voir « Ce qui reste en clair, et pourquoi »). `assertForm` refuse un
+  brouillon en clair sur un projet confidentiel, comme un brouillon scellé sur
+  un projet ouvert, et `ctx.clientTier.assertFresh` refuse une cellule sous
+  une clé retirée ;
+- ce que le serveur calculait en lisant, le navigateur le calcule : la date et
+  l'auteur d'une sous-tâche cochée, le nombre de sous-tâches obligatoires
+  encore ouvertes (`required_open_count`, qui tient la règle « pas de carte
+  terminée avec une sous-tâche obligatoire ouverte »), et les faits
+  d'historique, scellés et remis avec le geste qui les cause. Le serveur
+  vérifie que le genre de chaque fait est de ceux que ce geste inscrit, pas son
+  libellé ;
+- le serveur garde la porte (`assertProjectUnlocked`) : lire ou modifier un
+  projet confidentiel exige une session déverrouillée, pour qu'une session
+  verrouillée ne puisse ni emporter les cellules ni écraser ce qu'elle ne voit
+  pas. Session verrouillée, `projects.list` ne rend d'un projet confidentiel
+  que son existence et ses compteurs : la ligne est masquée, et le client
+  propose de l'ouvrir, ce qui demande les clés du navigateur ;
+- un projet écrit avant cet étage est converti comme toute cellule héritée
+  (voir [L'étage navigateur](#létage-navigateur)) : au démarrage quand le
+  serveur en a la clé, par le navigateur du compte sinon.
+
+Le service du module ne connaît que `deps.cipherFor(ws)`, l'étage ouvert : ce
+qu'il offre aux autres modules (`PROJECTS_USAGE_PROVIDER`) ne touche jamais un
+projet confidentiel.
 
 Ce qui en découle :
 
-- **Tout l'arbre d'un projet suit l'étage de son projet** : cartes, messages,
-  jalons, événements d'historique (la liste est dans
-  `features/projects/src/server/repo/rekey.ts`). Pas de tier par ligne : c'est
-  ce qui rend la bascule atomique (`reencryptProjectTree`), qui lit et
-  re-chiffre tout **avant** la moindre écriture et abandonne sans rien toucher
-  si une seule ligne résiste. Le cache git et les cibles de déploiement n'en
-  font pas partie : objets d'espace, ils vivent à l'étage ouvert quel que
-  soit le tier des projets qui les relient.
-- **`guarded` n'existe qu'en espace personnel.** En espace partagé, les deux
-  étages utilisent la clé de l'espace : le projet serait lisible par tous tout
-  en s'annonçant confidentiel. Refus explicite plutôt que ce mensonge. Un
-  espace partagé reste chiffré, sous la clé de l'espace, à l'étage ouvert.
-- **Un projet gardé perd ses intégrations.** La synchronisation git et le suivi
-  de déploiement tournent sans session : ils n'atteindront jamais l'étage de session.
-  La règle est portée par la liaison elle-même : `projects.repoLink` et les
-  autres commandes de liaison refusent un projet gardé, et passer un projet en
-  gardé retire ses liaisons. Les services des modules Git et Déploiements n'ont
-  donc jamais un
-  projet gardé à lire, et les lectures d'usage que Projets leur offre filtrent
-  de toute façon sur l'étage ouvert.
+- **Tout l'arbre d'un projet suit l'étage de son projet** : colonnes, cartes,
+  messages, jalons, événements d'historique. Pas de tier par ligne. Le cache
+  git et les cibles de déploiement n'en font pas partie : objets d'espace, ils
+  vivent à l'étage ouvert quel que soit le tier des projets qui les relient.
+- **`guarded` n'existe qu'en espace personnel.** L'étage navigateur d'un espace
+  partagé est sous une clé que tous ses membres reçoivent et que le serveur
+  garde : le projet serait lisible par tous tout en s'annonçant confidentiel.
+  Refus explicite plutôt que ce mensonge. Un espace partagé reste chiffré, sous
+  la clé de l'espace, à l'étage ouvert.
+- **Un projet confidentiel n'a pas d'intégrations.** La synchronisation git, le
+  suivi de déploiement et les relevés tournent sans session et sans le
+  navigateur : ils ne liraient rien. La règle est portée par la liaison
+  elle-même : `projects.repoLink` et les autres commandes de liaison refusent
+  un projet confidentiel, qui n'a pas non plus d'indicateurs. Les services des
+  modules Git et Déploiements n'ont donc jamais un projet confidentiel à lire,
+  et les lectures d'usage que Projets leur offre filtrent de toute façon sur
+  l'étage ouvert.
 - **Seul un projet ouvert se publie.** La page publique d'un projet
   (`features/projects/src/server/publicPage/`) déchiffre son tableau sans
-  session, à l'étage ouvert, pour qui a le lien. Un projet gardé ne se publie
-  pas, et le passer en gardé retire sa publication, lien compris : un lien
-  donné comme public ne doit jamais rouvrir un projet devenu confidentiel. La
-  route revérifie l'étage à chaque calcul. Ce qu'elle garde en mémoire (le
-  HTML, trente secondes) est ce que le visiteur lit de toute façon.
+  session, à l'étage ouvert, pour qui a le lien. Un projet confidentiel ne se
+  publie pas, et la route revérifie l'étage à chaque calcul. Ce qu'elle garde
+  en mémoire (le HTML, trente secondes) est ce que le visiteur lit de toute
+  façon.
 
 ### Ce qui reste en clair, et pourquoi
 
@@ -1046,6 +1073,9 @@ afficher un écran.
   rapport avec le condensé de la même adresse dans un autre dépôt.
 - **Les dates, `archived_at`, `counts_as_done`** : la frise, les retards et
   l'avancement, tous calculés sans clé.
+- **Le statut, la priorité, l'estimation, `required_open_count`, le genre d'un
+  fait d'historique** : d'un projet confidentiel, le serveur sait qu'une carte
+  a été archivée, quand et par qui, jamais laquelle ni ce qu'elle dit.
 
 Aucune de ces colonnes ne dit _quoi_ est fait, par qui hors de l'espace, ni ce
 qui est écrit. Les titres, descriptions, messages, noms de branches et messages
@@ -1106,10 +1136,10 @@ chiffrement par mot de passe éteint).
 
 Ce que le serveur ne peut pas déchiffrer, session verrouillée : l'étage de session
 d'un espace personnel dont le compte a activé le chiffrement par mot de passe
-(projets confidentiels, boîtes mail protégées, secrets des bases protégées). Ce
-qu'il ne peut déchiffrer à aucun moment : l'étage navigateur du même espace (le
-coffre, les notes privées, les signatures de l'atelier PDF), et un partage
-CloudSync chiffré de bout en bout.
+(boîtes mail protégées, secrets des bases protégées). Ce qu'il ne peut
+déchiffrer à aucun moment : l'étage navigateur du même espace (le coffre, les
+notes privées, les projets confidentiels, les signatures de l'atelier PDF), et
+un partage CloudSync chiffré de bout en bout.
 
 ## Ce qui reste en clair
 
@@ -1218,13 +1248,15 @@ Au sens strict, celui où ni la clé ni le clair ne lui parviennent :
   sont à l'étage navigateur : hors de portée du serveur pour un compte chiffré
   par mot de passe, sous une clé qu'il garde sinon.
 - **Le moyen de paiement**, saisi chez le prestataire de paiement.
-- **Le coffre de mots de passe d'un espace personnel, les notes privées et les
-  signatures gardées de l'atelier PDF**, quand le compte a activé le chiffrement
-  par mot de passe (voir [L'étage navigateur](#létage-navigateur)). Le nombre
-  d'entrées, leur date et leur taille restent lisibles, comme le dossier et le
-  rang d'une note. Le coffre d'un espace partagé, et ce que garde un compte
-  sans chiffrement par mot de passe, n'en font pas partie : le serveur garde
-  leur clé.
+- **Le coffre de mots de passe d'un espace personnel, les notes privées, les
+  projets confidentiels et les signatures gardées de l'atelier PDF**, quand le
+  compte a activé le chiffrement par mot de passe (voir
+  [L'étage navigateur](#létage-navigateur)). Le nombre d'entrées, leur date et
+  leur taille restent lisibles, comme le dossier et le rang d'une note, et ce
+  qu'un projet garde en clair pour ses écrans (voir
+  [Projets](#projets--létage-choisi-par-lutilisateur)). Le coffre d'un espace
+  partagé, et ce que garde un compte sans chiffrement par mot de passe, n'en
+  font pas partie : le serveur garde leur clé.
 
 Rien d'autre. L'étage de session n'en fait pas partie : le serveur le déchiffre
 pendant qu'une session est déverrouillée.

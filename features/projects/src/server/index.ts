@@ -8,12 +8,32 @@ import { projectsAccountExport } from './accountExport';
 import { projectsHandlers } from './handlers';
 import { projectsCopy } from './copy';
 import { createDomainHooks } from './domains';
+import { projectsE2e } from './e2e';
 import { projectsMove } from './move';
 import { setPublicPages } from './publication';
 import { createPublicPages } from './publicPage/routes';
 import { createRepo, type ProjectsRepo } from './repo';
 import { tryDecryptProject } from './_shared';
 import { createProjectsUsageProvider } from './usageProvider';
+import { PROJECT_CELL } from '../contracts/domain';
+
+/** Les lignes de l'arbre d'un projet confidentiel : seules celles-là sont des cellules du navigateur. */
+const OF_SEALED_PROJECT = "project_id IN (SELECT id FROM projects WHERE security_tier = 'guarded')";
+
+/**
+ * Ce que le navigateur scelle d'un projet confidentiel, colonne par colonne. Les
+ * mêmes colonnes portent, pour un projet ouvert, un contenu sous la clé de
+ * l'espace. Les indicateurs du tableau de bord n'y sont pas : un projet
+ * confidentiel n'en porte aucun.
+ */
+const PROJECT_CLIENT_CELLS = [
+    { table: 'projects', label: PROJECT_CELL.project, where: "security_tier = 'guarded'" },
+    { table: 'project_columns', label: PROJECT_CELL.column, where: OF_SEALED_PROJECT },
+    { table: 'project_cards', label: PROJECT_CELL.card, where: OF_SEALED_PROJECT },
+    { table: 'project_milestones', label: PROJECT_CELL.milestone, where: OF_SEALED_PROJECT },
+    { table: 'project_messages', label: PROJECT_CELL.message, where: OF_SEALED_PROJECT },
+    { table: 'project_events', label: PROJECT_CELL.event, where: OF_SEALED_PROJECT }
+].map((cell) => ({ ...cell, column: 'content', key: ['id'] as [string], from: 'session' as const }));
 
 /**
  * L'entrée serveur du module. `createService` ne fait tourner aucune boucle : rien
@@ -56,8 +76,8 @@ export const serverEntry: FeatureServer<ProjectsRepo> = {
     items: {
         homeOf: async (repo, itemId, workspaceId) =>
             (await repo.projects.findVisible(Number(itemId), workspaceId))?.workspace_id ?? null,
-        // Le titre vit dans le blob chiffré : un projet gardé, que le codec ouvert
-        // ne sait pas lire, un blob illisible ou un projet disparu valent `null`.
+        // Le titre vit dans le contenu chiffré : un projet confidentiel, que seul
+        // le navigateur ouvre, un contenu illisible ou un projet disparu valent `null`.
         labelOf: async (repo, cipher, itemId, workspaceId) => {
             const row = await repo.projects.findById(Number(itemId), workspaceId);
             if (!row || row.security_tier !== 'open') return null;
@@ -66,12 +86,14 @@ export const serverEntry: FeatureServer<ProjectsRepo> = {
             return payload.title.length > 0 ? payload.title : 'Sans titre';
         },
         // Seul un projet ouvert se lit sous une clé que le serveur tient seul, donc
-        // depuis un autre espace : projeter un projet gardé ouvrirait une fenêtre
-        // sur rien, et `share.set` refuse en le disant.
+        // depuis un autre espace : projeter un projet confidentiel ouvrirait une
+        // fenêtre sur rien, et `share.set` refuse en le disant.
         shareable: async (repo, itemId, workspaceId) =>
             (await repo.projects.findById(Number(itemId), workspaceId))?.security_tier === 'open',
         move: projectsMove,
         copy: projectsCopy
     },
-    accountExport: projectsAccountExport
+    accountExport: projectsAccountExport,
+    clientTier: { cells: PROJECT_CLIENT_CELLS },
+    e2e: projectsE2e
 };

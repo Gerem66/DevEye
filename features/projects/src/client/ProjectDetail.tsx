@@ -17,6 +17,16 @@ import {
 } from 'deveye-sdk-client';
 import type { MinimalUser } from '@deveye/types';
 import { api, moveRefusal, STATUS_LABELS } from './api';
+import {
+    loadSheet,
+    purgeColumn as purgeColumnCards,
+    saveCard,
+    saveColumn,
+    saveMilestone,
+    setCardArchived,
+    setMilestoneReached as markMilestoneReached,
+    type ProjectSheet
+} from './gestures';
 import type {
     Project,
     ProjectCard,
@@ -56,6 +66,8 @@ import styles from './style.module.css';
 
 interface ProjectDetailProps {
     project: Project;
+    /** Le tableau et la frise arrivés avec le projet ; `null` = à lire ici. */
+    sheet: ProjectSheet | null;
     members: readonly MinimalUser[];
     /** L'appelant : sert au fil de discussion (frappe, mentions) et aux droits. */
     meUserId: number;
@@ -78,7 +90,7 @@ const FEATURE_TAB_VIEWS: Record<ProjectFeatureTabId, ComponentType<{ project: Pr
     appstores: AppStores
 };
 
-export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDetailProps) {
+export function ProjectDetail({ project, sheet, members, meUserId, onBack }: ProjectDetailProps) {
     const [tab, setTab] = useState<ProjectTabId>(LANDING_TAB);
 
     // Les droits se lisent sur CE projet : une surcharge posée sur lui seul
@@ -203,31 +215,32 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         setCardDialog({ card, columnId: card.columnId });
     }, [cardTarget, cards, cardDialog]);
 
+    const show = useCallback((read: ProjectSheet) => {
+        setColumns(read.columns);
+        setCards(read.cards);
+        setMilestones(read.milestones);
+        setDeps(read.deps);
+        // La popup détient sa propre copie de la carte : sans cette remise
+        // à jour, une modification venue d'ailleurs n'atteindrait que le
+        // tableau derrière.
+        setCardDialog((prev) => {
+            if (!prev?.card) return prev;
+            const fresh = read.cards.find((c) => c.id === prev.card?.id);
+            // Absente = archivée entre-temps : on garde ce qu'on a
+            // plutôt que de vider la popup sous les yeux de son lecteur.
+            return fresh ? { ...prev, card: fresh } : prev;
+        });
+        setError(null);
+        setLoaded(true);
+    }, []);
+
     const reload = useCallback(async () => {
         if (reloadRef.current) return reloadRef.current;
         const task = (async () => {
             try {
-                // Un projet confidentiel exige une session déverrouillée : les
-                // titres des cartes sont chiffrés au même étage que le projet.
-                const [board, plan] = await Promise.all([
-                    withSecrecy(() => api.send('projects.board', { projectId: project.id })),
-                    withSecrecy(() => api.send('projects.plan', { projectId: project.id }))
-                ]);
-                setColumns(board.columns);
-                setCards(board.cards);
-                setMilestones(plan.milestones);
-                setDeps(plan.deps);
-                // La popup détient sa propre copie de la carte : sans cette remise
-                // à jour, une modification venue d'ailleurs n'atteindrait que le
-                // tableau derrière.
-                setCardDialog((prev) => {
-                    if (!prev?.card) return prev;
-                    const fresh = board.cards.find((c) => c.id === prev.card?.id);
-                    // Absente = archivée entre-temps : on garde ce qu'on a
-                    // plutôt que de vider la popup sous les yeux de son lecteur.
-                    return fresh ? { ...prev, card: fresh } : prev;
-                });
-                setError(null);
+                // Un projet confidentiel exige ses clés et une session
+                // déverrouillée : son tableau n'arrive qu'en cellules.
+                show(await loadSheet(project));
             } catch (e) {
                 setError(errorNote(e, 'Impossible de charger le tableau.'));
             } finally {
@@ -240,16 +253,25 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         } finally {
             reloadRef.current = null;
         }
-    }, [project.id]);
+    }, [project.id, show]);
 
     /** Un glissé du tableau est en cours : une relecture déferait son aperçu sous le pointeur. */
     const boardDragging = useRef(false);
     const reloadHeld = useRef(false);
+    /** La fiche arrivée avec le projet, et la version du tableau à ce moment-là. */
+    const arrived = useRef<{ sheet: ProjectSheet; version: number } | null>(null);
 
     useEffect(() => {
+        if (sheet && arrived.current?.sheet !== sheet) {
+            arrived.current = { sheet, version };
+            show(sheet);
+            return;
+        }
+        // Rien n'a bougé depuis : la relire redemanderait ses clés pour rien.
+        if (sheet && arrived.current?.version === version) return;
         if (boardDragging.current) reloadHeld.current = true;
         else void reload();
-    }, [reload, version]);
+    }, [reload, show, sheet, version]);
 
     const onBoardDrag = (dragging: boolean) => {
         boardDragging.current = dragging;
@@ -291,14 +313,9 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         const target = cardDialog.card ?? cardDialog.columnId;
         if (target === null) return;
         try {
+            const existing = cardDialog.card;
+            const cardId = await saveCard(project, target, draft, meUserId);
             await withSecrecy(async () => {
-                const existing = cardDialog.card;
-                const cardId =
-                    typeof target === 'number'
-                        ? (await api.send('projects.cardAdd', { projectId: project.id, columnId: target, card: draft }))
-                              .card.id
-                        : (await api.send('projects.cardUpdate', { cardId: target.id, card: draft })).card.id;
-
                 if (links.milestoneId !== (existing?.milestoneId ?? null)) {
                     await api.send('projects.cardSetMilestone', { cardId, milestoneId: links.milestoneId });
                 }
@@ -355,7 +372,7 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         // de la version d'avant et déferait celui-ci.
         setCardDialog((prev) => (prev?.card?.id === card.id ? { ...prev, card: next } : prev));
         try {
-            await withSecrecy(() => api.send('projects.cardUpdate', { cardId: card.id, card: draft }));
+            await saveCard(project, card, draft, meUserId);
             invalidate('projects.board', 'projects.list');
         } catch (e) {
             if (inDialog) setDialogError(errorNote(e, failure));
@@ -370,7 +387,8 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         setPurging(null);
         setActionError(null);
         try {
-            await withSecrecy(() => api.send('projects.columnPurge', { columnId: column.id }));
+            const held = cards.filter((c) => c.columnId === column.id && !c.archived).length;
+            await purgeColumnCards(project, column, held);
             invalidate('projects.board', 'projects.list');
             void reload();
         } catch (e) {
@@ -382,7 +400,7 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         if (!cardDialog?.card) return;
         setBusy(true);
         try {
-            await withSecrecy(() => api.send('projects.cardArchive', { cardId: cardDialog.card!.id }));
+            await setCardArchived(project, cardDialog.card, true);
             invalidate('projects.board', 'projects.list');
             setCardDialog(null);
         } catch (e) {
@@ -397,21 +415,11 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         setBusy(true);
         setDialogError(null);
         try {
-            await withSecrecy(() =>
-                columnDialog.column
-                    ? api.send('projects.columnUpdate', {
-                          columnId: columnDialog.column.id,
-                          name: result.name,
-                          countsAsDone: result.countsAsDone,
-                          wipLimit: result.wipLimit
-                      })
-                    : api.send('projects.columnAdd', {
-                          projectId: project.id,
-                          name: result.name,
-                          countsAsDone: result.countsAsDone,
-                          wipLimit: result.wipLimit
-                      })
-            );
+            await saveColumn(project, columnDialog.column, {
+                name: result.name,
+                countsAsDone: result.countsAsDone,
+                wipLimit: result.wipLimit
+            });
             invalidate('projects.board', 'projects.list');
             setColumnDialog(null);
         } catch (e) {
@@ -426,7 +434,8 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         setBusy(true);
         setDialogError(null);
         try {
-            await api.send('projects.columnRemove', { columnId: columnDialog.column.id });
+            const { id } = columnDialog.column;
+            await withSecrecy(() => api.send('projects.columnRemove', { columnId: id }));
             invalidate('projects.board', 'projects.list');
             setColumnDialog(null);
         } catch (e) {
@@ -443,14 +452,7 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         setBusy(true);
         setDialogError(null);
         try {
-            await withSecrecy(() =>
-                milestoneDialog.milestone
-                    ? api.send('projects.milestoneUpdate', {
-                          milestoneId: milestoneDialog.milestone.id,
-                          milestone: draft
-                      })
-                    : api.send('projects.milestoneAdd', { projectId: project.id, milestone: draft })
-            );
+            await saveMilestone(project, milestoneDialog.milestone, draft);
             invalidate('projects.board');
             setMilestoneDialog(null);
         } catch (e) {
@@ -465,17 +467,12 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
         setActionError(null);
         setMilestones((prev) => prev.map((m) => (m.id === milestone.id ? { ...m, dueDate } : m)));
         try {
-            await withSecrecy(() =>
-                api.send('projects.milestoneUpdate', {
-                    milestoneId: milestone.id,
-                    milestone: {
-                        name: milestone.name,
-                        description: milestone.description,
-                        color: milestone.color,
-                        dueDate
-                    }
-                })
-            );
+            await saveMilestone(project, milestone, {
+                name: milestone.name,
+                description: milestone.description,
+                color: milestone.color,
+                dueDate
+            });
             invalidate('projects.board');
         } catch (e) {
             setActionError(errorNote(e, 'Le déplacement du jalon a échoué.'));
@@ -486,11 +483,8 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
     const setMilestoneReached = async (reached: boolean) => {
         if (!milestoneDialog?.milestone) return;
         try {
-            const res = await api.send('projects.milestoneSetReached', {
-                milestoneId: milestoneDialog.milestone.id,
-                reached
-            });
-            setMilestoneDialog({ milestone: res.milestone });
+            const milestone = await markMilestoneReached(project, milestoneDialog.milestone, reached);
+            setMilestoneDialog({ milestone });
             invalidate('projects.board');
         } catch (e) {
             setDialogError(errorNote(e, 'La mise à jour a échoué.'));
@@ -769,6 +763,7 @@ export function ProjectDetail({ project, members, meUserId, onBack }: ProjectDet
 
             <CardDialog
                 open={cardDialog !== null}
+                confidential={project.securityTier === 'guarded'}
                 card={cardDialog?.card ?? null}
                 focus={cardDialog?.focus}
                 dates={cardDialog?.dates}

@@ -6,6 +6,7 @@ import {
     ErrorNote,
     fileToSquareDataUrl,
     SearchSelect,
+    Term,
     TextInput,
     useSecrecy,
     type ErrorNoteInput,
@@ -54,14 +55,14 @@ const EMPTY: ProjectDraft = {
 
 const TIER_OPTIONS: readonly SearchSelectOption<ProjectSecurityTier>[] = [
     { value: 'open', label: 'Standard : chiffré, ouvert sans mot de passe' },
-    { value: 'guarded', label: 'Confidentiel : demande votre mot de passe' }
+    { value: 'guarded', label: 'Confidentiel : chiffré dans votre navigateur' }
 ];
 
 /**
  * Créer un projet. Rien d'autre : une fois né, un projet se règle dans l'onglet
  * Général de sa fiche, comme tout élément. Le niveau de confidentialité ne se
- * choisit qu'ici : le basculer ensuite re-chiffre tout l'arbre, c'est une
- * action à part entière.
+ * choisit qu'ici, une fois pour toutes : un projet confidentiel est scellé par
+ * ce navigateur dès sa création.
  *
  * `holdSecrecy` parce que le formulaire écrit de la donnée chiffrée : une
  * saisie longue ne doit pas tomber sur la re-validation.
@@ -69,8 +70,9 @@ const TIER_OPTIONS: readonly SearchSelectOption<ProjectSecurityTier>[] = [
 export function ProjectDialog({ open, allowGuarded, busy, error, onClose, onSubmit }: ProjectDialogProps) {
     const [draft, setDraft] = useState<ProjectDraft>(EMPTY);
     const [tier, setTier] = useState<ProjectSecurityTier>('open');
-    // Sans chiffrement par mot de passe, un projet « confidentiel » s'ouvrirait
-    // sans saisie et resterait lisible par le serveur : le choix s'explique.
+    // Sans chiffrement par mot de passe, le serveur garde une copie des clés du
+    // navigateur : un projet « confidentiel » lui resterait lisible, le choix
+    // s'explique au lieu de s'offrir.
     const passwordEncryption = useSecrecy().enabled;
     const [tagKind, setTagKind] = useState<ProjectTag['kind']>('tech');
     const [tagLabel, setTagLabel] = useState('');
@@ -278,8 +280,10 @@ export function ProjectDialog({ open, allowGuarded, busy, error, onClose, onSubm
                             aria-label='Confidentialité'
                         />
                         <span className={styles.hint}>
-                            Un projet confidentiel ne peut pas être synchronisé avec un dépôt git ni déclencher un
-                            déploiement : ces tâches tournent sans session.
+                            Un projet confidentiel est <Term id='browserEncryption'>chiffré dans votre navigateur</Term>{' '}
+                            : le serveur ne peut pas le lire. Il ne peut donc ni se synchroniser avec un dépôt git, ni
+                            déclencher un déploiement, ni avoir de page publique. Ce choix se fait à la création, et ne
+                            se change pas ensuite.
                         </span>
                     </label>
                 )}
@@ -287,8 +291,8 @@ export function ProjectDialog({ open, allowGuarded, busy, error, onClose, onSubm
                     <div className={styles.field}>
                         <span className={styles.label}>Confidentialité</span>
                         <span className={styles.hint}>
-                            Un projet confidentiel est verrouillé par votre mot de passe : activez d’abord le
-                            chiffrement par mot de passe, dans Sécurité.
+                            Un projet confidentiel est chiffré dans votre navigateur, avec des clés que votre mot de
+                            passe ouvre : activez d’abord le chiffrement par mot de passe, dans Sécurité.
                         </span>
                     </div>
                 )}

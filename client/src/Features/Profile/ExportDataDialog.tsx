@@ -180,15 +180,15 @@ export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
                             <p className={styles.hint}>
                                 Un second fichier vient d’être enregistré à côté de l’archive : ce que le serveur ne
                                 sait pas lire, parce que votre navigateur le chiffre (votre coffre de mots de passe, vos
-                                notes privées, vos signatures gardées). Votre navigateur l’a ouvert et écrit lui-même,
-                                en clair. Gardez les deux ensemble.
+                                notes privées, vos projets confidentiels, vos signatures gardées). Votre navigateur l’a
+                                ouvert et écrit lui-même, en clair. Gardez les deux ensemble.
                             </p>
                         )}
                         {companion === 'failed' && (
                             <p className={styles.exportWarning}>
                                 Le second fichier n’a pas pu être écrit : l’archive ne contient pas ce que votre
-                                navigateur chiffre (votre coffre de mots de passe, vos notes privées, vos signatures
-                                gardées). Relancez l’export pour l’obtenir.
+                                navigateur chiffre (votre coffre de mots de passe, vos notes privées, vos projets
+                                confidentiels, vos signatures gardées). Relancez l’export pour l’obtenir.
                             </p>
                         )}
                     </>
@@ -236,8 +236,9 @@ export function ExportDataDialog({ open, onClose }: ExportDataDialogProps) {
                             </p>
                         )}
                         <p className={styles.exportWarning}>
-                            Ce que vous téléchargez contient en clair les mots de passe du coffre et vos notes privées.
-                            Gardez-le en lieu sûr, et supprimez-le quand vous n’en avez plus besoin.
+                            Ce que vous téléchargez contient en clair les mots de passe du coffre, vos notes privées et
+                            vos projets confidentiels. Gardez-le en lieu sûr, et supprimez-le quand vous n’en avez plus
+                            besoin.
                         </p>
                         <label className={styles.field}>
                             <span className={styles.fieldLabel}>Votre mot de passe, pour confirmer</span>
