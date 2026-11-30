@@ -259,7 +259,7 @@ Le propriétaire ne quitte pas son espace et seul lui le supprime
 ### Le modèle
 
 - **Espace personnel** → les deux DEK du compte. Si le chiffrement par mot de
-  passe est actif, la DEK gardée est emballée par ce mot de passe : le serveur
+  passe est actif, la DEK de session est emballée par ce mot de passe : le serveur
   ne lit cet étage que session déverrouillée. La DEK ouverte reste emballée par
   la clé serveur.
 - **Espace partagé** → sa propre clé (WDK, table `workspace_secret_keys`),
@@ -281,14 +281,21 @@ secret partagé entre eux.
 
 L'app distingue l'étage de session (`ctx.secure`) de l'étage ouvert
 (`ctx.secure.open`) ; un module choisit par `ctx.cipher('session')` ou
-`ctx.cipher('server')`. Les notes et Uptime écrivent dans l'étage ouvert, Mots
-de passe dans l'étage de session. Dans un espace partagé la distinction disparaît :
-la WDK sert les deux.
+`ctx.cipher('server')`. Les notes ordinaires et Uptime écrivent dans l'étage
+ouvert, une boîte mail protégée dans l'étage de session. Dans un espace partagé
+la distinction disparaît : la WDK sert les deux.
+
+Un troisième étage ne passe par aucune de ces clés : ce que le navigateur
+scelle lui-même (le coffre, les notes privées, les projets confidentiels), sous
+des clés à part (`user_client_keys` pour un compte, `workspace_client_keys`
+pour un espace partagé, où le serveur en garde une copie). Voir
+[SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur).
 
 ### Un seul palier en espace partagé
 
-Dans un espace partagé, un palier de session annoncerait une protection qu'il ne
-donne pas : les deux étages y lisent la même clé, et une note privée, un compte
+Dans un espace partagé, un palier protégé annoncerait une protection qu'il ne
+donne pas : les deux étages du serveur y lisent la même clé, l'étage navigateur
+y est sous une clé que tous les membres reçoivent, et une note privée, un compte
 mail protégé ou un projet confidentiel seraient lisibles par tout membre ayant la
 lecture de la fonctionnalité. **Le serveur le refuse**, avec le même message
 dans les trois cas (« … n'existe que dans votre espace personnel ») :

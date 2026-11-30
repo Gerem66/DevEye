@@ -32,7 +32,7 @@ figure dans le tableau ci-dessous.
 
 | Où                                                             | Étiquette         | Contexte                            | Quoi                                                                                                  |
 | -------------------------------------------------------------- | ----------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `user_secret_keys.dek_wrapped` (lignes `wrap_mode = 'server'`) | `user-dek`        | `user_secret_keys:dek:<id>`         | la DEK gardée d'un compte dont le chiffrement par mot de passe est OFF                                |
+| `user_secret_keys.dek_wrapped` (lignes `wrap_mode = 'server'`) | `user-dek`        | `user_secret_keys:dek:<id>`         | la DEK de session d'un compte dont le chiffrement par mot de passe est OFF                            |
 | `user_secret_keys.open_dek_wrapped`                            | `user-open-dek`   | `user_secret_keys:open_dek:<id>`    | la DEK ouverte de chaque compte                                                                       |
 | `workspace_secret_keys.dek_wrapped`                            | `workspace-dek`   | `workspace_secret_keys:dek:<id>`    | la WDK de chaque espace partagé                                                                       |
 | `user_client_keys.escrow`                                      | `client-key`      | `user_client_keys:escrow:<id>`      | la clé du navigateur d'un compte dont le chiffrement par mot de passe est OFF                         |

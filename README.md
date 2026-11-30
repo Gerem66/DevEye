@@ -17,8 +17,10 @@ agent installé sur vos machines peut lui remonter leur état.
   [`@deveye/types`](https://github.com/Gerem66/DevEye-Types)
 
 **Chiffré au repos, avec une clé par utilisateur.** Activez le chiffrement par
-mot de passe et ce que vous protégez devient illisible dans la base de données
-et tant que votre session est verrouillée : voir
+mot de passe : votre coffre de mots de passe, vos notes privées et vos projets
+confidentiels sont alors chiffrés dans votre navigateur, et le serveur ne peut
+pas les lire. Le reste de ce que vous protégez devient illisible dans la base
+de données et tant que votre session est verrouillée. Voir
 [Docs/SECURITY_MODEL.md](./Docs/SECURITY_MODEL.md) pour ce que chaque étage
 garantit, et ce qu'un serveur en marche lit toujours.
 

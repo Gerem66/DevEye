@@ -29,8 +29,9 @@ fonctionnalité, un élément ne bouge pas, et l'écran ne le propose pas. Voir 
 ## 2. Ce que ça coûte, et qu'il faut assumer
 
 Seule la clé de l'étage **ouvert** est résoluble par le serveur seul (elle est
-toujours emballée par la clé serveur). Un élément de l'étage de session ne peut donc
-pas être projeté : ce n'est pas une prudence, c'est une impossibilité mécanique.
+toujours emballée par la clé serveur). Un élément de l'étage de session ou de
+l'étage navigateur ne peut donc pas être projeté : ce n'est pas une prudence,
+c'est une impossibilité mécanique.
 
 Le registre (`src/domain/featureRegistry.ts` de `@deveye/types`) et le manifest
 de chaque module portent la règle dans `shareTier` :
@@ -43,7 +44,7 @@ de chaque module portent la règle dans `shareTier` :
 
 Deux `never` méritent leur justification :
 
-- **Mots de passe** vivent toujours à l'étage de session. Le serveur sait les lire
+- **Mots de passe** vivent toujours à l'étage navigateur. Le serveur sait les lire
   quand le chiffrement par mot de passe est éteint, mais un partage dont la
   survie dépend d'un réglage de sécurité qu'on encourage n'est pas un partage.
 - **CloudSync** range ses contenus dans un magasin de blobs, chiffrés par la BMK
@@ -326,8 +327,7 @@ Deux moitiés, et la frontière est le tout :
 Les deux dans **une transaction** (`ctx.db.transaction`), sans quoi un arbre à
 moitié converti serait définitivement illisible, et rien ne pourrait le
 détecter : un blob chiffré est indistinguable d'un autre. La conversion lit et
-rescelle tout **avant la moindre écriture**, sur le modèle de
-`reencryptProjectTree` (Projets).
+rescelle tout **avant la moindre écriture**.
 
 Les **liaisons ne suivent pas** : un projet relie ce que son espace voit, chez
 lui ou projeté, et une liaison vers un élément qui n'y est plus visible est

@@ -38,8 +38,7 @@ un navigateur qui ne connaît pas DevEye. Seul l'étage ouvert du chiffrement
 chiffre l'est à cet étage. Conséquences :
 
 - rien ici ne demande jamais de mot de passe ;
-- **un projet confidentiel ne peut pas suivre de site**, et le passer en
-  confidentiel délie les siens (les sites, eux, survivent).
+- **un projet confidentiel ne peut pas suivre de site**.
 
 ### 1.3 Une statistique est un `GROUP BY`, donc rien de ce qu'on agrège n'est chiffré
 

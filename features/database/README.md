@@ -94,8 +94,7 @@ assumées :
 - la liste, le nom et les liens de projet se lisent sans mot de passe ;
 - le relevé périodique lit tout sans session, ce qui est exactement ce dont il a
   besoin ;
-- **un projet confidentiel ne peut pas lier de base**, et passer un projet en
-  confidentiel délie les siennes (les bases, elles, survivent).
+- **un projet confidentiel ne peut pas lier de base**.
 
 Ses deux secrets suivent `security_tier`. **Ouverte** (le défaut), ils sont sous
 la même clé que le reste. **Protégée par mot de passe** (`guarded`), ils passent

@@ -34,10 +34,8 @@ mot de passe, et le service de fond, qui tourne sans session, lit tout ce dont
 il a besoin.
 
 Corollaire : **un projet confidentiel n'a pas de dépôt.** `projects.repoLink`
-le refuse, et passer un projet en confidentiel retire ses liaisons
-(`projects.setSecurityTier`, qui l'inscrit dans la frise). La liaison est une
-ligne en clair : rattacher un projet confidentiel à un dépôt nommé montrerait ce
-que le palier est censé cacher.
+le refuse. La liaison est une ligne en clair : rattacher un projet confidentiel
+à un dépôt nommé montrerait ce que le palier est censé cacher.
 
 ### Ce qui doit être unique ne peut pas être chiffré
 

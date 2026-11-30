@@ -61,8 +61,7 @@ le module chiffre l'est donc à l'étage ouvert, clés privées comprises
 ([Docs/SECURITY_MODEL.md](../../Docs/SECURITY_MODEL.md), § Stores). Ce qui
 reste en clair est ce qu'on agrège (téléchargements, notes, taux, revenus par
 jour et par devise, note de chaque avis) et ce qui pilote la synchronisation.
-Conséquence : **un projet confidentiel ne relie pas d'app**, et passer un projet
-en confidentiel délie les siennes.
+Conséquence : **un projet confidentiel ne relie pas d'app**.
 
 ### 1.4 Les droits
 

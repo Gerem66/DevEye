@@ -43,13 +43,14 @@ celui de ce qui n'est pas chiffré dans [Ce qui reste en clair](#ce-qui-reste-en
 
 ## Chiffrement par enveloppe ("envelope encryption")
 
-Système central de chiffrement des données de features (notes, mots de passe…).
-Implémenté par `src/Services/SecretKeyService.ts` + `src/Services/SecureStore.ts`,
+Système central de chiffrement de ce que le serveur chiffre lui-même (notes,
+messages, identifiants…). Ce que le navigateur scelle a ses propres clés (voir
+[Les clés du navigateur](#les-clés-du-navigateur)). Implémenté par `src/Services/SecretKeyService.ts` + `src/Services/SecureStore.ts`,
 décrit côté types dans `src/domain/secrecy.ts` de `@deveye/types`.
 
 - Chaque utilisateur possède une **DEK** (Data Encryption Key) aléatoire de 32
   octets, unique par user, créée à la première écriture chiffrée (`ensureRow`).
-- La DEK chiffre **toutes** les données de features en **AES-256-GCM**.
+- La DEK chiffre les données de features du serveur en **AES-256-GCM**.
 - La DEK n'est **jamais** stockée en clair. Elle est _emballée_ (wrapped) selon
   le `wrap_mode` de la ligne `user_secret_keys` :
     - **`server`** → emballée par la clé serveur (dérivée de l'env). C'est le cas
@@ -112,7 +113,7 @@ autre, et recopié sur la ligne d'un autre compte il ne s'ouvre pas non plus :
 une écriture partielle en base ne permet plus de substituer une clé à une autre.
 Détail et procédure de passage dans [KEY_ROTATION.md](./KEY_ROTATION.md).
 
-### Les deux étages du serveur : DEK « gardée » et DEK « ouverte »
+### Les deux étages du serveur : DEK de session et DEK ouverte
 
 Chaque contexte expose **deux** codecs (`Cipher`), chacun adossé à une clé
 différente : c'est le choix du codec qui fait le contrôle d'accès. Un troisième
@@ -147,7 +148,9 @@ verrouiller cet étage. Elle sert aux données qu'une feature doit pouvoir servi
 sans le moindre prompt tout en restant chiffrées au repos, au prix assumé que
 le serveur vivant peut les lire (même garantie que la BMK CloudSync).
 
-Par défaut une feature écrit dans l'étage de session ; `open` est un choix explicite.
+En natif, `ctx.secure` écrit dans l'étage de session et `ctx.secure.open` est un
+choix explicite. Dans un module c'est l'inverse : `ctx.cipher()` est l'étage
+ouvert, et l'étage de session se demande (`ctx.cipher('session')`).
 
 ## "Chiffrement par mot de passe" (la feature UI)
 
@@ -282,6 +285,12 @@ Limites à connaître :
   lui faire remettre ses clés : cet étage protège d'une base volée, d'une
   sauvegarde et d'un serveur honnête mais curieux, pas d'un serveur qui
   attaque activement ses utilisateurs.
+- Un compte d'avant la connexion par clé a envoyé son mot de passe au serveur
+  à chaque connexion et à chaque déverrouillage, puis une dernière fois quand
+  il est passé à la clé (voir « Authentification »). Le serveur ne l'a jamais
+  gardé, mais un serveur compromis à ce moment-là aurait pu le lire : qui veut
+  la garantie entière change de mot de passe une fois son compte passé à la
+  clé.
 
 ## L'étage navigateur
 
@@ -357,7 +366,10 @@ Limites à connaître, en plus de celles des clés du navigateur :
 - Une cellule dont la clé est perdue reste en base, illisible pour tout le
   monde : l'écran en donne le nombre.
 - Le serveur ne vérifie plus ce qu'une cellule contient : la forme d'une entrée
-  est contrôlée par le navigateur qui l'ouvre.
+  est contrôlée par le navigateur qui l'ouvre. Il ne vérifie pas non plus ce
+  que le navigateur calcule à sa place, comme l'horodatage des sous-tâches et
+  les lignes d'historique d'un projet confidentiel : un navigateur modifié n'y
+  trompe que son propre compte.
 
 ## La DEK prêtée à une exportation
 
@@ -848,7 +860,7 @@ et un téléchargement depuis le navigateur sans le code. Code perdu : les
 appareils gardent la clé et les fichiers ; seuls le navigateur et l'ajout
 d'un nouvel appareil deviennent impossibles.
 
-**Pourquoi pas la DEK personnelle** : la DEK gardée est liée à une session
+**Pourquoi pas la DEK personnelle** : la DEK de session est liée à une session
 WebSocket vivante (fenêtre glissante, de 60 s par défaut, effacée à la fermeture de la
 socket, jamais persistée) et le code la déclare structurellement inatteignable
 sans session. Or une session CloudSync est pilotée par l'agent, sans aucune
@@ -1294,10 +1306,12 @@ ne le sont pas encore.
 
 L'interface a ses tests de composants, joués sans navigateur contre un serveur
 de théâtre qui ne remplace que la socket : le reste du client tourne pour de
-vrai. Deux composants en ont aujourd'hui, l'invite du mot de passe (il ne part
-qu'une fois, et s'efface du champ sur tout échec) et la fenêtre d'appairage
-d'un appareil (la commande à copier ne donne aucun droit sans un geste, et
-porte exactement ceux qui sont cochés). Les autres sont nommés dans
+vrai. Une quinzaine de composants en ont aujourd'hui, dont l'invite du mot de
+passe (seule la clé de session part, une fois, et le mot de passe s'efface du
+champ sur tout échec), la fenêtre
+d'appairage d'un appareil (la commande à copier ne donne aucun droit sans un
+geste, et porte exactement ceux qui sont cochés), le coffre et les notes. Les
+autres sont nommés dans
 `client/ui-tests.json`, une liste qui ne peut que raccourcir.
 
 Ces contrôles sont écrits et tenus par le projet lui-même. Aucun tiers n'a

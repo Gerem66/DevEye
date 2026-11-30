@@ -34,8 +34,7 @@ l'espace, à l'étage ouvert. La feature ne demande **jamais** de mot de passe, 
 le suivi de fond, qui tourne sans session, lit tout ce dont il a besoin.
 
 Corollaire : **un projet confidentiel n'a pas de déploiement.**
-`projects.deployLink` le refuse, et passer un projet en confidentiel retire ses
-liaisons, avec un événement de frise.
+`projects.deployLink` le refuse.
 
 ### Le droit de déployer est un droit à part
 

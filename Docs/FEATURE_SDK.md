@@ -664,7 +664,8 @@ module externe partage sous les mêmes règles qu'un module in-repo (Hébergemen
 est `'open'`).
 
 Les trois `'perItem'` (Notes, Mail, Projets) répondent par `items.shareable` :
-un élément sous l'étage de session ne se projette pas, et le refus le dit. `move`
+un élément sous l'étage de session ou sous l'étage navigateur ne se projette
+pas, et le refus le dit. `move`
 est l'unique opération qui rechiffre (`plan` puis `apply` dans la transaction
 de l'app, `resealCells` du SDK) ; son absence est la réponse sûre, pas un
 oubli. `copy` décrit l'élément par un arbre (`ItemTree`, `movableCellsOf` pour

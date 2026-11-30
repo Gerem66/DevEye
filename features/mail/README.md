@@ -17,7 +17,7 @@ Documents voisins : [Docs/SECURITY_MODEL.md](../../Docs/SECURITY_MODEL.md) (les 
 ## 1. Le principe : deux paliers, choisis par compte
 
 C'est ce qui distingue Mail de tout le reste. Uptime est toujours à l'étage
-ouvert, Mots de passe toujours à l'étage de session ; une **boîte mail choisit son
+ouvert, Mots de passe toujours à l'étage navigateur ; une **boîte mail choisit son
 palier** (`mail_accounts.security_tier`, une colonne en clair) :
 
 - **`open`** : identifiants, libellé, adresse, noms de dossiers et enveloppes

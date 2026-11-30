@@ -28,7 +28,7 @@ celle qui existe au lieu d'en écrire une.
   chaque action » redonne son mot de passe à chacune. Ce qui se relit sur le
   geste de quelqu'un d'autre prend `peekClientCipher()`, qui ne demande jamais
   rien.
-- Rôle : déverrouille la **DEK gardée** de la session quand « Chiffrement par
+- Rôle : déverrouille la **DEK de session** quand « Chiffrement par
   mot de passe » est actif (le `SecureStore` est verrouillé).
 - Portée : la session (DEK en cache côté serveur, fenêtre de grâce glissante ;
   voir `client/src/stores/secrecy.ts` et
@@ -51,8 +51,9 @@ celle qui existe au lieu d'en écrire une.
   (plusieurs appels concurrents partagent la même invite).
 
 Il n'y a pas de mot de passe par espace : la protection réelle est le
-chiffrement de l'étage de session, dans l'espace personnel d'un compte qui a activé
-le chiffrement par mot de passe. Un espace partagé se lit sans invite.
+chiffrement de l'étage de session et de l'étage navigateur, dans l'espace
+personnel d'un compte qui a activé le chiffrement par mot de passe. Un espace
+partagé se lit sans invite.
 
 ## 1 bis. `RemoteLogin` : connexion à une instance distante
 
@@ -197,8 +198,8 @@ mail) suivent eux le contrat du composant `client/src/Components/Popup` :
 `OpenPopup(id, input)` (résout à la fermeture) / `ClosePopup(id, result)`.
 
 Même réutilisation partout ailleurs : une boîte mail à l'étage de session passe
-par `withSecrecy()`, une note privée par `clientCipher()`, et donc toutes deux
-par l'invite n°1. Il n'existe aucune autre invite de mot de passe dans l'app,
+par `withSecrecy()`, une note privée ou un projet confidentiel par
+`clientCipher()`, et donc tous par l'invite n°1. Il n'existe aucune autre invite de mot de passe dans l'app,
 hors des gestes de compte (n° 1 ter, mise en place de la 2FA dans Sécurité).
 
 ## Modèle de sécurité global
