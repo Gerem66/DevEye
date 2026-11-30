@@ -1,0 +1,38 @@
+.root {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-xs);
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.title {
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+}
+
+/* Vingt caractères qu'on lit à voix haute ou qu'on compare à l'œil : espacés, à chasse fixe. */
+.fingerprint {
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--text-primary);
+    user-select: all;
+}
+
+.state {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+}
+
+.root[data-status='verified'] .state {
+    color: var(--success);
+}
+
+.warning {
+    margin: 0;
+    color: var(--danger);
+}

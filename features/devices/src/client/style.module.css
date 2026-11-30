@@ -869,6 +869,11 @@
     color: var(--text-muted);
     font-style: italic;
 }
+/* Dans une rangée, la valeur se cale à droite : le bloc de la clé aussi. */
+.agentKey {
+    align-items: flex-end;
+    font-weight: 400;
+}
 
 /* Update-available version in the « Agent » popup: accent text + leading glyph. */
 .agentVersionWarn {

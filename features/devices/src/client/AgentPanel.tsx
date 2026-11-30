@@ -1,4 +1,4 @@
-import { ErrorNote, useCurrentUser } from 'deveye-sdk-client';
+import { DeviceKeyCheck, ErrorNote, Term, useCurrentUser } from 'deveye-sdk-client';
 import type { AgentServiceScope, DeviceReport } from '@deveye/types';
 
 import type { FleetDevice } from '../contracts/commands';
@@ -47,7 +47,7 @@ interface AgentAction {
     busy?: boolean;
 }
 
-function Row({ label, value }: { label: string; value: React.ReactNode }) {
+function Row({ label, value }: { label: React.ReactNode; value: React.ReactNode }) {
     return (
         <div className={styles.hwRow}>
             <dt>{label}</dt>
@@ -286,6 +286,17 @@ export function AgentPanel({
                             }
                         />
                         <Row label='Transport' value={agent.insecureTransport ? 'en clair (http)' : 'chiffré (TLS)'} />
+                        <Row
+                            label={<Term id='deviceKey'>Clé de la machine</Term>}
+                            value={
+                                <DeviceKeyCheck
+                                    deviceId={device.id}
+                                    title={false}
+                                    className={styles.agentKey}
+                                    fallback='aucune (agent à mettre à jour)'
+                                />
+                            }
+                        />
                         <Row
                             label='Politique locale'
                             value={

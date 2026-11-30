@@ -360,6 +360,14 @@ Statuts (`devices.status`) : `pending`, `active`, `pending_deletion`,
   (`device.keyChanged`) et prévient les modules (`onDeviceKeyChanged`) : ce
   qui était scellé pour l'ancienne est perdu. Un agent qui n'en annonce pas
   laisse celle qui est rangée.
+- **Son empreinte** : vingt caractères, que le navigateur calcule sur la clé
+  qu'il reçoit et que l'agent affiche de son côté (`deveye-agent status`, et à
+  la liaison). Le bloc « État » du panneau Agent la montre par le composant du
+  SDK `DeviceKeyCheck`, avec ce que ce navigateur a retenu : à comparer,
+  comparée, ou changée. La mémoire est dans le navigateur
+  (`client/src/agentChannel/pins.ts`), pas au serveur, dont l'empreinte
+  protège. Quand une clé est rangée, l'espace est prévenu (`devices`) : une
+  fiche ouverte la relit.
 - **En attente** : la socket refuse l'agent avec le code `4001`
   (`AGENT_CLOSE_PENDING_APPROVAL`), qui lui dit de réessayer toutes les 30 s.
   Ni config, ni hooks de modules, ni ordres, ni binaire d'auto-mise à jour. Un

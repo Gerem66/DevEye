@@ -1,6 +1,7 @@
 import { AGENT_HELLO, isNewerVersion } from '@deveye/types';
 
 import { appVersion } from '@/version';
+import { notifyDeviceWorkspaces } from '../presence';
 import { ack, type AgentSession, type PayloadOf } from './session';
 
 /**
@@ -18,6 +19,8 @@ async function keepDeviceKey(s: AgentSession, announced: string | undefined): Pr
     const held = (await s.db.devices.findById(s.device.id))?.device_key ?? null;
     if (held === announced) return;
     await s.db.devices.setDeviceKey(s.device.id, announced);
+    // L'écran qui montre cette clé la relit : une clé changée s'y voit aussitôt.
+    await notifyDeviceWorkspaces(s.db, s.live, s.device.id);
     if (held === null) return;
     s.audit.record({
         source: 'agent',

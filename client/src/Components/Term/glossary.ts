@@ -25,6 +25,14 @@ export const GLOSSARY = {
             'Sans code de récupération, un mot de passe oublié rend ces données définitivement illisibles.'
         ]
     },
+    deviceKey: {
+        title: 'Clé de la machine',
+        body: [
+            'Chaque machine reliée à DevEye possède une clé qui ne la quitte jamais. Ce qui est chiffré pour elle, comme la clé d’un partage CloudSync chiffré, ne s’ouvre que là-bas.',
+            'Les vingt caractères affichés ici résument cette clé. Sur la machine, la commande « deveye-agent status » affiche les mêmes à la ligne « Device key ». S’ils sont identiques, vous parlez bien à cette machine : cliquez « J’ai comparé sur la machine ». Ce navigateur s’en souviendra, et vous préviendra si la clé change.',
+            'Une clé qui change est normale après une réinstallation de l’agent. Sans cela, quelqu’un peut se faire passer pour la machine : comparez avant de lui confier quoi que ce soit.'
+        ]
+    },
     encryption: {
         title: 'Chiffrement',
         body: [

@@ -187,6 +187,12 @@ pub async fn link(code: &str, options: &LinkOptions, autostart: bool, moving: bo
         "  Remote control allowed: {}. `deveye-agent policy` changes it.",
         describe(&config.policy)
     );
+    if let Some(key) = crate::device_key::DeviceKey::load(&Config::device_key_path()) {
+        println!(
+            "  Device key: {}. DevEye shows it on this machine's Agent tab: compare the two.",
+            key.fingerprint()
+        );
+    }
 
     if autostart {
         return start_service(system);

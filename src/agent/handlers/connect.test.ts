@@ -16,9 +16,10 @@ const KEY_A = `${'A'.repeat(43)}=`;
 const KEY_B = `${'B'.repeat(43)}=`;
 
 function session(held: string | null) {
-    const row = { id: DEVICE, name: 'Portable', device_key: held } as DeviceRow;
+    const row = { id: DEVICE, name: 'Portable', workspace_id: 7, device_key: held } as DeviceRow;
     const audits: string[] = [];
     const changed: string[] = [];
+    const notified: number[] = [];
     const s = {
         socket: { send: () => undefined },
         db: {
@@ -36,6 +37,7 @@ function session(held: string | null) {
                 changed.push(deviceId);
             }
         },
+        live: { changed: (workspaceId: number) => notified.push(workspaceId) },
         audit: { record: (line: { action: string }) => audits.push(line.action) },
         logger: { warn: () => undefined, info: () => undefined },
         ownerId: 1,
@@ -44,15 +46,16 @@ function session(held: string | null) {
         device: { ...row }
     } as unknown as AgentSession;
     const hello = (deviceKey?: string) => handleHello(s, { agentVersion: '99.0.0', deviceKey });
-    return { row, audits, changed, hello };
+    return { row, audits, changed, notified, hello };
 }
 
 describe('agent.hello : la clé de l’appareil', () => {
-    it('range la première clé sans bruit', async () => {
+    it('range la première clé sans bruit, et prévient les écrans de l’espace', async () => {
         const s = session(null);
         await s.hello(KEY_A);
         assert.equal(s.row.device_key, KEY_A);
         assert.deepEqual([s.audits, s.changed], [[], []]);
+        assert.deepEqual(s.notified, [7]);
     });
 
     it('laisse la clé rangée quand l’agent n’en annonce pas, ou annonce la même', async () => {
@@ -60,7 +63,7 @@ describe('agent.hello : la clé de l’appareil', () => {
         await s.hello();
         await s.hello(KEY_A);
         assert.equal(s.row.device_key, KEY_A);
-        assert.deepEqual([s.audits, s.changed], [[], []]);
+        assert.deepEqual([s.audits, s.changed, s.notified], [[], [], []]);
     });
 
     it('une autre clé remplace la première, entre au journal et prévient les modules, une fois', async () => {

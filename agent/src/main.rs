@@ -638,6 +638,13 @@ fn status() {
         "Device id",
         c.device_id.as_deref().unwrap_or("(not enrolled)"),
     );
+    // What DevEye shows for this machine: the two must read the same.
+    status_row(
+        "Device key",
+        &device_key::DeviceKey::load(&Config::device_key_path())
+            .map(|key| key.fingerprint())
+            .unwrap_or_else(|| "(none yet)".to_string()),
+    );
 
     println!();
     status_section("Agent");

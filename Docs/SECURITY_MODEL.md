@@ -834,9 +834,20 @@ Le clair existe déjà sur les appareils : ce sont eux qui tiennent la clé.
 - Une clé qui en remplace une autre (agent réinstallé, fichier perdu) entre au
   journal d'audit (`device.keyChanged`) et fait tomber ce qui était scellé
   pour l'ancienne. Le serveur ne peut pas vérifier d'où vient une clé : il
-  range celle que l'agent authentifié lui annonce. Un serveur malveillant
-  pourrait en présenter une autre au navigateur, qui n'a aucun moyen de s'en
-  apercevoir.
+  range celle que l'agent authentifié lui annonce, et un serveur malveillant
+  pourrait en présenter une autre au navigateur.
+- D'où l'**empreinte** : les 100 premiers bits de SHA-256 sur un libellé et la
+  clé, en vingt caractères. Le navigateur la calcule sur les octets mêmes dont
+  il va se servir (`deviceKeyFingerprint`, `@deveye/types/crypto`), l'agent
+  affiche la sienne (`deveye-agent status`, ligne « Device key »), et les deux
+  doivent se lire pareil. Le navigateur retient la première clé vue pour
+  chaque machine (`client/src/agentChannel/pins.ts` : dans `localStorage`,
+  jamais au serveur), et « J'ai comparé sur la machine » la marque vérifiée.
+  Une clé qui n'est plus celle retenue s'affiche en alerte, et rien ne se
+  scelle pour elle tant que personne ne l'a confirmée (`trustedDeviceKey`).
+- Ce que l'empreinte ne couvre pas : la première clé, tant que personne ne
+  l'a comparée ; un autre navigateur, qui n'a rien retenu ; et un serveur qui
+  servirait un client modifié, à qui il ferait dire ce qu'il veut.
 - L'agent **nomme** chaque contenu par HMAC-SHA256 sous une clé dérivée du
   secret (plus de SHA-256 du clair, ni en base ni dans le bucket) et **scelle**
   lui-même chaque blob (DEVB v3 : nonce aléatoire par bloc, AAD liant le bloc

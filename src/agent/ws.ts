@@ -334,6 +334,7 @@ export async function registerAgentWS(
             socket,
             db,
             hub,
+            live,
             hooks,
             audit,
             logger: reqLogger,

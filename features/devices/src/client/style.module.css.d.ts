@@ -19,6 +19,7 @@ declare const styles: {
     readonly activityPulse: string;
     readonly agentGroupHead: string;
     readonly agentInfoLink: string;
+    readonly agentKey: string;
     readonly agentReason: string;
     readonly agentVersionWarn: string;
     readonly archived: string;

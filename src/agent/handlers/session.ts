@@ -4,6 +4,7 @@ import type { Logger } from 'pino';
 
 import type { FeatureAgentHooks } from '@deveye/types/sdk/server';
 import type { Database } from '@/db';
+import type { LiveHub } from '@/live/hub';
 import type { AuditLog } from '@/Services/AuditLog';
 import type { MonitorHub } from '../hub';
 
@@ -16,6 +17,7 @@ export interface AgentSession {
     socket: WebSocket;
     db: Database;
     hub: MonitorHub;
+    live: LiveHub;
     /**
      * Les hooks agent des modules installés (agrégat no-op par défaut) : les
      * handlers leur tendent ce qu'ils ont persisté, et n'évaluent rien.

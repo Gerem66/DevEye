@@ -50,7 +50,10 @@ window.HTMLElement.prototype.scrollTo = () => {};
 // Les globales du document remplacent celles de Node (`navigator`, `Event`…),
 // pour qu'un événement créé par un test soit de la famille de l'élément qui le
 // reçoit. Les minuteries restent celles de Node, que `node:test` sait simuler.
-const KEPT = /^(globalThis|window|self|top|parent|frames|console|crypto|performance|queueMicrotask|structuredClone)$/;
+// `atob` et `btoa` aussi : ceux de jsdom appellent la globale du même nom, donc
+// eux-mêmes une fois posés ici, et refusent alors toute chaîne.
+const KEPT =
+    /^(globalThis|window|self|top|parent|frames|console|crypto|performance|queueMicrotask|structuredClone|atob|btoa)$/;
 const TIMER = /^(set|clear)(Timeout|Interval|Immediate)$/;
 for (const key of Object.getOwnPropertyNames(window)) {
     if (KEPT.test(key) || TIMER.test(key) || key in Object.prototype) continue;
