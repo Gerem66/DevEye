@@ -100,6 +100,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 
 # Used by build.rs to read the version out of the root package.json.
 [dev-dependencies]
+# Another implementation of Noise, on other primitives than ours (RustCrypto
+# where the agent uses ring), to check the channel's handshake against.
+snow = { version = "0.10", features = ["risky-raw-split"] }
 tempfile = "3"
 
 [build-dependencies]

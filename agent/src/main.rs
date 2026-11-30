@@ -3,6 +3,7 @@
 
 mod archive;
 mod authlog;
+mod channel;
 mod commands;
 mod config;
 mod device_key;

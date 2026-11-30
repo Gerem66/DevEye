@@ -37,6 +37,7 @@
     "test:features": "DOTENV_CONFIG_PATH=.env.test NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./scripts/property-setup.mjs' tsx --test \"features/*/src/**/*.test.ts\"",
     "test:properties": "DOTENV_CONFIG_PATH=.env.test NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./scripts/property-setup.mjs' tsx --test \"src/**/*.property.test.ts\" \"scripts/lib/*.property.test.ts\" \"features/*/src/**/*.property.test.ts\"",
     "gen:db-schema": "tsx scripts/gen-db-schema.ts",
+    "gen:channel-vectors": "tsx scripts/gen-channel-vectors.ts",
     "check:queries": "tsx scripts/check-queries.ts",
     "gen:features": "tsx scripts/gen-features.ts",
     "gen:features:local": "tsx scripts/gen-features.ts --ensure-local",
