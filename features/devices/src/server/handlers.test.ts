@@ -101,6 +101,8 @@ function row(over: Partial<DeviceRow> & { id: string }): DeviceRow {
         paused_at: null,
         paused_until: null,
         sort_order: 0,
+        device_key: null,
+        device_key_at: null,
         ...over
     };
 }

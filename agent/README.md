@@ -571,9 +571,10 @@ A system service keeps it in its own folder instead (see
 Alongside it, when running: `agent.pid` (for `stop`/`status`), `agent.state`
 (the runtime facts `status` reports), `agent.pause` (while
 [paused](#pausing-the-agent)), `sync-<shareId>.index.json` (CloudSync
-scan caches), `sync-device.key` (this machine's X25519 private key, which opens
-the key of an end-to-end encrypted CloudSync share and never leaves the
-machine), for a per-user agent `status.json` (`status-<name>.json` for a named
+scan caches), `sync-device.key` (this machine's X25519 private key, created
+when it is linked: its public half is announced to the server, what is sealed
+for the device, such as the key of an end-to-end encrypted CloudSync share,
+opens with it, and it never leaves the machine), for a per-user agent `status.json` (`status-<name>.json` for a named
 instance: what the [tray icon](#notification-area-icon-tray) reads),
 `tray-hidden` and `tray.lock`,
 and, when detached, `agent.log`. See `agent.example.toml` for the file format,

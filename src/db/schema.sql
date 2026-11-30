@@ -439,6 +439,8 @@ CREATE TABLE `devices` (
   `agent_version` varchar(64) COLLATE utf8mb4_general_ci DEFAULT NULL,
   `agent_target` varchar(32) COLLATE utf8mb4_general_ci DEFAULT NULL,
   `sort_order` int NOT NULL DEFAULT '0',
+  `device_key` char(44) COLLATE utf8mb4_general_ci DEFAULT NULL,
+  `device_key_at` bigint DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uniq_workspace_fingerprint` (`workspace_id`,`fingerprint`),
   KEY `idx_devices_owner` (`owner_id`),

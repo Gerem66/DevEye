@@ -25,9 +25,10 @@ use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::Sender;
 use tracing::{debug, info, warn};
 
+use crate::device_key::DeviceKey;
 use crate::exclusions::CompiledExclusions;
 use crate::protocol::{SyncIndexEntry, SyncPushResume, SyncShareAssignment};
-use e2e::{DeviceKey, ShareKeys, SECRET_LEN};
+use e2e::{ShareKeys, SECRET_LEN};
 use paths::SensitiveWrites;
 pub use transfer::ApplyFrame;
 use transfer::{PushCredits, PushWindow, SealedPush, SharedCaches, PUSH_ACK_TIMEOUT};
@@ -67,8 +68,6 @@ pub enum SyncEvent {
         /// With `error`: the server's encrypted partial must go.
         stale_partial: bool,
     },
-    /// This machine's public key, after every `sync.config`.
-    DeviceKey { public_key: String },
     /// Crédit de flux d'un download.
     Ack { op_id: String, seq: u64 },
     /// Issue d'une op locale (`apply` | `applyDir` | `applyLocal` | `applyReady`
@@ -252,9 +251,7 @@ pub struct SyncManager {
     push_credits: PushCredits,
     /// Dernière génération de watcher attribuée (0 : aucune).
     generations: u64,
-    /// Where this machine's key pair lives; `None` in tests.
-    device_key_path: Option<PathBuf>,
-    /// Loaded at the first `sync.config`, kept for the session.
+    /// This machine's key pair; `None` when it could not be loaded, and in tests.
     device_key: Option<Arc<DeviceKey>>,
 }
 
@@ -263,7 +260,7 @@ impl SyncManager {
         tx: Sender<SyncEvent>,
         sync_roots: Vec<String>,
         terminal_allowed: bool,
-        device_key_path: Option<PathBuf>,
+        device_key: Option<Arc<DeviceKey>>,
     ) -> Self {
         Self {
             tx,
@@ -276,25 +273,12 @@ impl SyncManager {
             refused: HashMap::new(),
             push_credits: PushCredits::default(),
             generations: 0,
-            device_key_path,
-            device_key: None,
+            device_key,
         }
-    }
-
-    fn device_key(&mut self) -> Result<Arc<DeviceKey>, String> {
-        if let Some(key) = &self.device_key {
-            return Ok(Arc::clone(key));
-        }
-        let Some(path) = &self.device_key_path else {
-            return Err("clé de l'appareil indisponible".to_string());
-        };
-        let key = Arc::new(DeviceKey::load_or_create(path).map_err(|e| error_text(&e))?);
-        self.device_key = Some(Arc::clone(&key));
-        Ok(key)
     }
 
     /// What the assignment's encryption lets this machine do.
-    fn crypto_for(&mut self, assignment: &SyncShareAssignment) -> ShareCrypto {
+    fn crypto_for(&self, assignment: &SyncShareAssignment) -> ShareCrypto {
         let Some(encryption) = &assignment.encryption else {
             return ShareCrypto::Plain;
         };
@@ -302,9 +286,11 @@ impl SyncManager {
             return ShareCrypto::Locked(KEY_MISSING.to_string());
         };
         let opened = self
-            .device_key()
+            .device_key
+            .as_deref()
+            .ok_or_else(|| "clé de l'appareil indisponible".to_string())
             .and_then(|key| {
-                key.open_share_secret(assignment.share_id, wrapped)
+                e2e::open_share_secret(key, assignment.share_id, wrapped)
                     .map_err(|e| error_text(&e))
             })
             .and_then(|secret| {
@@ -448,17 +434,6 @@ impl SyncManager {
         }
         info!(count = next.len(), "sync: config applied");
         self.shares = next;
-        match self.device_key() {
-            Ok(key) => {
-                let _ = self.tx.try_send(SyncEvent::DeviceKey {
-                    public_key: key.public_b64(),
-                });
-            }
-            Err(e) if self.device_key_path.is_some() => {
-                warn!(error = %e, "sync: device key unavailable, encrypted shares cannot open");
-            }
-            Err(_) => {}
-        }
     }
 
     /// The watcher thread's report. Only the configuration that started it

@@ -65,6 +65,12 @@ export interface DebugRepo {
     plantTestVaultEntry(userId: number, workspaceId: number, content: string): Promise<number>;
     /** La même chose pour une note privée d'un compte d'essai. */
     plantTestPrivateNote(userId: number, workspaceId: number, content: string): Promise<number>;
+    /**
+     * Pose un code de liaison à usage unique, valable cinq minutes, dans
+     * l'espace d'un compte d'essai : émettre le vrai demande un code
+     * d'application. Sans effet sur le compte d'une personne : `false`.
+     */
+    plantTestLinkCode(userId: number, workspaceId: number, code: string): Promise<boolean>;
 }
 
 /** La ligne d'un essai, jointe au compte qui l'a lancé. */
@@ -196,6 +202,16 @@ export function debugRepo(pool: Queryable): DebugRepo {
                 [content, userId, workspaceId]
             );
             return r.rowCount === 1 ? r.insertId : 0;
+        },
+        async plantTestLinkCode(userId, workspaceId, code) {
+            const r = await pool.query(
+                `INSERT INTO device_link_codes (code, user_id, workspace_id, expires_at, max_uses)
+                 SELECT ?, u.id, w.id, UNIX_TIMESTAMP() + 300, 1
+                   FROM users u JOIN workspaces w ON w.owner_user_id = u.id
+                  WHERE u.id = ? AND w.id = ? AND u.e2e_run IS NOT NULL`,
+                [code, userId, workspaceId]
+            );
+            return r.rowCount === 1;
         }
     };
 }

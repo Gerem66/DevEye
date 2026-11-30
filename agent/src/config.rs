@@ -32,9 +32,10 @@ pub const SIBLING_FILES: [&str; 4] = ["agent.pid", "agent.log", "agent.state", "
 /// Un partage par fichier, donc un balayage par motif et non par nom.
 pub const SYNC_INDEX_PREFIX: &str = "sync-";
 pub const SYNC_INDEX_SUFFIX: &str = ".index.json";
-/// CloudSync : la clé privée X25519 de cette machine, qui ouvre la clé des
-/// partages chiffrés de bout en bout. Ne quitte jamais la machine.
-pub const SYNC_DEVICE_KEY_FILE: &str = "sync-device.key";
+/// This machine's X25519 private key (see `device_key`). The file keeps the
+/// name it had when CloudSync alone used it: renaming it would orphan every
+/// share secret already sealed for the key it holds.
+pub const DEVICE_KEY_FILE: &str = "sync-device.key";
 
 /// The server an agent links to when nothing names one. A self-hosted build
 /// sets `DEVEYE_DEFAULT_SERVER` at compile time.
@@ -451,9 +452,9 @@ impl Config {
         Self::sibling(&format!("{SYNC_INDEX_PREFIX}{share_id}{SYNC_INDEX_SUFFIX}"))
     }
 
-    /// CloudSync : la paire de clés de l'appareil (partages chiffrés). Alongside config.
-    pub fn sync_device_key_path() -> PathBuf {
-        Self::sibling(SYNC_DEVICE_KEY_FILE)
+    /// This machine's key pair. Alongside config.
+    pub fn device_key_path() -> PathBuf {
+        Self::sibling(DEVICE_KEY_FILE)
     }
 
     fn sibling(name: &str) -> PathBuf {

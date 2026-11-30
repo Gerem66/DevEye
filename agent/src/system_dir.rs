@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 use crate::config::{
-    private_dir, write_private, Config, CONFIG_FILE, SIBLING_FILES, SYNC_DEVICE_KEY_FILE,
+    private_dir, write_private, Config, CONFIG_FILE, DEVICE_KEY_FILE, SIBLING_FILES,
 };
 use crate::service::{self, ServiceScope};
 
@@ -190,9 +190,9 @@ fn enrollment_files(config: &Path) -> Vec<(PathBuf, String)> {
     let Some(dir) = config.parent() else {
         return files;
     };
-    let key = dir.join(SYNC_DEVICE_KEY_FILE);
+    let key = dir.join(DEVICE_KEY_FILE);
     if key.exists() {
-        files.push((key, SYNC_DEVICE_KEY_FILE.to_string()));
+        files.push((key, DEVICE_KEY_FILE.to_string()));
     }
     for index in crate::uninstall::sync_index_files(dir) {
         if let Some(name) = index.file_name().and_then(|n| n.to_str()) {
@@ -370,7 +370,7 @@ mod tests {
         let config = dir.path().join("custom.toml");
         for name in [
             "custom.toml",
-            SYNC_DEVICE_KEY_FILE,
+            DEVICE_KEY_FILE,
             "sync-7.index.json",
             "agent.pid",
             "agent.log",
@@ -387,7 +387,7 @@ mod tests {
             vec![
                 CONFIG_FILE.to_string(),
                 "sync-7.index.json".to_string(),
-                SYNC_DEVICE_KEY_FILE.to_string()
+                DEVICE_KEY_FILE.to_string()
             ]
         );
 

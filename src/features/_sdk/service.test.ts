@@ -70,7 +70,7 @@ function fakeHost() {
                     return [
                         { id: 'dev-1', name: 'Portable', status: 'active', owner_id: 7, workspace_id: ws },
                         { id: 'dev-2', name: 'Serveur', status: 'active', owner_id: 7, workspace_id: ws }
-                    ].map((r) => ({ ...r, metric_interval_seconds: null, report_json: null }));
+                    ].map((r) => ({ ...r, metric_interval_seconds: null, report_json: null, device_key: null }));
                 }
             },
             users: {
@@ -307,7 +307,8 @@ describe('createServiceDeps : devicesFor', () => {
             workspaceId: 4,
             metricIntervalSeconds: null,
             effectiveMetricIntervalSeconds: 60,
-            report: null
+            report: null,
+            deviceKey: null
         });
         assert.deepEqual(await devices.list(), [
             revealed('dev-1', 'Portable', true),

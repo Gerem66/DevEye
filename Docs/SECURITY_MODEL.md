@@ -823,12 +823,20 @@ Le clair existe déjà sur les appareils : ce sont eux qui tiennent la clé.
 - Le navigateur tire un secret de 20 octets à la création et l'affiche en
   **code de secours**. Le serveur n'en garde qu'un témoin (HKDF), qui dit si un
   code saisi est le bon et n'ouvre rien.
-- Chaque agent tient une paire **X25519** (sa clé privée dans
-  `sync-device.key`, à côté de sa config, lisible de son seul compte) et
-  publie sa clé publique. Le navigateur y **scelle** le secret (X25519
-  éphémère, HKDF, AES-GCM lié à l'id du partage) quand on attache l'appareil ;
-  le serveur range et relaie cet exemplaire sans pouvoir l'ouvrir. Rien n'est
-  saisi au démarrage de l'agent.
+- Chaque agent tient une paire **X25519**, la clé de l'appareil : créée quand
+  la machine est reliée, sa moitié privée reste dans `sync-device.key`, à côté
+  de la config de l'agent, lisible de son seul compte. Il annonce la moitié
+  publique à l'enrôlement puis à chaque connexion (`agent.hello`), et le
+  serveur la range sur l'appareil (`devices.device_key`). Le navigateur y
+  **scelle** le secret (X25519 éphémère, HKDF, AES-GCM lié à l'id du partage)
+  quand on attache l'appareil ; le serveur range et relaie cet exemplaire sans
+  pouvoir l'ouvrir. Rien n'est saisi au démarrage de l'agent.
+- Une clé qui en remplace une autre (agent réinstallé, fichier perdu) entre au
+  journal d'audit (`device.keyChanged`) et fait tomber ce qui était scellé
+  pour l'ancienne. Le serveur ne peut pas vérifier d'où vient une clé : il
+  range celle que l'agent authentifié lui annonce. Un serveur malveillant
+  pourrait en présenter une autre au navigateur, qui n'a aucun moyen de s'en
+  apercevoir.
 - L'agent **nomme** chaque contenu par HMAC-SHA256 sous une clé dérivée du
   secret (plus de SHA-256 du clair, ni en base ni dans le bucket) et **scelle**
   lui-même chaque blob (DEVB v3 : nonce aléatoire par bloc, AAD liant le bloc

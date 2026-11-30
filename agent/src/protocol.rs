@@ -698,6 +698,10 @@ pub enum ClientMessage {
         /// server resolve which binary to push for a self-update.
         #[serde(skip_serializing_if = "Option::is_none")]
         target: Option<String>,
+        /// This machine's public key (see `device_key`); omitted when the key
+        /// pair could not be read or written, which leaves the server's as it is.
+        #[serde(rename = "deviceKey", skip_serializing_if = "Option::is_none")]
+        device_key: Option<String>,
     },
     #[serde(rename = "metrics.batch")]
     MetricsBatch {
@@ -1022,14 +1026,6 @@ pub enum ClientMessage {
         resume_from: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-    },
-    /// CloudSync: this machine's X25519 public key, after every `sync.config`.
-    #[serde(rename = "sync.deviceKey")]
-    SyncDeviceKey {
-        #[serde(rename = "deviceId")]
-        device_id: String,
-        #[serde(rename = "publicKey")]
-        public_key: String,
     },
     /// CloudSync: the op is still being worked on locally (long re-read or
     /// hash). Sent about every 15 s; the server only re-arms its silence
@@ -1638,6 +1634,10 @@ pub struct EnrollRequest {
     pub name: String,
     pub fingerprint: String,
     pub platform: String,
+    /// This machine's public key (see `device_key`), kept for a device this
+    /// request creates.
+    #[serde(rename = "deviceKey", skip_serializing_if = "Option::is_none")]
+    pub device_key: Option<String>,
 }
 
 /// POST /api/agent/enroll response payload.
@@ -1666,6 +1666,33 @@ pub struct EnrolledDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_device_key_travels_in_the_hello_and_the_enrollment_or_not_at_all() {
+        let hello = |device_key: Option<&str>| {
+            serde_json::to_value(ClientMessage::Hello {
+                agent_version: "1.2.3".into(),
+                target: None,
+                device_key: device_key.map(str::to_string),
+            })
+            .unwrap()
+        };
+        assert_eq!(hello(Some("KEY"))["payload"]["deviceKey"], "KEY");
+        assert!(hello(None)["payload"].get("deviceKey").is_none());
+
+        let enroll = |device_key: Option<&str>| {
+            serde_json::to_value(EnrollRequest {
+                code: "C".into(),
+                name: "n".into(),
+                fingerprint: "f".into(),
+                platform: "linux".into(),
+                device_key: device_key.map(str::to_string),
+            })
+            .unwrap()
+        };
+        assert_eq!(enroll(Some("KEY"))["deviceKey"], "KEY");
+        assert!(enroll(None).get("deviceKey").is_none());
+    }
 
     #[test]
     fn push_window_is_optional_and_acks_parse() {

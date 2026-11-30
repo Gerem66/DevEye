@@ -602,7 +602,7 @@ async fn stream_session(
         config
             .policy
             .allows_shell_writes(crate::config::privileged()),
-        Some(crate::config::Config::sync_device_key_path()),
+        crate::device_key::local(),
     );
     // Tunnels: each relays one TCP connection under the server's credits; the
     // manager drops them all when the session ends.
@@ -1374,6 +1374,7 @@ where
         // agent reports the same version as the server/client.
         agent_version: env!("DEVEYE_VERSION").to_string(),
         target: (!target.is_empty()).then(|| target.to_string()),
+        device_key: crate::device_key::local().map(|key| key.public_b64()),
     })?;
     sink.send(Message::Text(hello))
         .await

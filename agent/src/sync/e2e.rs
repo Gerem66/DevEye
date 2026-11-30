@@ -15,16 +15,15 @@
 //! another blob or another name, and a truncated blob does not open. The
 //! browser (`DevEye-CloudSync/src/client/e2e.ts`) speaks the same format.
 
-use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use base64::Engine as _;
-use curve25519_dalek::montgomery::MontgomeryPoint;
 use rand::RngCore;
 use ring::{aead, hkdf, hmac};
 use sha2::{Digest, Sha256};
-use tracing::warn;
+
+use crate::device_key::DeviceKey;
 
 /// Plaintext bytes per block.
 pub const BLOCK: usize = 1024 * 1024;
@@ -291,85 +290,41 @@ impl Unsealer {
     }
 }
 
-/// This machine's X25519 key pair. The private half lives next to the config,
-/// readable by the agent's account alone.
-pub struct DeviceKey {
-    secret: [u8; 32],
-    public: [u8; 32],
-}
-
-impl DeviceKey {
-    /// Reads the key pair, or creates one. A file that is not a key is
-    /// replaced: what was sealed for it was unreadable anyway, and the server
-    /// learns of the new public key at once.
-    pub fn load_or_create(path: &Path) -> Result<Self> {
-        match std::fs::read(path) {
-            Ok(raw) if raw.len() == 32 => {
-                let secret: [u8; 32] = raw.try_into().expect("checked length");
-                return Ok(Self::from_secret(secret));
-            }
-            Ok(_) => warn!(path = %path.display(), "sync: device key unreadable, replaced"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(e).with_context(|| format!("lecture de {}", path.display()));
-            }
-        }
-        let mut secret = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut secret);
-        if let Some(parent) = path.parent() {
-            crate::config::private_dir(parent).ok();
-        }
-        crate::config::write_private(path, &secret)
-            .with_context(|| format!("écriture de {}", path.display()))?;
-        Ok(Self::from_secret(secret))
+/// The share secret sealed for this machine (see `wrap` in the browser's
+/// `e2e.ts`): X25519 with the sender's ephemeral key, HKDF salted by both
+/// public keys, AES-GCM bound to the share id.
+pub fn open_share_secret(device: &DeviceKey, share_id: i64, wrapped: &str) -> Result<Vec<u8>> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(wrapped.as_bytes())
+        .map_err(|_| anyhow!("clé du partage illisible"))?;
+    if raw.len() != WRAPPED_LEN {
+        bail!("clé du partage illisible");
     }
-
-    fn from_secret(secret: [u8; 32]) -> Self {
-        let public = MontgomeryPoint::mul_base_clamped(secret).to_bytes();
-        Self { secret, public }
-    }
-
-    pub fn public_b64(&self) -> String {
-        base64::engine::general_purpose::STANDARD.encode(self.public)
-    }
-
-    /// The share secret sealed for this machine (see `wrap` in the browser's
-    /// `e2e.ts`): X25519 with the sender's ephemeral key, HKDF salted by both
-    /// public keys, AES-GCM bound to the share id.
-    pub fn open_share_secret(&self, share_id: i64, wrapped: &str) -> Result<Vec<u8>> {
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(wrapped.as_bytes())
-            .map_err(|_| anyhow!("clé du partage illisible"))?;
-        if raw.len() != WRAPPED_LEN {
-            bail!("clé du partage illisible");
-        }
-        let ephemeral: [u8; 32] = raw[..32].try_into().expect("checked length");
-        let shared = MontgomeryPoint(ephemeral)
-            .mul_clamped(self.secret)
-            .to_bytes();
-        if shared == [0u8; 32] {
-            bail!("clé du partage illisible");
-        }
-        let mut salt = [0u8; 64];
-        salt[..32].copy_from_slice(&ephemeral);
-        salt[32..].copy_from_slice(&self.public);
-        let key = aead::LessSafeKey::new(
-            aead::UnboundKey::new(&aead::AES_256_GCM, &hkdf32(&salt, &shared, INFO_WRAP))
-                .expect("32-byte AES key"),
-        );
-        let nonce: [u8; NONCE_LEN] = raw[32..44].try_into().expect("checked length");
-        let mut body = raw[44..].to_vec();
-        let secret = key
-            .open_in_place(
-                aead::Nonce::assume_unique_for_key(nonce),
-                aead::Aad::from(format!("deveye-cloudsync/share/{share_id}")),
-                &mut body,
+    let ephemeral: [u8; 32] = raw[..32].try_into().expect("checked length");
+    let Some(shared) = device.shared_secret(&ephemeral) else {
+        bail!("clé du partage illisible");
+    };
+    let mut salt = [0u8; 64];
+    salt[..32].copy_from_slice(&ephemeral);
+    salt[32..].copy_from_slice(device.public());
+    let key = aead::LessSafeKey::new(
+        aead::UnboundKey::new(&aead::AES_256_GCM, &hkdf32(&salt, &shared, INFO_WRAP))
+            .expect("32-byte AES key"),
+    );
+    let nonce: [u8; NONCE_LEN] = raw[32..44].try_into().expect("checked length");
+    let mut body = raw[44..].to_vec();
+    let secret = key
+        .open_in_place(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(format!("deveye-cloudsync/share/{share_id}")),
+            &mut body,
+        )
+        .map_err(|_| {
+            anyhow!(
+                "clé du partage scellée pour une autre clé d'appareil : redéposez-la depuis DevEye"
             )
-            .map_err(|_| {
-                anyhow!("clé du partage scellée pour une autre clé d'appareil : redéposez-la depuis DevEye")
-            })?;
-        Ok(secret.to_vec())
-    }
+        })?;
+    Ok(secret.to_vec())
 }
 
 /// SHA-256 of the tags of sealed blocks laid end to end: what a resumed push
@@ -403,6 +358,7 @@ pub(crate) fn seal_share_secret(
         .unwrap()
         .try_into()
         .unwrap();
+    use curve25519_dalek::montgomery::MontgomeryPoint;
     let ephemeral = MontgomeryPoint::mul_base_clamped(ephemeral_secret).to_bytes();
     let shared = MontgomeryPoint(device)
         .mul_clamped(ephemeral_secret)
@@ -432,33 +388,6 @@ pub(crate) fn seal_share_secret(
 mod tests {
     use super::*;
 
-    fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn x25519_matches_rfc_7748() {
-        let alice: [u8; 32] =
-            unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
-                .try_into()
-                .unwrap();
-        let bob_public: [u8; 32] =
-            unhex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
-                .try_into()
-                .unwrap();
-        assert_eq!(
-            hex(&MontgomeryPoint::mul_base_clamped(alice).to_bytes()),
-            "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"
-        );
-        assert_eq!(
-            hex(&MontgomeryPoint(bob_public).mul_clamped(alice).to_bytes()),
-            "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"
-        );
-    }
-
     /// Produced by the browser code (`DevEye-CloudSync/src/client/e2e.ts`):
     /// both sides must derive, name and seal the same way, byte for byte.
     #[test]
@@ -481,45 +410,24 @@ mod tests {
             "a731b429ed03fea3b5b96bc906424546dab44acc8257ddaecba87626278bc230"
         );
         let wrapped = "Uzx9a1UtlgM5CsLj+GJPEAnJWALaWtVYaJmmyyhpdz+aG1y6NPXfKm5bNAMDjRWRHXrmY5wsYSeyZBTKdG/lm1USsm8LwYiqJO2VBfpS9XM=";
-        assert_eq!(device.open_share_secret(12, wrapped).unwrap(), secret);
+        assert_eq!(open_share_secret(&device, 12, wrapped).unwrap(), secret);
     }
 
     #[test]
     fn a_sealed_secret_opens_for_its_device_and_share_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let device = DeviceKey::load_or_create(&dir.path().join("k")).unwrap();
-        let again = DeviceKey::load_or_create(&dir.path().join("k")).unwrap();
-        assert_eq!(
-            device.public_b64(),
-            again.public_b64(),
-            "the key pair persists"
-        );
-
+        let device = DeviceKey::from_secret([0x11; 32]);
         let secret = [7u8; SECRET_LEN];
         let wrapped = seal_share_secret(&device.public_b64(), 12, &secret, [3u8; 32], [9u8; 12]);
-        assert_eq!(device.open_share_secret(12, &wrapped).unwrap(), secret);
+        assert_eq!(open_share_secret(&device, 12, &wrapped).unwrap(), secret);
         assert!(
-            device.open_share_secret(13, &wrapped).is_err(),
+            open_share_secret(&device, 13, &wrapped).is_err(),
             "bound to its share"
         );
 
-        let other = DeviceKey::load_or_create(&dir.path().join("other")).unwrap();
+        let other = DeviceKey::from_secret([0x22; 32]);
         assert!(
-            other.open_share_secret(12, &wrapped).is_err(),
+            open_share_secret(&other, 12, &wrapped).is_err(),
             "bound to its device"
-        );
-    }
-
-    #[test]
-    fn a_file_that_is_not_a_key_is_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("k");
-        std::fs::write(&path, b"garbage").unwrap();
-        let device = DeviceKey::load_or_create(&path).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap().len(), 32);
-        assert_eq!(
-            DeviceKey::load_or_create(&path).unwrap().public_b64(),
-            device.public_b64()
         );
     }
 

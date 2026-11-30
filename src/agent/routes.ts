@@ -291,7 +291,7 @@ export async function agentRoutes(app: FastifyInstance, { db, hub, live, audit }
             if (!parsed.success) {
                 return reply.code(400).send(err('validation', 'Invalid enrollment payload', parsed.error.flatten()));
             }
-            const { name, fingerprint, platform } = parsed.data;
+            const { name, fingerprint, platform, deviceKey } = parsed.data;
             const gated = await linkCodeGate(req, reply, parsed.data.code);
             if (!gated) return reply;
             const { code, userId: ownerId, workspaceId, maxUses } = gated;
@@ -336,7 +336,10 @@ export async function agentRoutes(app: FastifyInstance, { db, hub, live, audit }
                                   fingerprint,
                                   platform,
                                   status: 'active',
-                                  tokenHash: ''
+                                  tokenHash: '',
+                                  // D'une machine neuve seulement : celle d'une machine
+                                  // connue attend son approbation, puis son hello.
+                                  deviceKey
                               })
                           ).id;
                     const deviceToken = await signDeviceToken(deviceId, ownerId);

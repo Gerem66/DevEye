@@ -307,6 +307,7 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             clearPause: { args: ['d'] },
             setAgentVersion: { args: ['d', '1'] },
             setAgentTarget: { args: ['d', 't'] },
+            setDeviceKey: { args: ['d', 'k'] },
             setReport: { args: ['d', '{}'] },
             markEnrolled: { args: ['d', 'active'] },
             countActiveInWorkspaces: { args: [[1]] },
@@ -566,7 +567,8 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             purgeSignupsLike: { args: ['%x%'] },
             ageTestAccount: { args: [1, 'h'] },
             plantTestVaultEntry: { args: [1, 2, 'c'] },
-            plantTestPrivateNote: { args: [1, 2, 'c'] }
+            plantTestPrivateNote: { args: [1, 2, 'c'] },
+            plantTestLinkCode: { args: [1, 2, 'c'] }
         }
     }
 };

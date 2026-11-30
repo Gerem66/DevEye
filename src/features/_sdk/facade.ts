@@ -287,7 +287,8 @@ export function toSdkDevice(row: DeviceRow, effectiveMetricIntervalSeconds: numb
         workspaceId: row.workspace_id,
         metricIntervalSeconds: row.metric_interval_seconds === null ? null : Number(row.metric_interval_seconds),
         effectiveMetricIntervalSeconds,
-        report: parseDeviceReport(row.report_json)
+        report: parseDeviceReport(row.report_json),
+        deviceKey: row.device_key
     };
 }
 

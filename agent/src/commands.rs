@@ -719,10 +719,6 @@ where
             seq,
             stale_partial: stale_partial.then_some(true),
         },
-        SyncEvent::DeviceKey { public_key } => ClientMessage::SyncDeviceKey {
-            device_id: device_id.to_string(),
-            public_key,
-        },
         SyncEvent::Ack { op_id, seq } => ClientMessage::SyncAck {
             device_id: device_id.to_string(),
             op_id,

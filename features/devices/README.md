@@ -349,6 +349,17 @@ Statuts (`devices.status`) : `pending`, `active`, `pending_deletion`,
       fiche en silence (`--shuffle-id` côté agent).
       L'usage dépensé, la fiche et le jeton s'écrivent dans une transaction ;
       `devices` est diffusé à l'espace.
+- **La clé de l'appareil** : l'agent crée une paire X25519 quand la machine
+  est reliée, et annonce sa moitié publique à l'enrôlement puis dans chaque
+  `agent.hello` (`devices.device_key`, `src/agent/handlers/connect.ts`). Celle
+  d'une machine neuve est rangée avec sa fiche ; celle d'une machine
+  réappairée attend l'approbation et le premier hello. Ce qui ne doit s'ouvrir
+  que sur cette machine se scelle pour elle : la commande `agent.deviceKey` la
+  rend à qui voit l'appareil, la façade du SDK aux modules
+  (`SdkDevice.deviceKey`). Une clé qui en remplace une autre entre au journal
+  (`device.keyChanged`) et prévient les modules (`onDeviceKeyChanged`) : ce
+  qui était scellé pour l'ancienne est perdu. Un agent qui n'en annonce pas
+  laisse celle qui est rangée.
 - **En attente** : la socket refuse l'agent avec le code `4001`
   (`AGENT_CLOSE_PENDING_APPROVAL`), qui lui dit de réessayer toutes les 30 s.
   Ni config, ni hooks de modules, ni ordres, ni binaire d'auto-mise à jour. Un

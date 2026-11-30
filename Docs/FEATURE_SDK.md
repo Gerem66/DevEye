@@ -121,9 +121,11 @@ Chaque point se lit dans `src/sdk/` de `@deveye/types` (`manifest.ts`,
 `FeatureService.agentHooks` (capacité `'agents'`, réservée aux ids natifs)
 reçoit les événements entrants : `onAgentConnect`, `onAgentOffline`, la
 télémétrie une fois persistée par l'app et pour les seuls appareils actifs
-(`onReport`, `onMetricsBatch`, `onIntegrity`, `onAuthEvents`), et le protocole
+(`onReport`, `onMetricsBatch`, `onIntegrity`, `onAuthEvents`), le protocole
 de synchronisation (`onSyncChanged`, `onSyncIndex`, `onSyncChunk`, `onSyncAck`,
-`onSyncBusy`, `onSyncOpResult`, `onSyncDeviceKey`). `moduleAgentHooks()`
+`onSyncBusy`, `onSyncOpResult`), et `onDeviceKeyChanged` quand un appareil
+annonce une autre clé que celle que l'hôte tenait (ce qu'un module avait
+scellé pour l'ancienne n'y est plus lisible). `moduleAgentHooks()`
 (`_sdk/register.ts`) les agrège pour `src/agent/ws.ts`, qui ne connaît aucun
 module ; un hook qui lève est isolé et journalisé, et un service arrêté par la
 maintenance n'en reçoit plus. Sentinelle lit les quatre hooks de télémétrie et

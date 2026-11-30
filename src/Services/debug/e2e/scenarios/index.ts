@@ -1,5 +1,6 @@
 import { accountLifecycle } from './account';
 import { clientTier, clientTierMixed, clientTierPages } from './clientTier';
+import { deviceKey } from './deviceKey';
 import { legacyAccount } from './legacyAccount';
 import { loginEmail } from './loginEmail';
 import { passwordReset } from './passwordReset';
@@ -16,5 +17,6 @@ export const CORE_SCENARIOS = [
     passwordReset,
     clientTier,
     clientTierMixed,
-    clientTierPages
+    clientTierPages,
+    deviceKey
 ] as const;

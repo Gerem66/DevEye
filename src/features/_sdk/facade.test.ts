@@ -332,6 +332,7 @@ describe('createFacade : members.list', () => {
 });
 
 describe('createFacade : devices', () => {
+    const DEVICE_KEY = `${'K'.repeat(43)}=`;
     /** Une ligne appareil réduite à ce que la façade lit. */
     const row = (id: string, name: string) => ({
         id,
@@ -340,12 +341,14 @@ describe('createFacade : devices', () => {
         owner_id: 7,
         workspace_id: WS,
         metric_interval_seconds: null,
-        report_json: null
+        report_json: null,
+        // Seul le portable a annoncé sa clé.
+        device_key: id === 'dev-1' ? DEVICE_KEY : null
     });
     const rows = [row('dev-1', 'Portable'), row('dev-2', 'Serveur')];
     /** `dev-3` habite un autre espace et n'y est pas projeté : invisible d'ici. */
     const elsewhere = row('dev-3', 'Ailleurs');
-    /** Ce que la façade révèle d'une ligne : l'identité, la présence, l'état, le rapport. */
+    /** Ce que la façade révèle d'une ligne : l'identité, la présence, l'état, le rapport, la clé. */
     const revealed = (id: string, name: string, online: boolean) => ({
         id,
         name,
@@ -356,7 +359,8 @@ describe('createFacade : devices', () => {
         metricIntervalSeconds: null,
         // Sans module d'offre, l'instance est auto-hébergée : la cadence des offres payantes.
         effectiveMetricIntervalSeconds: 60,
-        report: null
+        report: null,
+        deviceKey: id === 'dev-1' ? DEVICE_KEY : null
     });
     function devicesDb() {
         const findVisibleCalls: [string, number][] = [];

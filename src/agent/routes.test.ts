@@ -57,6 +57,8 @@ function device(over: Partial<DeviceRow>): DeviceRow {
         paused_at: null,
         paused_until: null,
         sort_order: 0,
+        device_key: null,
+        device_key_at: null,
         ...over
     };
 }
@@ -85,13 +87,20 @@ const db = {
     devices: {
         findByWorkspaceFingerprint: async (workspaceId: number, fingerprint: string) =>
             devices.find((d) => d.workspace_id === workspaceId && d.fingerprint === fingerprint) ?? null,
-        async create(input: { name: string; fingerprint: string; workspaceId: number; status: DeviceRow['status'] }) {
+        async create(input: {
+            name: string;
+            fingerprint: string;
+            workspaceId: number;
+            status: DeviceRow['status'];
+            deviceKey?: string;
+        }) {
             if (duplicateOnCreate) throw Object.assign(new Error('Duplicate entry'), { code: 'ER_DUP_ENTRY' });
             const row = device({
                 id: created(devices.length),
                 name: input.name,
                 fingerprint: input.fingerprint,
-                status: input.status
+                status: input.status,
+                device_key: input.deviceKey ?? null
             });
             devices.push(row);
             return row;
@@ -137,13 +146,15 @@ beforeEach(() => {
 });
 
 let ip = 0;
-const enroll = (code: string, fingerprint: string, remoteAddress = `10.0.0.${++ip}`) =>
+const enroll = (code: string, fingerprint: string, remoteAddress = `10.0.0.${++ip}`, deviceKey?: string) =>
     app.inject({
         method: 'POST',
         url: '/api/agent/enroll',
         remoteAddress,
-        payload: { code, name: 'box', fingerprint, platform: 'linux' }
+        payload: { code, name: 'box', fingerprint, platform: 'linux', deviceKey }
     });
+
+const DEVICE_KEY = `${'K'.repeat(43)}=`;
 
 describe("l'enrôlement", () => {
     it("une machine neuve dépense un usage et s'enrôle active", async () => {
@@ -177,6 +188,17 @@ describe("l'enrôlement", () => {
             `mark:${KNOWN}:pending`,
             `disconnect:${KNOWN}`
         ]);
+    });
+
+    it('la clé d’une machine neuve est rangée avec elle, celle d’une machine connue attend son approbation', async () => {
+        assert.equal((await enroll('FLEET-CODE-XXXX', 'fp-new', undefined, DEVICE_KEY)).statusCode, 200);
+        assert.equal(devices.find((d) => d.fingerprint === 'fp-new')?.device_key, DEVICE_KEY);
+
+        assert.equal((await enroll('ONCE-CODE', 'fp-known', undefined, DEVICE_KEY)).statusCode, 200);
+        assert.equal(devices.find((d) => d.id === KNOWN)?.device_key, null);
+
+        const malformed = await enroll('FLEET-CODE-XXXX', 'fp-other', undefined, 'pas une clé');
+        assert.equal(malformed.statusCode, 400);
     });
 
     it("le code d'un émetteur qui ne gère plus les appareils de l'espace ne vaut rien", async () => {

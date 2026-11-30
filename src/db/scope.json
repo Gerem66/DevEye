@@ -205,6 +205,10 @@
       "kind": "row",
       "reason": "L'appareil s'est authentifié par son jeton, ou la commande est passée par le contrôle d'accès à l'appareil."
     },
+    "src/db/repos/devices.ts#setDeviceKey": {
+      "kind": "row",
+      "reason": "L'appareil s'est authentifié par son jeton : c'est sa propre clé qu'il annonce."
+    },
     "src/db/repos/devices.ts#setPause": {
       "kind": "row",
       "reason": "L'appareil s'est authentifié par son jeton, ou la commande est passée par le contrôle d'accès à l'appareil."

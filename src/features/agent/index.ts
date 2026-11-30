@@ -7,6 +7,7 @@ import {
     agentFilesSearchFeature,
     agentFilesUploadFeature
 } from './files';
+import { agentDeviceKeyFeature } from './deviceKey';
 import { agentLifecycleFeature } from './lifecycle';
 import { agentLogQueryFeature, agentLogSourcesFeature } from './logs';
 import { agentDockerActionFeature, agentDockerInventoryFeature, agentDockerStatsFeature } from './docker';
@@ -26,6 +27,7 @@ import { agentUpdateFeature } from './update';
 export const agentFeatures: FeatureDefinition<string, any, any>[] = [
     agentSubscribeFeature,
     agentUnsubscribeFeature,
+    agentDeviceKeyFeature,
     agentCollectFeature,
     agentPowerFeature,
     agentLifecycleFeature,

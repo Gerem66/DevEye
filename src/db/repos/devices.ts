@@ -19,6 +19,8 @@ export interface CreateDeviceInput {
     platform: string;
     status: DeviceStatus;
     tokenHash: string;
+    /** La clé publique que la machine joint à sa demande d'enrôlement. */
+    deviceKey?: string;
 }
 
 export interface DevicesRepo {
@@ -48,6 +50,8 @@ export interface DevicesRepo {
     setAgentVersion(id: string, version: string): Promise<void>;
     /** Store the build target reported on connect (`agent.hello`), for self-update. */
     setAgentTarget(id: string, target: string): Promise<void>;
+    /** Range la clé publique annoncée, datée de maintenant. */
+    setDeviceKey(id: string, key: string): Promise<void>;
     setReport(id: string, reportJson: string): Promise<void>;
     /**
      * Reset a device to a freshly-enrolled state (status + cleared deletion
@@ -104,12 +108,25 @@ export function devicesRepo(pool: Q): DevicesRepo {
             );
             return r.rows;
         },
-        async create({ ownerId, workspaceId, name, fingerprint, platform, status, tokenHash }) {
+        async create({ ownerId, workspaceId, name, fingerprint, platform, status, tokenHash, deviceKey }) {
             const id = randomUUID();
             await pool.query(
-                `INSERT INTO devices (id, owner_id, workspace_id, name, fingerprint, platform, status, token_hash)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-                [id, ownerId, workspaceId, name, fingerprint, platform, status, tokenHash]
+                `INSERT INTO devices
+                     (id, owner_id, workspace_id, name, fingerprint, platform, status, token_hash,
+                      device_key, device_key_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(? IS NULL, NULL, UNIX_TIMESTAMP()))`,
+                [
+                    id,
+                    ownerId,
+                    workspaceId,
+                    name,
+                    fingerprint,
+                    platform,
+                    status,
+                    tokenHash,
+                    deviceKey ?? null,
+                    deviceKey ?? null
+                ]
             );
             // Un nouvel appareil atterrit à la fin de la liste de son espace :
             // l'ordre appartient à l'utilisateur.
@@ -158,6 +175,12 @@ export function devicesRepo(pool: Q): DevicesRepo {
         },
         async setAgentTarget(id, target) {
             await pool.query('UPDATE devices SET agent_target = ? WHERE id = ?', [target.slice(0, 32), id]);
+        },
+        async setDeviceKey(id, key) {
+            await pool.query('UPDATE devices SET device_key = ?, device_key_at = UNIX_TIMESTAMP() WHERE id = ?', [
+                key,
+                id
+            ]);
         },
         async setReport(id, reportJson) {
             await pool.query('UPDATE devices SET report_json = ? WHERE id = ?', [reportJson, id]);

@@ -6,6 +6,7 @@ use std::time::Duration;
 use anyhow::Context;
 
 use crate::config::Config;
+use crate::device_key::DeviceKey;
 use crate::protocol::{ApiResult, EnrollData, EnrollRequest};
 
 /// Why an enrollment failed, sorted by what a later attempt could change.
@@ -61,6 +62,11 @@ pub async fn enroll(config: &mut Config, code: &str) -> Result<String, EnrollErr
         name: config.name.clone(),
         fingerprint: config.fingerprint.clone(),
         platform: crate::identity::current_platform().to_string(),
+        // The key pair is born with the link. A machine that cannot write it
+        // yet enrolls without: its first session creates it, and says so.
+        device_key: DeviceKey::load_or_create(&Config::device_key_path())
+            .ok()
+            .map(|key| key.public_b64()),
     };
 
     let client = reqwest::Client::builder()

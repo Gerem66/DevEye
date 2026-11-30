@@ -5,6 +5,7 @@ mod archive;
 mod authlog;
 mod commands;
 mod config;
+mod device_key;
 mod docker;
 mod elevate;
 mod enroll;

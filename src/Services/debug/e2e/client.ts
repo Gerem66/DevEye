@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ErrorCode } from '@deveye/types';
+import { AGENT_ACK, AGENT_HELLO, type ErrorCode } from '@deveye/types';
 import { FeatureError } from '@deveye/types/sdk/server';
 import { request, WebSocket } from 'undici';
 
@@ -202,6 +202,36 @@ export function createTestClient({
         /** Oublie la session : ce que fait une page qui se déconnecte. */
         forgetCookies(): void {
             jar.clear();
+        },
+
+        /**
+         * Un agent qui se présente : sa socket sous son jeton, son bonjour, puis
+         * il repart. Résout à l'accusé, quand le serveur a rangé ce qu'il annonce.
+         */
+        agentHello(deviceToken: string, payload: { agentVersion: string; deviceKey?: string }): Promise<void> {
+            return new Promise((resolve, reject) => {
+                const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/agent`, {
+                    headers: { authorization: `Bearer ${deviceToken}`, [RUN_HEADER]: runToken }
+                });
+                const settle = (failure?: string): void => {
+                    clearTimeout(timer);
+                    if (ws.readyState <= WebSocket.OPEN) ws.close();
+                    if (failure) reject(new Error(failure));
+                    else resolve();
+                };
+                const timer = setTimeout(() => settle('Agent : pas d’accusé du serveur'), HTTP_TIMEOUT_MS);
+                ws.addEventListener('open', () => ws.send(JSON.stringify({ command: AGENT_HELLO, payload })));
+                ws.addEventListener('message', (event) => {
+                    let msg: { command?: string };
+                    try {
+                        msg = JSON.parse(String(event.data));
+                    } catch {
+                        return;
+                    }
+                    if (msg.command === AGENT_ACK) settle();
+                });
+                ws.addEventListener('error', () => settle('Agent : socket refusée'));
+            });
         }
     };
     return client;
