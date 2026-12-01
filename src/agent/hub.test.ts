@@ -494,7 +494,7 @@ describe('MonitorHub : qui reçoit ce qu’une machine renvoie', () => {
         const events = Object.entries(types)
             .filter(([name]) => /^(DEVICE|PACKAGE|METRICS)_\w+_EVENT$/.test(name))
             .map(([, value]) => value as string);
-        assert.ok(events.length >= 17);
+        assert.ok(events.length >= 15);
         for (const event of events) {
             assert.ok(event in DEVICE_EVENT_AUDIENCES, `${event} n’a pas d’audience`);
         }
@@ -502,7 +502,7 @@ describe('MonitorHub : qui reçoit ce qu’une machine renvoie', () => {
 });
 
 describe('MonitorHub : la réponse d’une opération va à qui l’a demandée', () => {
-    const FILES_HOLDER = held({ extras: new Set(['files', 'logs']) });
+    const FILES_HOLDER = held({ extras: new Set(['files']) });
 
     const mkdir = (opId: string, path = '/srv/www') => ({ opId, op: 'mkdir' as const, path });
     const done = (opId: string) => ({ deviceId: DEVICE, opId, op: 'mkdir', ok: true });
@@ -517,24 +517,6 @@ describe('MonitorHub : la réponse d’une opération va à qui l’a demandée'
         hub.publishFilesOp(done('m1'));
 
         assert.deepEqual(asker.got, ['device.filesOp']);
-        assert.deepEqual(other.got, []);
-    });
-
-    it('une lecture de journal et l’inventaire des sources vont à qui les a demandés', () => {
-        const hub = onlineHub();
-        const asker = watching(hub, FILES_HOLDER);
-        const other = watching(hub, FILES_HOLDER);
-
-        assert.equal(hub.requestLogSources(DEVICE, asker.socket), true);
-        hub.publishLogSources({ deviceId: DEVICE, sources: [] });
-        hub.publishLogSources({ deviceId: DEVICE, sources: [] });
-
-        assert.equal(hub.requestLogQuery(DEVICE, { queryId: 'q1', sourceId: 'journal' }, asker.socket), true);
-        hub.publishLogLines({ deviceId: DEVICE, queryId: 'q1', lines: [], done: false });
-        hub.publishLogLines({ deviceId: DEVICE, queryId: 'q1', lines: [], done: true });
-        hub.publishLogLines({ deviceId: DEVICE, queryId: 'q1', lines: [], done: true });
-
-        assert.deepEqual(asker.got, ['device.logSources', 'device.logLines', 'device.logLines']);
         assert.deepEqual(other.got, []);
     });
 

@@ -14,8 +14,11 @@ export interface DeviceChannelOrder {
     /** L'ordre signé qui ouvre le canal, et ses champs. */
     command: string;
     payload: { channelId: string; opening: string } & Record<string, unknown>;
-    /** Ce que le geste laisse au journal, une fois l'ordre parti. */
-    audit: FeatureAuditEntry;
+    /**
+     * Ce que le geste laisse au journal, une fois l'ordre parti. Une fonction
+     * en décide à ce moment-là, et ne rend rien quand le geste ne s'y note pas.
+     */
+    audit: FeatureAuditEntry | (() => FeatureAuditEntry | null);
 }
 
 /**
@@ -51,7 +54,8 @@ export async function openDeviceChannel(
         return refused(e);
     }
     // L'ordre est parti : la machine a pu agir même si sa réponse se perd.
-    ctx.audit(order.audit);
+    const entry = typeof order.audit === 'function' ? order.audit() : order.audit;
+    if (entry) ctx.audit(entry);
     try {
         return { answer: await opening };
     } catch (e) {

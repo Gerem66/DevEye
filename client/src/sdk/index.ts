@@ -101,6 +101,9 @@ export type { AgentChannel, AgentChannelRequest } from '@/agentChannel/open';
 // télécharger, envoyer.
 export { deviceFiles } from '@/agentChannel/deviceFiles';
 export type { TransferOptions } from '@/agentChannel/deviceFiles';
+// Les journaux d'une machine par un tel canal : ses sources, et une requête.
+export { deviceLogs } from '@/agentChannel/deviceLogs';
+export type { LogReadOptions } from '@/agentChannel/deviceLogs';
 export { PathExclusionsEditor } from '@/Components/PathExclusionsEditor';
 export type { PathExclusionFound, PathExclusionItem } from '@/Components/PathExclusionsEditor';
 /**

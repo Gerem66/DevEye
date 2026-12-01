@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use tokio::sync::mpsc::Sender;
 
 use crate::protocol::{LogAnchor, LogFilter, LogLine, LogSource};
 
@@ -42,18 +41,11 @@ const MAX_RAW: usize = 10_000;
 /// at once before anything can be shown, and a container's lines are raw
 /// application output — far heavier than a journald record.
 const MAX_RAW_CONTAINER: usize = 2_000;
-/// Per-line message cap, so a pathological line can't bloat a frame.
+/// Per-line message cap, so a pathological line can't bloat a page.
 const MAX_MSG: usize = 8192;
-/// Caps mirrored from the server's schema (`protocol/agent.ts`): a longer error
-/// or source detail gets the whole frame rejected, and the viewer then waits for
-/// a reply that never comes.
-const MAX_ERROR: usize = 500;
+/// A source's label and detail, as the browser accepts them (mirrors
+/// `deviceLogSourceSchema`).
 const MAX_LABEL: usize = 256;
-/// One `log.lines` frame: this many lines or about this many bytes, whichever
-/// cap comes first. The server refuses WebSocket payloads above 12 MiB and one
-/// line can weigh `MAX_MSG` bytes, escaped.
-const CHUNK_LINES: usize = 500;
-const CHUNK_BYTES: usize = 1 << 20;
 
 /// Severities, coarsest → highest. Index = rank, used for the `levelMin` floor.
 const LEVELS: [&str; 6] = ["debug", "info", "notice", "warning", "error", "critical"];
@@ -66,19 +58,6 @@ pub struct LogWindow {
     pub limit: usize,
     pub offset: usize,
     pub anchor: LogAnchor,
-}
-
-/// Events a log task streams back to the session loop (which stamps the device id).
-pub enum LogEvent {
-    /// Result of `log.sources`.
-    Sources(Vec<LogSource>),
-    /// One chunk of a `log.query` (the last carries `done: true`).
-    Lines {
-        query_id: String,
-        lines: Vec<LogLine>,
-        done: bool,
-        error: Option<String>,
-    },
 }
 
 fn level_rank(level: &str) -> u8 {
@@ -266,7 +245,7 @@ fn drain_pipe(
 /// has no `--tail` to bound it, so the cap is what keeps a multi-GB journal from
 /// being swallowed whole. Reaching it kills the child, which is a success here, not
 /// the failure a non-zero status usually means. A raised `cancel` flag kills it
-/// too, as a failure: the query it served has been replaced by a newer one.
+/// too, as a failure: whoever asked is gone.
 pub(crate) fn run_bounded_capped<S: AsRef<std::ffi::OsStr>>(
     label: &str,
     program: &str,
@@ -315,7 +294,7 @@ pub(crate) fn run_bounded_capped<S: AsRef<std::ffi::OsStr>>(
             None if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                bail!("{label} : interrogation remplacée par une plus récente");
+                bail!("{label} : interrogation abandonnée");
             }
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
@@ -337,7 +316,8 @@ pub(crate) fn run_bounded_capped<S: AsRef<std::ffi::OsStr>>(
     // that follows is the normal end of the read, not a failure to report.
     let capped = max_lines.is_some_and(|cap| seen.load(Ordering::Relaxed) >= cap);
     if !capped && !status.success() {
-        // Bounded here already: with the label, the message must fit `MAX_ERROR`.
+        // Bounded here already: with the label, the message must fit what the
+        // end of a stream carries.
         let diagnostic = truncate_bytes(String::from_utf8_lossy(&stderr).trim().to_string(), 400);
         bail!("{label}: {diagnostic}");
     }
@@ -462,8 +442,8 @@ pub fn detect_sources() -> Vec<LogSource> {
 
 /// Run one log query: read raw lines from the source, then apply the uniform
 /// post-filter (text/regex, severity floor, time window) and cut out `window`.
-/// `cancel`, once raised, stops the read: a newer query on the same source has
-/// taken over.
+/// `cancel`, once raised, stops the read: the channel that carried the query
+/// is closed.
 pub fn run_query(
     source_id: &str,
     filter: &LogFilter,
@@ -773,7 +753,7 @@ fn file_budget(path: &str, deadline: Instant, cancel: &AtomicBool, seen: usize) 
         return Ok(());
     }
     if cancel.load(Ordering::Relaxed) {
-        bail!("lecture de {path} : interrogation remplacée par une plus récente");
+        bail!("lecture de {path} : interrogation abandonnée");
     }
     if Instant::now() >= deadline {
         bail!(
@@ -918,8 +898,10 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146097 + doe - 719468
 }
 
-/// Parse a docker `--timestamps` RFC3339 UTC prefix (e.g. `2024-01-02T15:04:05.123Z`)
-/// to unix milliseconds. `None` on any deviation from that fixed shape.
+/// Parse the RFC3339 prefix an engine's `--timestamps` adds to unix
+/// milliseconds: docker writes UTC (`2024-01-02T15:04:05.123Z`), podman the
+/// machine's offset (`2024-01-02T16:04:05.123+01:00`). `None` on any deviation
+/// from that shape.
 fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if s.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' {
@@ -933,105 +915,33 @@ fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     let sec: i64 = s.get(17..19)?.parse().ok()?;
     let days = days_from_civil(year, month, day);
     let mut ms = (days * 86400 + hour * 3600 + min * 60 + sec) * 1000;
-    if b.get(19) == Some(&b'.') {
-        let mut frac: String = s[20..]
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .take(3)
-            .collect();
-        while frac.len() < 3 && !frac.is_empty() {
-            frac.push('0');
+    let mut zone = s.get(19..)?;
+    if let Some(fraction) = zone.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        let mut millis: String = fraction[..digits].chars().take(3).collect();
+        while millis.len() < 3 && !millis.is_empty() {
+            millis.push('0');
         }
-        if let Ok(v) = frac.parse::<i64>() {
+        if let Ok(v) = millis.parse::<i64>() {
             ms += v;
         }
+        zone = &fraction[digits..];
     }
-    Some(ms)
-}
-
-/// Enumerate sources off the runtime and stream the result.
-pub async fn detect_task(tx: Sender<LogEvent>) {
-    let sources = tokio::task::spawn_blocking(detect_sources)
-        .await
-        .unwrap_or_default();
-    let _ = tx.send(LogEvent::Sources(sources)).await;
-}
-
-/// Split a result into frames of at most `CHUNK_LINES` lines or about
-/// `CHUNK_BYTES` bytes: a page of fat container lines must not exceed what the
-/// server accepts in one WebSocket message.
-fn chunk_lines(lines: Vec<LogLine>) -> Vec<Vec<LogLine>> {
-    let mut chunks = Vec::new();
-    let mut current: Vec<LogLine> = Vec::new();
-    let mut bytes = 0usize;
-    for line in lines {
-        let cost = line.message.len() + line.unit.as_ref().map_or(0, String::len) + 48;
-        if !current.is_empty() && (current.len() >= CHUNK_LINES || bytes + cost > CHUNK_BYTES) {
-            chunks.push(std::mem::take(&mut current));
-            bytes = 0;
+    let east_minutes = match zone.as_bytes() {
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let hours: i64 = zone.get(1..3)?.parse().ok()?;
+            let minutes: i64 = zone.get(4..6)?.parse().ok()?;
+            let east = hours * 60 + minutes;
+            if *sign == b'+' {
+                east
+            } else {
+                -east
+            }
         }
-        bytes += cost;
-        current.push(line);
-    }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    chunks
-}
-
-/// Run a query off the runtime and stream the result in bounded chunks (the last
-/// carrying `done`). On failure, one terminal chunk carries the error. A query
-/// cancelled midway still ends with its error frame: the viewer has moved on,
-/// the server's bookkeeping has not.
-pub async fn run_query_task(
-    query_id: String,
-    source_id: String,
-    filter: LogFilter,
-    window: LogWindow,
-    tx: Sender<LogEvent>,
-    cancel: Arc<AtomicBool>,
-) {
-    let res =
-        tokio::task::spawn_blocking(move || run_query(&source_id, &filter, window, &cancel)).await;
-    let lines = match res {
-        Ok(Ok(lines)) => lines,
-        Ok(Err(e)) => return send_error(&tx, query_id, e.to_string()).await,
-        Err(e) => return send_error(&tx, query_id, e.to_string()).await,
+        _ => return None,
     };
-    if lines.is_empty() {
-        let _ = tx
-            .send(LogEvent::Lines {
-                query_id,
-                lines: vec![],
-                done: true,
-                error: None,
-            })
-            .await;
-        return;
-    }
-    let chunks = chunk_lines(lines);
-    let total = chunks.len();
-    for (index, chunk) in chunks.into_iter().enumerate() {
-        let _ = tx
-            .send(LogEvent::Lines {
-                query_id: query_id.clone(),
-                lines: chunk,
-                done: index + 1 == total,
-                error: None,
-            })
-            .await;
-    }
-}
-
-async fn send_error(tx: &Sender<LogEvent>, query_id: String, error: String) {
-    let _ = tx
-        .send(LogEvent::Lines {
-            query_id,
-            lines: vec![],
-            done: true,
-            error: Some(truncate_bytes(error, MAX_ERROR)),
-        })
-        .await;
+    Some(ms - east_minutes * 60_000)
 }
 
 #[cfg(test)]
@@ -1134,6 +1044,21 @@ mod tests {
             Some(1_609_459_200_250)
         );
         assert_eq!(parse_rfc3339_ms("not-a-timestamp"), None);
+    }
+
+    #[test]
+    fn parse_rfc3339_ms_reads_the_offset_podman_writes() {
+        // The same instant, as a machine east then west of UTC writes it.
+        assert_eq!(
+            parse_rfc3339_ms("2021-01-01T01:00:00.250000000+01:00"),
+            Some(1_609_459_200_250)
+        );
+        assert_eq!(
+            parse_rfc3339_ms("2020-12-31T18:30:00-05:30"),
+            Some(1_609_459_200_000)
+        );
+        assert_eq!(parse_rfc3339_ms("2021-01-01T00:00:00+0100"), None);
+        assert_eq!(parse_rfc3339_ms("2021-01-01T00:00:00.5"), None);
     }
 
     #[test]
@@ -1241,30 +1166,17 @@ mod tests {
 
     #[test]
     fn truncate_bytes_cuts_on_a_char_boundary_within_the_cap() {
-        let cut = truncate_bytes("é".repeat(300), MAX_ERROR);
-        assert!(cut.len() <= MAX_ERROR, "{} octets", cut.len());
+        let cut = truncate_bytes("é".repeat(300), 500);
+        assert!(cut.len() <= 500, "{} octets", cut.len());
         assert!(cut.ends_with('…'));
         assert_eq!(truncate_bytes("court".into(), 10), "court");
     }
 
-    #[test]
-    fn chunking_respects_both_caps() {
-        let many: Vec<LogLine> = (0..1200).map(|i| line(i, "x")).collect();
-        assert_eq!(
-            chunk_lines(many).iter().map(Vec::len).collect::<Vec<_>>(),
-            vec![500, 500, 200]
-        );
-        let fat: Vec<LogLine> = (0..10).map(|i| line(i, &"m".repeat(300 * 1024))).collect();
-        let chunks = chunk_lines(fat);
-        assert!(chunks.iter().all(|c| c.len() <= 3));
-        assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), 10);
-    }
-
-    /// A newer query on the same source raises the flag: the old read stops and
-    /// says so, instead of running to its deadline behind the user's back.
+    /// A raised flag stops the read at once, instead of letting it run to its
+    /// deadline behind the user's back.
     #[cfg(unix)]
     #[test]
-    fn a_cancelled_command_is_reported_as_replaced() {
+    fn a_cancelled_command_stops_at_once() {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         std::thread::spawn(move || {
@@ -1281,7 +1193,7 @@ mod tests {
             Some(&cancel),
         )
         .expect_err("l'annulation doit être une erreur");
-        assert!(err.to_string().contains("remplacée"), "{err}");
+        assert!(err.to_string().contains("abandonnée"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

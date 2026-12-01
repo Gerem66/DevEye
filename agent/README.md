@@ -636,7 +636,10 @@ does not hold the key refuses root shells, like any key left out:
 `sudo deveye-agent policy --allow terminal-root` allows them.
 
 `all` stands for every key. Monitoring (metrics, reports, the Docker inventory)
-is never refused: it is what the agent is for. Nor can the server install an
+is never refused: it is what the agent is for. Reading the logs this machine
+offers (the system journal, four files of `/var/log`, the containers' output,
+never a free path) has no key either: it takes the `logs` permission in
+DevEye. Nor can the server install an
 older agent to get around a key it does not know: a self-update to a version
 that is not newer than the running one is refused (the same version is built
 more than once, so an equal number could bring back an earlier build).
@@ -648,9 +651,10 @@ a parent never enters it. Be honest about the limit: a machine that allows
 the root terminal has allowed everything else with it, and so has a root agent
 allowed to write files or to act on Docker, which reach the whole machine too.
 
-**Signed orders.** Twenty-six orders must carry the server's Ed25519 signature
+**Signed orders.** Twenty-eight orders must carry the server's Ed25519 signature
 (`ORDER_SIGNING_KEY` on the server) over the exact payload, a nonce and a
-timestamp: `term.open`, the file orders (`files.list`, `files.analyze`,
+timestamp: `term.open`, the log orders (`log.sources`, `log.query`), the file
+orders (`files.list`, `files.analyze`,
 `files.search`, `files.mutate`, `files.upload`, `files.download`, `files.put`,
 `files.archive`), the CloudSync orders (`sync.config`,
 `sync.scan`, `sync.push`, `sync.applyStart`, `sync.applyDir`,
@@ -666,18 +670,21 @@ right). Holding the socket is therefore not enough: a TLS-terminating proxy or a
 stolen device token cannot order anything. A config without `order_key` refuses
 every signed order: run `link` again, it keeps the device record.
 
-**Sealed terminals and files.** A terminal, and each file order from a browser
-(a listing, a usage analysis, a search, a download, an upload), opens over an
-encrypted channel between the browser and this machine. The order carries the
-browser's half of a handshake (`Noise_NK_25519_AESGCM_SHA256`) that only this
-machine's device key answers; what is typed and what the shell writes, a
-listing, a search's filter and its hits, the bytes of a file then travel as
-sealed, numbered frames (`chan.data`) the server relays and cannot read. A
+**Sealed terminals, files and logs.** A terminal, each file order from a
+browser (a listing, a usage analysis, a search, a download, an upload) and
+each log order (the sources, a query) opens over an encrypted channel between
+the browser and this machine. The order carries the browser's half of a
+handshake (`Noise_NK_25519_AESGCM_SHA256`) that only this machine's device key
+answers; what is typed and what the shell writes, a listing, a search's filter
+and its hits, the bytes of a file, the log source asked for, its filter and
+its lines then travel as sealed, numbered frames (`chan.data`) the server
+relays and cannot read. A
 frame lost, replayed, reordered or altered ends the session, and a stream cut
 short is told from one that ended: an upload is written beside its destination
 and put in place only once received whole. A terminal's size and account and
 a file order's path travel in clear, bound to the handshake: relayed with
-other values, the order opens nothing. Two limits. The server still signs the
+other values, the order opens nothing. A log order carries nothing in clear.
+Two limits. The server still signs the
 order, so a compromised server can open a session of its own, within what the
 policy above allows, and it keeps two orders of its own in clear, which
 backups use: reading a folder (`files.archive`) and writing a file

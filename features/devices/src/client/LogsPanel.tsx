@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-    acquireMetrics,
     Button,
     CopyButton,
+    DeviceChannelNote,
+    deviceLogs,
     errorNote,
     ErrorNote,
     LoadingVeil,
-    onServerEvent,
     SearchSelect,
     TextInput,
     type ErrorNoteInput,
@@ -15,11 +15,7 @@ import {
 } from 'deveye-sdk-client';
 import {
     DEVICE_LOG_LEVELS,
-    DEVICE_LOG_LINES_EVENT,
     DEVICE_LOG_PAGE_DEFAULT,
-    DEVICE_LOG_SOURCES_EVENT,
-    deviceLogLinesPushSchema,
-    deviceLogSourcesPushSchema,
     type DeviceLogAnchor,
     type DeviceLogFilter,
     type DeviceLogLevel,
@@ -28,14 +24,7 @@ import {
     type DeviceLogSourceKind
 } from '@deveye/types';
 
-import { agent } from './api';
 import styles from './style.module.css';
-
-/**
- * Plafond du tampon d'un flux de journaux : le tampon n'est vidé que par la
- * trame `done`, qu'un agent disparu en plein flux n'envoie jamais.
- */
-const MAX_BUFFERED_LINES = 20_000;
 
 /**
  * Plafond de ce qu'on empile en remontant l'historique. La liste n'est pas
@@ -173,13 +162,13 @@ function highlight(text: string, re: RegExp | null): ReactNode {
 /**
  * Log viewer for one device: its log sources (system journal, one entry per
  * container, files), filtered queries against the selected one, a live mode.
- * Everything streams over the device's push channel, so the panel acquires the
- * shared live subscription.
+ * Chaque demande ouvre un canal chiffré vers l'agent : la source, le filtre et
+ * les lignes passent scellés.
  */
 export function LogsPanel({ deviceId }: { deviceId: string }) {
     const [sources, setSources] = useState<DeviceLogSource[] | null>(null);
     const [sourcesLoading, setSourcesLoading] = useState(false);
-    const [sourcesTimedOut, setSourcesTimedOut] = useState(false);
+    const [sourcesError, setSourcesError] = useState<ErrorNoteInput | null>(null);
     const [sourceId, setSourceId] = useState('');
     const [search, setSearch] = useState('');
     const [regex, setRegex] = useState(false);
@@ -194,16 +183,16 @@ export function LogsPanel({ deviceId }: { deviceId: string }) {
     const [live, setLive] = useState(false);
 
     /**
-     * L'interrogation en vol : le routeur ne retient que ses trames. `silent`
+     * L'interrogation en vol : une réponse d'un tour dépassé ne compte plus, et
+     * `abort` ferme son canal, ce qui arrête la lecture sur la machine. `silent`
      * pour un tic du mode direct, qui ne doit pas voiler la liste toutes les 3 s.
      */
-    const pendingRef = useRef<{ queryId: string; mode: LoadMode; anchor: DeviceLogAnchor; silent: boolean }>({
-        queryId: '',
-        mode: 'replace',
-        anchor: 'newest',
+    const queryRef = useRef<{ turn: number; abort: AbortController | null; silent: boolean }>({
+        turn: 0,
+        abort: null,
         silent: false
     });
-    const bufferRef = useRef<DeviceLogLine[]>([]);
+    const sourcesRef = useRef<{ turn: number; abort: AbortController | null }>({ turn: 0, abort: null });
     const scrollRef = useRef<HTMLDivElement>(null);
     const sentinelRef = useRef<HTMLDivElement>(null);
     /** Lu par le minuteur du mode direct, qui ne doit pas dépendre du rendu. */
@@ -215,34 +204,24 @@ export function LogsPanel({ deviceId }: { deviceId: string }) {
     const scrollActionRef = useRef<ScrollAction>(null);
     /** Distance au bas du contenu, relevée avant une insertion en tête. */
     const bottomGapRef = useRef(0);
-    const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const sourcesWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    const clearWatchdog = useCallback(() => {
-        if (watchdogRef.current !== null) {
-            clearTimeout(watchdogRef.current);
-            watchdogRef.current = null;
-        }
-    }, []);
-    const clearSourcesWatchdog = useCallback(() => {
-        if (sourcesWatchdogRef.current !== null) {
-            clearTimeout(sourcesWatchdogRef.current);
-            sourcesWatchdogRef.current = null;
-        }
-    }, []);
-
-    // Les chiens de garde survivraient au démontage du panneau.
-    useEffect(() => clearWatchdog, [clearWatchdog]);
-    useEffect(() => clearSourcesWatchdog, [clearSourcesWatchdog]);
-
-    useEffect(() => acquireMetrics(deviceId), [deviceId]);
+    // Quitter le panneau ou changer de machine ferme les canaux en cours.
+    useEffect(
+        () => () => {
+            queryRef.current.turn++;
+            queryRef.current.abort?.abort();
+            sourcesRef.current.turn++;
+            sourcesRef.current.abort?.abort();
+        },
+        [deviceId]
+    );
 
     const selectedSource = useMemo(() => sources?.find((s) => s.id === sourceId) ?? null, [sources, sourceId]);
 
     // Reset when the device changes; the effect below re-fetches its sources.
     useEffect(() => {
         setSources(null);
-        setSourcesTimedOut(false);
+        setSourcesError(null);
         setSourceId('');
         setLines([]);
         setAnchor('newest');
@@ -253,99 +232,70 @@ export function LogsPanel({ deviceId }: { deviceId: string }) {
 
     /** (Re)demande l'inventaire des sources : les conteneurs vont et viennent. */
     const requestSources = useCallback(() => {
+        sourcesRef.current.abort?.abort();
+        const abort = new AbortController();
+        const turn = sourcesRef.current.turn + 1;
+        sourcesRef.current = { turn, abort };
         setSourcesLoading(true);
-        setSourcesTimedOut(false);
-        clearSourcesWatchdog();
+        setSourcesError(null);
         // Sans réponse, le panneau dirait « détection… » pour toujours.
-        sourcesWatchdogRef.current = setTimeout(() => {
-            setSourcesLoading(false);
-            setSourcesTimedOut(true);
+        let timedOut = false;
+        const watchdog = setTimeout(() => {
+            timedOut = true;
+            abort.abort();
         }, SOURCES_TIMEOUT_MS);
-        void agent.send('agent.logSources', { deviceId }).catch(() => {
-            clearSourcesWatchdog();
-            setSources([]);
-            setSourcesLoading(false);
-        });
-    }, [deviceId, clearSourcesWatchdog]);
+        deviceLogs
+            .sources(deviceId, { signal: abort.signal })
+            .then(
+                (found) => {
+                    if (turn !== sourcesRef.current.turn) return;
+                    setSources(found);
+                    setSourcesLoading(false);
+                    // Une source disparue entre deux inventaires ne doit pas rester
+                    // sélectionnée : la requête suivante échouerait.
+                    setSourceId((cur) => (found.some((s) => s.id === cur) ? cur : (found[0]?.id ?? '')));
+                },
+                (e: unknown) => {
+                    if (turn !== sourcesRef.current.turn) return;
+                    setSourcesLoading(false);
+                    setSourcesError(
+                        timedOut
+                            ? {
+                                  message: 'L’appareil n’a pas répondu à l’inventaire de ses sources de logs.',
+                                  code: 'conflict'
+                              }
+                            : errorNote(e, 'Les sources de logs n’ont pas pu être listées.')
+                    );
+                }
+            )
+            .finally(() => clearTimeout(watchdog));
+    }, [deviceId]);
 
-    // Subscribe to the source/line pushes and ask for the source inventory.
-    useEffect(() => {
-        const offSources = onServerEvent(DEVICE_LOG_SOURCES_EVENT, deviceLogSourcesPushSchema, (d) => {
-            if (d.deviceId !== deviceId) return;
-            clearSourcesWatchdog();
-            setSources(d.sources);
-            setSourcesLoading(false);
-            setSourcesTimedOut(false);
-            // Une source disparue entre deux inventaires ne doit pas rester
-            // sélectionnée : la requête suivante échouerait.
-            setSourceId((cur) => (d.sources.some((s) => s.id === cur) ? cur : (d.sources[0]?.id ?? '')));
-        });
-        const offLines = onServerEvent(DEVICE_LOG_LINES_EVENT, deviceLogLinesPushSchema, (d) => {
-            const pending = pendingRef.current;
-            if (d.deviceId !== deviceId || d.queryId !== pending.queryId) return;
-            // Borné : sans `done` (un agent mort en plein flux), le tampon
-            // grossirait à chaque interrogation du mode direct. On garde la queue.
-            const merged = bufferRef.current.concat(d.lines);
-            bufferRef.current = merged.length > MAX_BUFFERED_LINES ? merged.slice(-MAX_BUFFERED_LINES) : merged;
-            if (!d.done) return;
+    useEffect(() => requestSources(), [requestSources]);
 
-            clearWatchdog();
-            setLoading(false);
-            // L'agent dit ce qui a échoué sur sa machine : une cause de l'appareil, pas de l'instance.
-            setError(d.error ? { message: d.error, code: 'conflict' } : null);
-            if (d.error) {
+    const runQuery = useCallback(
+        (mode: LoadMode, silent = false) => {
+            if (!sourceId) return;
+            queryRef.current.abort?.abort();
+            const abort = new AbortController();
+            const turn = queryRef.current.turn + 1;
+            queryRef.current = { turn, abort, silent };
+            setLoading(true);
+            setError(null);
+            let timedOut = false;
+            const watchdog = setTimeout(() => {
+                timedOut = true;
+                abort.abort();
+            }, QUERY_TIMEOUT_MS);
+            const failed = (note: ErrorNoteInput): void => {
+                setLoading(false);
                 // Ni la sentinelle ni le direct ne relancent en rafale une source
                 // en erreur : le direct effacerait l'erreur toutes les 3 s pour
                 // la reposer aussitôt.
                 setHasMore(false);
                 setLive(false);
-                return;
-            }
-
-            const page = bufferRef.current;
-            const prepend = pending.mode === 'more' && pending.anchor === 'newest';
-            if (prepend) {
-                const el = scrollRef.current;
-                bottomGapRef.current = el ? el.scrollHeight - el.scrollTop : 0;
-            }
-            scrollActionRef.current =
-                pending.mode === 'replace' ? (pending.anchor === 'newest' ? 'bottom' : 'top') : prepend ? 'keep' : null;
-
-            const keyed = page.map((line) => ({ key: nextKeyRef.current++, line }));
-            const prev = linesRef.current;
-            const next = pending.mode === 'replace' ? keyed : prepend ? [...keyed, ...prev] : [...prev, ...keyed];
-            linesRef.current = next;
-            setLines(next);
-            setHasMore(page.length >= DEVICE_LOG_PAGE_DEFAULT && next.length < MAX_LOADED_LINES);
-        });
-        requestSources();
-        return () => {
-            offSources();
-            offLines();
-        };
-    }, [deviceId, requestSources, clearWatchdog, clearSourcesWatchdog]);
-
-    const runQuery = useCallback(
-        (mode: LoadMode, silent = false) => {
-            if (!sourceId) return;
-            const queryId = crypto.randomUUID();
-            pendingRef.current = { queryId, mode, anchor, silent };
-            bufferRef.current = [];
-            setLoading(true);
-            setError(null);
-            clearWatchdog();
-            watchdogRef.current = setTimeout(() => {
-                // Une interrogation plus récente est passée devant, avec son propre
-                // chien de garde.
-                if (pendingRef.current.queryId !== queryId) return;
-                setLoading(false);
-                setHasMore(false);
-                setLive(false);
-                setError({
-                    message: "L'appareil n'a pas répondu. Resserrez la fenêtre de temps ou le filtre, puis réessayez.",
-                    code: 'conflict'
-                });
-            }, QUERY_TIMEOUT_MS);
+                setError(note);
+            };
             const filter: DeviceLogFilter = {};
             if (search.trim()) {
                 filter.search = search.trim();
@@ -354,25 +304,53 @@ export function LogsPanel({ deviceId }: { deviceId: string }) {
             if (levelMin) filter.levelMin = levelMin;
             if (unit.trim() && selectedSource?.kind === 'journald') filter.unit = unit.trim();
             if (sinceSec) filter.since = Math.floor(Date.now() / 1000) - sinceSec;
-            agent
-                .send('agent.logQuery', {
+            deviceLogs
+                .query(
                     deviceId,
-                    sourceId,
-                    queryId,
-                    filter: Object.keys(filter).length ? filter : undefined,
-                    limit: DEVICE_LOG_PAGE_DEFAULT,
-                    offset: mode === 'replace' ? 0 : linesRef.current.length,
-                    anchor
-                })
-                .catch((e: unknown) => {
-                    clearWatchdog();
-                    setLoading(false);
-                    setHasMore(false);
-                    setLive(false);
-                    setError(errorNote(e, 'Le journal n’a pas pu être lu.'));
-                });
+                    {
+                        sourceId,
+                        filter: Object.keys(filter).length ? filter : undefined,
+                        limit: DEVICE_LOG_PAGE_DEFAULT,
+                        offset: mode === 'replace' ? 0 : linesRef.current.length,
+                        anchor
+                    },
+                    { signal: abort.signal }
+                )
+                .then(
+                    (page) => {
+                        if (turn !== queryRef.current.turn) return;
+                        setLoading(false);
+                        const prepend = mode === 'more' && anchor === 'newest';
+                        if (prepend) {
+                            const el = scrollRef.current;
+                            bottomGapRef.current = el ? el.scrollHeight - el.scrollTop : 0;
+                        }
+                        scrollActionRef.current =
+                            mode === 'replace' ? (anchor === 'newest' ? 'bottom' : 'top') : prepend ? 'keep' : null;
+
+                        const keyed = page.map((line) => ({ key: nextKeyRef.current++, line }));
+                        const prev = linesRef.current;
+                        const next = mode === 'replace' ? keyed : prepend ? [...keyed, ...prev] : [...prev, ...keyed];
+                        linesRef.current = next;
+                        setLines(next);
+                        setHasMore(page.length >= DEVICE_LOG_PAGE_DEFAULT && next.length < MAX_LOADED_LINES);
+                    },
+                    (e: unknown) => {
+                        if (turn !== queryRef.current.turn) return;
+                        failed(
+                            timedOut
+                                ? {
+                                      message:
+                                          "L'appareil n'a pas répondu. Resserrez la fenêtre de temps ou le filtre, puis réessayez.",
+                                      code: 'conflict'
+                                  }
+                                : errorNote(e, 'Le journal n’a pas pu être lu.')
+                        );
+                    }
+                )
+                .finally(() => clearTimeout(watchdog));
         },
-        [deviceId, sourceId, search, regex, levelMin, unit, sinceSec, anchor, selectedSource, clearWatchdog]
+        [deviceId, sourceId, search, regex, levelMin, unit, sinceSec, anchor, selectedSource]
     );
 
     // Debounced auto-run on any filter/source/anchor change.
@@ -502,17 +480,15 @@ export function LogsPanel({ deviceId }: { deviceId: string }) {
     if (sources === null) {
         return (
             <div className={styles.logsPanel}>
-                {sourcesTimedOut ? (
-                    <ErrorNote
-                        note={{
-                            message: 'L’appareil n’a pas répondu à l’inventaire de ses sources de logs.',
-                            code: 'conflict'
-                        }}
-                    >
-                        <Button variant='secondary' onClick={requestSources}>
-                            Réessayer
-                        </Button>
-                    </ErrorNote>
+                {sourcesError ? (
+                    <>
+                        <ErrorNote note={sourcesError}>
+                            <Button variant='secondary' onClick={requestSources}>
+                                Réessayer
+                            </Button>
+                        </ErrorNote>
+                        <DeviceChannelNote deviceId={deviceId} />
+                    </>
                 ) : (
                     <div className={styles.logViewWrap}>
                         <div className={styles.logView} />
@@ -544,7 +520,7 @@ export function LogsPanel({ deviceId }: { deviceId: string }) {
             de temps.
         </p>
     ) : null;
-    const showVeil = loading && !pendingRef.current.silent;
+    const showVeil = loading && !queryRef.current.silent;
 
     // Ce qui restreint la lecture, dit en clair quand elle revient vide.
     const sinceSpan = TIME_PRESETS.find((p) => p.seconds === sinceSec)?.span ?? '';
@@ -655,6 +631,7 @@ export function LogsPanel({ deviceId }: { deviceId: string }) {
                     </button>
                 </div>
                 <div className={styles.logTimeEnd}>
+                    <DeviceChannelNote deviceId={deviceId} className={styles.logSealed} />
                     <span className={styles.logCount}>{`${lines.length} ligne${lines.length > 1 ? 's' : ''}`}</span>
                     <CopyButton value={copyValue} label='Copier les lignes affichées' />
                     <button
@@ -679,6 +656,7 @@ export function LogsPanel({ deviceId }: { deviceId: string }) {
                 </div>
             </div>
 
+            {sourcesError && <ErrorNote note={sourcesError} />}
             {!sources.some((s) => s.kind === 'docker') && <p className={styles.logHint}>{NO_CONTAINERS_HINT}</p>}
 
             <div className={styles.logViewWrap}>

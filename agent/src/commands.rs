@@ -15,11 +15,10 @@ use base64::Engine as _;
 use crate::channels::{Applied, Channels, Received, Sealed};
 use crate::config::Config;
 use crate::docker::DockerEvent;
-use crate::file_channels::FileChannels;
 use crate::files::FilesEvent;
-use crate::logs::LogEvent;
 use crate::packages::PkgEvent;
 use crate::protocol::ClientMessage;
+use crate::streams::{StreamEvent, Streams};
 use crate::sync::SyncEvent;
 use crate::terminal::{TermEvent, TermManager};
 use crate::tunnel::TunnelEvent;
@@ -567,27 +566,27 @@ pub(crate) async fn answer_channel_order<S>(
     send_channel_frame(sink, reply).await;
 }
 
-/// Seal what a file order streams for its browser, and send it. The end of
-/// the stream is the channel's last frame: it closes the channel behind it.
-pub(crate) async fn send_file_channel_event<S>(
+/// Seal what an order streams for its browser, and send it. The end of the
+/// stream is the channel's last frame: it closes the channel behind it.
+pub(crate) async fn send_stream_event<S>(
     sink: &mut S,
     device_id: &str,
     channels: &mut Channels,
-    files: &mut FileChannels,
-    ev: FilesEvent,
+    streams: &mut Streams,
+    ev: StreamEvent,
 ) where
     S: SinkExt<Message> + Unpin,
     S::Error: std::error::Error + Send + Sync + 'static,
 {
     let device_id = device_id.to_string();
     match ev {
-        FilesEvent::Piece { channel_id, data } => {
-            let message = crate::file_channels::piece_message(&data);
+        StreamEvent::Piece { channel_id, data } => {
+            let message = crate::streams::piece_message(&data);
             if let Some(frame) = channels.seal(&channel_id, &message, false) {
                 send_channel_frame(sink, channel_data(device_id, channel_id, frame)).await;
             }
         }
-        FilesEvent::Wrote { channel_id } => {
+        StreamEvent::Wrote { channel_id } => {
             if let Some(credits) = channels.consumed(&channel_id) {
                 let credit = ClientMessage::ChanCredit {
                     device_id,
@@ -597,13 +596,13 @@ pub(crate) async fn send_file_channel_event<S>(
                 send_channel_frame(sink, credit).await;
             }
         }
-        FilesEvent::End { channel_id, error } => {
-            let message = crate::file_channels::end_message(error.as_deref());
+        StreamEvent::End { channel_id, error } => {
+            let message = crate::streams::end_message(error.as_deref());
             if let Some(frame) = channels.seal(&channel_id, &message, true) {
                 let data = channel_data(device_id.clone(), channel_id.clone(), frame);
                 send_channel_frame(sink, data).await;
             }
-            files.close(&channel_id);
+            streams.close(&channel_id);
             if channels.close(&channel_id) {
                 let closed = ClientMessage::ChanClosed {
                     device_id,
@@ -613,7 +612,6 @@ pub(crate) async fn send_file_channel_event<S>(
                 send_channel_frame(sink, closed).await;
             }
         }
-        _ => {}
     }
 }
 
@@ -626,7 +624,7 @@ pub(crate) async fn apply_channel_frame<S>(
     device_id: &str,
     channels: &mut Channels,
     terminals: &mut TermManager,
-    files: &mut FileChannels,
+    streams: &mut Streams,
     channel_id: String,
     opened: Result<Received, &'static str>,
 ) where
@@ -637,10 +635,10 @@ pub(crate) async fn apply_channel_frame<S>(
     let error = match opened {
         Err(reason) => Some(reason.to_string()),
         Ok(received) => {
-            let (applied, closes) = if files.has(&channel_id) {
+            let (applied, closes) = if streams.has(&channel_id) {
                 // An upload's last frame is the end of its stream: the verdict
                 // of the write still has to travel back.
-                let applied = files.apply(&channel_id, &received.plain, received.ended);
+                let applied = streams.apply(&channel_id, &received.plain, received.ended);
                 (applied, false)
             } else {
                 (
@@ -670,7 +668,7 @@ pub(crate) async fn apply_channel_frame<S>(
         }
     };
     terminals.close(&channel_id);
-    files.close(&channel_id);
+    streams.close(&channel_id);
     channels.close(&channel_id);
     let closed = ClientMessage::ChanClosed {
         device_id,
@@ -738,8 +736,6 @@ where
             ok,
             error,
         },
-        // What a file order streams goes out sealed: `send_file_channel_event`.
-        FilesEvent::Piece { .. } | FilesEvent::End { .. } | FilesEvent::Wrote { .. } => return,
         FilesEvent::ArchiveChunk { op_id, seq, data } => ClientMessage::FilesArchiveChunk {
             device_id: device_id.to_string(),
             op_id,
@@ -771,35 +767,6 @@ where
             skipped: stats.skipped,
             changed: stats.changed,
             samples: stats.samples,
-        },
-    };
-    if let Ok(text) = serde_json::to_string(&msg) {
-        let _ = sink.send(Message::Text(text)).await;
-    }
-}
-
-/// Forward one log task event to the server, stamping it with the device id.
-pub(crate) async fn send_log_event<S>(sink: &mut S, device_id: &str, ev: LogEvent)
-where
-    S: SinkExt<Message> + Unpin,
-    S::Error: std::error::Error + Send + Sync + 'static,
-{
-    let msg = match ev {
-        LogEvent::Sources(sources) => ClientMessage::LogSourcesResult {
-            device_id: device_id.to_string(),
-            sources,
-        },
-        LogEvent::Lines {
-            query_id,
-            lines,
-            done,
-            error,
-        } => ClientMessage::LogLines {
-            device_id: device_id.to_string(),
-            query_id,
-            lines,
-            done,
-            error,
         },
     };
     if let Ok(text) = serde_json::to_string(&msg) {
@@ -929,8 +896,8 @@ pub(crate) async fn refuse_order<S>(
             )
             .await;
         }
-        "term.open" | "files.list" | "files.analyze" | "files.search" | "files.download"
-        | "files.put" => {
+        "term.open" | "log.sources" | "log.query" | "files.list" | "files.analyze"
+        | "files.search" | "files.download" | "files.put" => {
             let closed = ClientMessage::ChanClosed {
                 device_id: device_id.to_string(),
                 channel_id: text("channelId"),

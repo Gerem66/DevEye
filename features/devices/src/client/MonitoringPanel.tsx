@@ -15,6 +15,7 @@ import {
 } from 'deveye-sdk-client';
 import {
     AGENT_FILES_CHANNEL_PROBE,
+    AGENT_LOGS_CHANNEL_PROBE,
     AGENT_TERM_CHANNEL_PROBE,
     DEVICE_PRESENCE_EVENT,
     DEVICE_REPORT_EVENT,
@@ -1029,9 +1030,10 @@ export default function MonitoringPanel({ deviceId }: MonitoringPanelProps) {
     const lacksProbe = (probe: string): Unavailable | undefined =>
         online && report !== null && !(report.agent?.probes?.includes(probe) ?? false) ? OLD_AGENT : undefined;
     const noDockerProbe = lacksProbe('docker');
-    // Le terminal et l'explorateur passent par un canal chiffré que l'agent doit connaître.
+    // Le terminal, l'explorateur et les journaux passent par un canal chiffré que l'agent doit connaître.
     const noTermChannelProbe = lacksProbe(AGENT_TERM_CHANNEL_PROBE);
     const noFilesChannelProbe = lacksProbe(AGENT_FILES_CHANNEL_PROBE);
+    const noLogsChannelProbe = lacksProbe(AGENT_LOGS_CHANNEL_PROBE);
     // Ce que la machine refuse chez elle. Lu dans son dernier rapport : sans
     // rapport, rien n'est présumé fermé, et l'agent refusera de toute façon.
     const policy = report?.agent?.policy;
@@ -1075,7 +1077,7 @@ export default function MonitoringPanel({ deviceId }: MonitoringPanelProps) {
             'terminal',
             noTermChannelProbe ?? rootTerminalRefused(selected, report?.agent)
         ),
-        remote('logs', 'Journaux de l’appareil', () => setLogsOpen(true), 'icon-logs'),
+        remote('logs', 'Journaux de l’appareil', () => setLogsOpen(true), 'icon-logs', undefined, noLogsChannelProbe),
         {
             icon: 'icon-server',
             label: 'Conteneurs Docker',

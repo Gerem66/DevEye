@@ -1,8 +1,11 @@
-//! File orders from a browser, each over its own encrypted channel
-//! (`channels.rs`): a listing, a usage analysis, a search, a download and an
-//! upload. What the machine reads or writes travels sealed, and the server
-//! relays it unread. The path stays in clear in the signed order, for the
-//! policy and the gate, and is bound to the handshake.
+//! Orders from a browser that stream over their own encrypted channel
+//! (`channels.rs`): the file orders (a listing, a usage analysis, a search, a
+//! download, an upload) and the log orders (the sources, a query). What the
+//! machine reads or writes travels sealed, and the server relays it unread.
+//!
+//! A file order keeps its path in clear in the signed order, for the policy
+//! and the gate, bound to the handshake. A log order shows nothing: the
+//! source, the filter and the window of a query are sealed in its opening.
 //!
 //! A stream is a run of pieces, then its end, always the last frame of its
 //! direction (mirrors `streamMessage` in @deveye/types): a stream that never
@@ -16,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc as std_mpsc;
 use std::sync::Arc;
 
@@ -24,8 +28,8 @@ use serde::Serialize;
 use tokio::sync::mpsc::Sender;
 
 use crate::channels::{Applied, Channels, Credits, FRAME_BYTES};
-use crate::files::FilesEvent;
-use crate::protocol::{FileMatch, FileSearchFilter};
+use crate::logs::LogWindow;
+use crate::protocol::{FileMatch, FileSearchFilter, LogQuery};
 
 /// The most bytes of a body one frame carries (mirrors `STREAM_PIECE_BYTES`).
 const PIECE_BYTES: usize = FRAME_BYTES - 1;
@@ -51,6 +55,19 @@ pub fn end_message(error: Option<&str>) -> Vec<u8> {
     let mut out = vec![TAG_END];
     out.extend_from_slice(serde_json::Value::Object(body).to_string().as_bytes());
     out
+}
+
+/// What an order streams, for the session loop to seal.
+pub enum StreamEvent {
+    /// One piece of a body: a credit of its channel was taken for it.
+    Piece { channel_id: String, data: Vec<u8> },
+    /// The end of the stream: its channel's last frame.
+    End {
+        channel_id: String,
+        error: Option<String>,
+    },
+    /// One piece of an upload reached the disk.
+    Wrote { channel_id: String },
 }
 
 /// The file orders that stream something back and expect nothing more.
@@ -86,9 +103,14 @@ enum PutStep {
     End,
 }
 
-/// The file orders in progress on the channels of one agent session.
-pub struct FileChannels {
-    tx: Sender<FilesEvent>,
+/// What a read order streams, once its opening said what it asks for.
+type Work = Box<dyn FnOnce(Outlet) + Send>;
+
+const UNREADABLE_OPENING: &str = "Ouverture de session illisible.";
+
+/// The streams in progress on the channels of one agent session.
+pub struct Streams {
+    tx: Sender<StreamEvent>,
     /// Channels that stream a result back: nothing more comes from the browser.
     reads: HashSet<String>,
     /// Uploads: where each piece goes. Dropped before its end, an upload
@@ -96,8 +118,8 @@ pub struct FileChannels {
     puts: HashMap<String, std_mpsc::Sender<PutStep>>,
 }
 
-impl FileChannels {
-    pub fn new(tx: Sender<FilesEvent>) -> Self {
+impl Streams {
+    pub fn new(tx: Sender<StreamEvent>) -> Self {
         Self {
             tx,
             reads: HashSet::new(),
@@ -112,6 +134,29 @@ impl FileChannels {
     /// Answers a read order: reads its opening message, opens the channel and
     /// starts streaming. `Ok` is the answer to send back; `Err`, the reason
     /// nothing was opened.
+    fn open_stream(
+        &mut self,
+        channels: &mut Channels,
+        order: &str,
+        clear: &[&str],
+        channel_id: &str,
+        opening: &str,
+        work: impl FnOnce(&[u8]) -> std::result::Result<Work, String>,
+    ) -> std::result::Result<String, String> {
+        let opening = channels.read(channel_id, order, clear, opening)?;
+        let work = work(opening.payload())?;
+        let (answer, credits) = channels.accept(channel_id, opening, &[])?;
+        self.reads.insert(channel_id.to_string());
+        let out = Outlet {
+            channel_id: channel_id.to_string(),
+            credits,
+            tx: self.tx.clone(),
+        };
+        std::thread::spawn(move || work(out));
+        Ok(answer)
+    }
+
+    /// Answers a file order that reads `path`.
     pub fn open_read(
         &mut self,
         channels: &mut Channels,
@@ -120,37 +165,82 @@ impl FileChannels {
         path: String,
         opening: &str,
     ) -> std::result::Result<String, String> {
-        let opening = channels.read(channel_id, kind.order(), &[path.as_str()], opening)?;
-        // A search's filter is the one thing a read order seals in its opening.
-        let filter = match kind {
-            ReadOrder::Search => Some(
-                serde_json::from_slice::<FileSearchFilter>(opening.payload())
+        let clear = path.clone();
+        let work = move |payload: &[u8]| {
+            // A search's filter is the one thing a file order seals in its opening.
+            let filter = match kind {
+                ReadOrder::Search => serde_json::from_slice::<FileSearchFilter>(payload)
                     .map_err(|_| "Recherche illisible.".to_string())?,
-            ),
-            _ if opening.payload().is_empty() => None,
-            _ => return Err("Ouverture de session illisible.".into()),
+                _ if payload.is_empty() => FileSearchFilter::default(),
+                _ => return Err(UNREADABLE_OPENING.into()),
+            };
+            let work: Work = Box::new(move |out| match kind {
+                ReadOrder::List => out.body(crate::files::list(&path).and_then(json)),
+                ReadOrder::Analyze => out.body(crate::files::analyze(&path).and_then(json)),
+                ReadOrder::Search => {
+                    let found = crate::files::search(&path, &filter);
+                    out.body(found.and_then(|(matches, truncated)| {
+                        json(SearchResult { matches, truncated })
+                    }));
+                }
+                ReadOrder::Download => out.file(Path::new(&path)),
+            });
+            Ok(work)
         };
-        let (answer, credits) = channels.accept(channel_id, opening, &[])?;
-        self.reads.insert(channel_id.to_string());
-        let out = Outlet {
-            channel_id: channel_id.to_string(),
-            credits,
-            tx: self.tx.clone(),
-        };
-        std::thread::spawn(move || match kind {
-            ReadOrder::List => out.body(crate::files::list(&path).and_then(json)),
-            ReadOrder::Analyze => out.body(crate::files::analyze(&path).and_then(json)),
-            ReadOrder::Search => {
-                let filter = filter.unwrap_or_default();
-                let found = crate::files::search(&path, &filter);
-                out.body(
-                    found
-                        .and_then(|(matches, truncated)| json(SearchResult { matches, truncated })),
-                );
+        self.open_stream(
+            channels,
+            kind.order(),
+            &[clear.as_str()],
+            channel_id,
+            opening,
+            work,
+        )
+    }
+
+    /// Answers a `log.sources`: the logs this machine can read.
+    pub fn open_log_sources(
+        &mut self,
+        channels: &mut Channels,
+        channel_id: &str,
+        opening: &str,
+    ) -> std::result::Result<String, String> {
+        let work = |payload: &[u8]| {
+            if !payload.is_empty() {
+                return Err(UNREADABLE_OPENING.into());
             }
-            ReadOrder::Download => out.file(Path::new(&path)),
-        });
-        Ok(answer)
+            let work: Work = Box::new(|out| out.body(json(crate::logs::detect_sources())));
+            Ok(work)
+        };
+        self.open_stream(channels, "log.sources", &[], channel_id, opening, work)
+    }
+
+    /// Answers a `log.query`, which its opening seals whole. Closing the
+    /// channel stops the read: the viewer has moved on.
+    pub fn open_log_query(
+        &mut self,
+        channels: &mut Channels,
+        channel_id: &str,
+        opening: &str,
+    ) -> std::result::Result<String, String> {
+        let work = |payload: &[u8]| {
+            let query: LogQuery = serde_json::from_slice(payload)
+                .map_err(|_| "Interrogation illisible.".to_string())?;
+            let work: Work = Box::new(move |out| {
+                let window = LogWindow {
+                    limit: query
+                        .limit
+                        .map_or(crate::logs::DEFAULT_LIMIT, |limit| limit as usize),
+                    offset: query.offset.unwrap_or(0) as usize,
+                    anchor: query.anchor.unwrap_or_default(),
+                };
+                let filter = query.filter.unwrap_or_default();
+                let lines =
+                    crate::logs::run_query(&query.source_id, &filter, window, out.credits.closed());
+                out.body(lines.and_then(json));
+            });
+            Ok(work)
+        };
+        self.open_stream(channels, "log.query", &[], channel_id, opening, work)
     }
 
     /// Answers a `files.put`: opens the channel and what will take its pieces.
@@ -163,7 +253,7 @@ impl FileChannels {
     ) -> std::result::Result<String, String> {
         let opening = channels.read(channel_id, "files.put", &[path.as_str()], opening)?;
         if !opening.payload().is_empty() {
-            return Err("Ouverture de session illisible.".into());
+            return Err(UNREADABLE_OPENING.into());
         }
         let (answer, credits) = channels.accept(channel_id, opening, &[])?;
         let (steps, incoming) = std_mpsc::channel();
@@ -177,8 +267,8 @@ impl FileChannels {
         Ok(answer)
     }
 
-    /// Applies one message the browser sealed on a file channel: a piece of an
-    /// upload, or its end, which only its last frame carries.
+    /// Applies one message the browser sealed on a stream's channel: a piece
+    /// of an upload, or its end, which only its last frame carries.
     pub fn apply(&mut self, channel_id: &str, message: &[u8], last: bool) -> Applied {
         let Some(steps) = self.puts.get(channel_id) else {
             return Applied::Unknown;
@@ -204,11 +294,11 @@ fn json<T: Serialize>(value: T) -> Result<Vec<u8>> {
     serde_json::to_vec(&value).context("sérialisation")
 }
 
-/// Where a file order sends what it streams: the session loop, which seals it.
+/// Where an order sends what it streams: the session loop, which seals it.
 struct Outlet {
     channel_id: String,
     credits: Arc<Credits>,
-    tx: Sender<FilesEvent>,
+    tx: Sender<StreamEvent>,
 }
 
 impl Outlet {
@@ -217,7 +307,7 @@ impl Outlet {
         self.credits.take()
             && self
                 .tx
-                .blocking_send(FilesEvent::Piece {
+                .blocking_send(StreamEvent::Piece {
                     channel_id: self.channel_id.clone(),
                     data,
                 })
@@ -226,7 +316,7 @@ impl Outlet {
 
     fn end(&self, error: Option<String>) {
         if self.credits.take() {
-            let _ = self.tx.blocking_send(FilesEvent::End {
+            let _ = self.tx.blocking_send(StreamEvent::End {
                 channel_id: self.channel_id.clone(),
                 error,
             });
@@ -286,7 +376,7 @@ impl Outlet {
         match crate::files::archive_dir(path, sink) {
             Ok(sink) => Ok(sink.buf.is_empty() || self.piece(sink.buf)),
             // The walk stopped because the channel closed, not because it failed.
-            Err(_) if !self.credits.is_open() => Ok(false),
+            Err(_) if self.credits.closed().load(Ordering::Relaxed) => Ok(false),
             Err(e) => Err(e),
         }
     }
@@ -340,7 +430,7 @@ fn receive_file(dest: PathBuf, incoming: std_mpsc::Receiver<PutStep>, out: Outle
                 Ok(PutStep::Piece(data)) => {
                     file.write_all(&data)
                         .with_context(|| format!("écriture de {}", dest.display()))?;
-                    let wrote = FilesEvent::Wrote {
+                    let wrote = StreamEvent::Wrote {
                         channel_id: out.channel_id.clone(),
                     };
                     if out.tx.blocking_send(wrote).is_err() {
@@ -399,34 +489,39 @@ mod tests {
         Arc::new(DeviceKey::from_secret([0x42; 32]))
     }
 
-    /// One agent session, as far as file orders go.
+    /// One agent session, as far as streams go.
     struct Session {
         channels: Channels,
-        files: FileChannels,
-        events: tokio::sync::mpsc::Receiver<FilesEvent>,
+        streams: Streams,
+        events: tokio::sync::mpsc::Receiver<StreamEvent>,
     }
 
     fn session() -> Session {
         let (tx, events) = tokio::sync::mpsc::channel(64);
         Session {
             channels: Channels::new(DEVICE, Some(device())),
-            files: FileChannels::new(tx),
+            streams: Streams::new(tx),
             events,
         }
     }
 
-    /// A browser's opening for a file order on `path`, its payload sealed.
-    fn opening(order: &str, path: &str, payload: &[u8]) -> (Browser, String) {
-        let prologue = channel::prologue(DEVICE, CHANNEL, order, &channel::clear(&[path]));
+    /// A browser's opening for an order, its payload sealed.
+    fn opening_of(order: &str, clear: &[&str], payload: &[u8]) -> (Browser, String) {
+        let prologue = channel::prologue(DEVICE, CHANNEL, order, &channel::clear(clear));
         let (browser, message) = Browser::open(device().public(), &prologue, payload);
         (browser, B64.encode(message))
+    }
+
+    /// A browser's opening for a file order on `path`.
+    fn opening(order: &str, path: &str, payload: &[u8]) -> (Browser, String) {
+        opening_of(order, &[path], payload)
     }
 
     impl Session {
         fn read(&mut self, kind: ReadOrder, path: &str, payload: &[u8]) -> Channel {
             let (browser, message) = opening(kind.order(), path, payload);
             let answer = self
-                .files
+                .streams
                 .open_read(&mut self.channels, kind, CHANNEL, path.into(), &message)
                 .unwrap();
             browser.finish(&B64.decode(answer).unwrap()).unwrap()
@@ -442,9 +537,9 @@ mod tests {
                         .expect("the order answers in time")
                         .expect("the order says how it ended");
                 let (plain, last) = match event {
-                    FilesEvent::Piece { data, .. } => (piece_message(&data), false),
-                    FilesEvent::End { error, .. } => (end_message(error.as_deref()), true),
-                    _ => continue,
+                    StreamEvent::Piece { data, .. } => (piece_message(&data), false),
+                    StreamEvent::End { error, .. } => (end_message(error.as_deref()), true),
+                    StreamEvent::Wrote { .. } => continue,
                 };
                 let sealed = self.channels.seal(CHANNEL, &plain, last).unwrap();
                 let opened = browser
@@ -474,7 +569,7 @@ mod tests {
                 .unseal(CHANNEL, frame.seq, frame.last, &B64.encode(&frame.sealed))
                 .unwrap()
                 .unwrap();
-            self.files.apply(CHANNEL, &received.plain, received.ended)
+            self.streams.apply(CHANNEL, &received.plain, received.ended)
         }
     }
 
@@ -566,19 +661,19 @@ mod tests {
         let mut s = session();
         let (_, for_etc) = opening("files.list", "/etc", b"");
         for (kind, path) in [(ReadOrder::List, "/root"), (ReadOrder::Download, "/etc")] {
-            let refused = s
-                .files
-                .open_read(&mut s.channels, kind, CHANNEL, path.into(), &for_etc);
+            let refused =
+                s.streams
+                    .open_read(&mut s.channels, kind, CHANNEL, path.into(), &for_etc);
             assert!(refused.unwrap_err().contains("clé"));
         }
         assert!(s
-            .files
+            .streams
             .open_put(&mut s.channels, CHANNEL, "/etc".into(), &for_etc)
             .is_err());
         // A read order seals nothing in its opening, a search seals a filter.
         let (_, with_payload) = opening("files.list", "/etc", b"{}");
         assert!(s
-            .files
+            .streams
             .open_read(
                 &mut s.channels,
                 ReadOrder::List,
@@ -589,7 +684,7 @@ mod tests {
             .is_err());
         let (_, no_filter) = opening("files.search", "/etc", b"pas du json");
         assert!(s
-            .files
+            .streams
             .open_read(
                 &mut s.channels,
                 ReadOrder::Search,
@@ -598,7 +693,58 @@ mod tests {
                 &no_filter
             )
             .is_err());
-        assert!(!s.files.has(CHANNEL));
+        assert!(!s.streams.has(CHANNEL));
+    }
+
+    impl Session {
+        fn logs(&mut self, order: &str, payload: &[u8]) -> std::result::Result<Channel, String> {
+            let (browser, message) = opening_of(order, &[], payload);
+            let answer = match order {
+                "log.sources" => {
+                    self.streams
+                        .open_log_sources(&mut self.channels, CHANNEL, &message)
+                }
+                _ => self
+                    .streams
+                    .open_log_query(&mut self.channels, CHANNEL, &message),
+            }?;
+            Ok(browser.finish(&B64.decode(answer).unwrap()).unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn log_orders_stream_back_sealed_what_their_opening_asked() {
+        let mut s = session();
+        let mut browser = s.logs("log.sources", b"").unwrap();
+        let (body, error) = s.stream(&mut browser).await;
+        assert_eq!(error, None);
+        assert!(serde_json::from_slice::<serde_json::Value>(&body)
+            .unwrap()
+            .is_array());
+
+        // The query is the opening's sealed payload: the relay never sees it.
+        // A source this machine does not have is named in the sealed end.
+        let mut s = session();
+        let query = br#"{"sourceId":"file:/etc/shadow","filter":{"search":"root"},"limit":10,"anchor":"oldest"}"#;
+        let mut browser = s.logs("log.query", query).unwrap();
+        let (body, error) = s.stream(&mut browser).await;
+        assert!(body.is_empty());
+        assert!(error.unwrap().contains("file:/etc/shadow"));
+    }
+
+    #[test]
+    fn a_log_order_with_another_opening_opens_nothing() {
+        let mut s = session();
+        assert!(s.logs("log.query", b"pas du json").is_err());
+        assert!(s.logs("log.query", br#"{"filter":{}}"#).is_err());
+        assert!(s.logs("log.sources", b"{}").is_err());
+        // An opening written for one order does not open the other.
+        let (_, for_sources) = opening_of("log.sources", &[], b"");
+        let refused = s
+            .streams
+            .open_log_query(&mut s.channels, CHANNEL, &for_sources);
+        assert!(refused.unwrap_err().contains("clé"));
+        assert!(!s.streams.has(CHANNEL));
     }
 
     #[tokio::test]
@@ -613,7 +759,7 @@ mod tests {
         let mut s = session();
         let (browser, message) = opening("files.put", path, b"");
         let answer = s
-            .files
+            .streams
             .open_put(&mut s.channels, CHANNEL, path.into(), &message)
             .unwrap();
         let mut browser = browser.finish(&B64.decode(answer).unwrap()).unwrap();
@@ -621,9 +767,9 @@ mod tests {
         assert_eq!(s.upload(&mut browser, &first, false), Applied::Queued);
         assert!(matches!(
             s.events.recv().await,
-            Some(FilesEvent::Wrote { .. })
+            Some(StreamEvent::Wrote { .. })
         ));
-        s.files.close(CHANNEL);
+        s.streams.close(CHANNEL);
         s.channels.close(CHANNEL);
         for _ in 0..200 {
             if !part_path(&dest).exists() {
@@ -641,7 +787,7 @@ mod tests {
         let mut s = session();
         let (browser, message) = opening("files.put", path, b"");
         let answer = s
-            .files
+            .streams
             .open_put(&mut s.channels, CHANNEL, path.into(), &message)
             .unwrap();
         let mut browser = browser.finish(&B64.decode(answer).unwrap()).unwrap();
@@ -651,15 +797,15 @@ mod tests {
         }
         // A read channel takes nothing, and an end is only the last frame's.
         assert_eq!(
-            s.files.apply("un-autre", &piece_message(b"x"), false),
+            s.streams.apply("un-autre", &piece_message(b"x"), false),
             Applied::Unknown
         );
         assert_eq!(
-            s.files.apply(CHANNEL, &end_message(None), false),
+            s.streams.apply(CHANNEL, &end_message(None), false),
             Applied::Unknown
         );
         assert_eq!(
-            s.files.apply(CHANNEL, &piece_message(b"x"), true),
+            s.streams.apply(CHANNEL, &piece_message(b"x"), true),
             Applied::Unknown
         );
         assert_eq!(
@@ -677,7 +823,7 @@ mod tests {
         let nowhere = dir.path().join("absent").join("x.bin");
         let (browser, message) = opening("files.put", nowhere.to_str().unwrap(), b"");
         let answer = s
-            .files
+            .streams
             .open_put(
                 &mut s.channels,
                 CHANNEL,

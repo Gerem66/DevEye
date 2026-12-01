@@ -35,16 +35,6 @@ pub enum FilesEvent {
         ok: bool,
         error: Option<String>,
     },
-    /// One piece of what a file order streams to its browser (a listing, a
-    /// file): a credit of its channel was taken for it.
-    Piece { channel_id: String, data: Vec<u8> },
-    /// The end of what a file order streams: its channel's last frame.
-    End {
-        channel_id: String,
-        error: Option<String>,
-    },
-    /// One piece of an upload reached the disk.
-    Wrote { channel_id: String },
     /// One piece of a folder archive, sent under one credit.
     ArchiveChunk {
         op_id: String,

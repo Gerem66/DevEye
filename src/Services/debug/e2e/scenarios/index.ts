@@ -4,6 +4,7 @@ import { deviceKey } from './deviceKey';
 import { filesChannel } from './filesChannel';
 import { legacyAccount } from './legacyAccount';
 import { loginEmail } from './loginEmail';
+import { logsChannel } from './logsChannel';
 import { passwordReset } from './passwordReset';
 import { sharedWorkspace } from './sharing';
 import { terminalChannel } from './terminalChannel';
@@ -22,5 +23,6 @@ export const CORE_SCENARIOS = [
     clientTierPages,
     deviceKey,
     terminalChannel,
-    filesChannel
+    filesChannel,
+    logsChannel
 ] as const;

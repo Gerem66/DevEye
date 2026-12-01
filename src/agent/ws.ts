@@ -13,12 +13,10 @@ import {
     AGENT_FILES_ARCHIVE_PROGRESS,
     AGENT_FILES_OP_RESULT,
     AGENT_HELLO,
-    AGENT_LOG_LINES,
     AGENT_DOCKER_DONE,
     AGENT_DOCKER_INVENTORY_RESULT,
     AGENT_DOCKER_PROGRESS,
     AGENT_DOCKER_STATS_RESULT,
-    AGENT_LOG_SOURCES_RESULT,
     AGENT_AUTH_EVENTS,
     AGENT_INTEGRITY,
     AGENT_METRICS_BATCH,
@@ -64,12 +62,10 @@ import {
     handleFilesArchiveEnd,
     handleFilesArchiveProgress,
     handleFilesOpResult,
-    handleLogLines,
     handleDockerDone,
     handleDockerInventoryResult,
     handleDockerProgress,
     handleDockerStatsResult,
-    handleLogSourcesResult,
     handleMetricsBatch,
     handlePkgCount,
     handlePkgDone,
@@ -164,10 +160,6 @@ function dispatch(session: AgentSession, msg: AgentClientMessage): void | Promis
             return handleDockerProgress(session, msg.payload);
         case AGENT_DOCKER_DONE:
             return handleDockerDone(session, msg.payload);
-        case AGENT_LOG_SOURCES_RESULT:
-            return handleLogSourcesResult(session, msg.payload);
-        case AGENT_LOG_LINES:
-            return handleLogLines(session, msg.payload);
         case CHAN_ACCEPT:
             return handleChanAccept(session, msg.payload);
         case CHAN_DATA:

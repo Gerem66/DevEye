@@ -10,13 +10,11 @@ import {
     AGENT_FILES_MUTATE,
     AGENT_FILES_UPLOAD,
     AGENT_LIFECYCLE,
-    AGENT_LOG_QUERY,
     AGENT_DOCKER_ACTION,
     AGENT_DOCKER_INVENTORY,
     AGENT_PKG_INVENTORY,
     type PackageInventory,
     AGENT_DOCKER_STATS,
-    AGENT_LOG_SOURCES,
     AGENT_PKG_LIST,
     AGENT_PKG_UPGRADE,
     AGENT_POWER,
@@ -38,12 +36,10 @@ import {
     CLOUD_SYNC_PROGRESS_EVENT,
     CLOUD_SYNC_STATE_EVENT,
     DEVICE_FILES_OP_EVENT,
-    DEVICE_LOG_LINES_EVENT,
     DEVICE_DOCKER_DONE_EVENT,
     DEVICE_DOCKER_INVENTORY_EVENT,
     DEVICE_DOCKER_PROGRESS_EVENT,
     DEVICE_DOCKER_STATS_EVENT,
-    DEVICE_LOG_SOURCES_EVENT,
     DEVICE_POWER_EVENT,
     DEVICE_PRESENCE_EVENT,
     DEVICE_REPORT_EVENT,
@@ -63,7 +59,6 @@ import {
     type AgentFilesUploadPayload,
     type AgentLifecyclePayload,
     type AgentDockerActionPayload,
-    type AgentLogQueryPayload,
     type AgentPkgUpgradePayload,
     type AgentPowerPayload,
     type AgentServicePayload,
@@ -83,14 +78,12 @@ import {
     type CloudSyncProgressPush,
     type CloudSyncStatePush,
     type DeviceFilesOpPush,
-    type DeviceLogLinesPush,
     type DeviceDockerDonePush,
     type DeviceDockerInventoryPush,
     type DeviceDockerProgressPush,
     type DeviceDockerStatsPush,
     type DockerAction,
     type DockerInventory,
-    type DeviceLogSourcesPush,
     type DevicePowerPush,
     type DevicePresence,
     type DeviceReport,
@@ -162,12 +155,8 @@ export type GrantRefresher = (workspaceId: number) => Promise<void>;
 const MAX_REFRESH_ROUNDS = 3;
 
 const FILES = holders('files');
-const LOGS = holders('logs');
 const DOCKER = holders('docker');
 const SYSTEM = holders('system');
-
-/** Une lecture de journal partage le registre des opérations de fichier, sous un préfixe à elle. */
-const logOp = (queryId: string): string => `log:${queryId}`;
 
 /**
  * À qui va chaque événement d'un appareil. `requester` : à la seule socket qui
@@ -188,9 +177,7 @@ export const DEVICE_EVENT_AUDIENCES: Readonly<Record<string, DeviceAudience | 'r
     [PACKAGE_DONE_EVENT]: SYSTEM,
     [DEVICE_POWER_EVENT]: SYSTEM,
     [DEVICE_SERVICE_EVENT]: SERVICE_MANAGERS,
-    [DEVICE_FILES_OP_EVENT]: 'requester',
-    [DEVICE_LOG_SOURCES_EVENT]: 'requester',
-    [DEVICE_LOG_LINES_EVENT]: 'requester'
+    [DEVICE_FILES_OP_EVENT]: 'requester'
 };
 
 function abortReason(signal: AbortSignal | undefined): Error {
@@ -313,14 +300,12 @@ export class MonitorHub {
         (socket, workspaceId, check) => this.gate(socket, workspaceId, check, true)
     );
     /**
-     * La socket qui a demandé une opération de fichier ou une lecture de
-     * journal, par appareil et identifiant : la réponse ne va qu'à elle. Une
-     * opération lancée sans socket (une sauvegarde) n'y figure pas, et rien
-     * n'en part vers un navigateur.
+     * La socket qui a demandé une opération de fichier, par appareil et
+     * identifiant : la réponse ne va qu'à elle. Une opération lancée sans
+     * socket (une sauvegarde) n'y figure pas, et rien n'en part vers un
+     * navigateur.
      */
     private readonly opOwners = new Map<string, { socket: WebSocket; deviceId: string; audience: DeviceAudience }>();
-    /** Les sockets qui attendent l'inventaire des sources de journal d'un appareil, réponse sans identifiant. */
-    private readonly logSourceAskers = new Map<string, Set<WebSocket>>();
     /** shareId (CloudSync) -> set of subscriber (user) sockets. */
     private readonly syncSubscribers = new Map<number, Set<WebSocket>>();
     /** subscriber socket -> shareId -> l'espace sous lequel l'abonnement a été autorisé. */
@@ -470,7 +455,6 @@ export class MonitorHub {
         for (const [key, owner] of this.opOwners) {
             if (owner.deviceId === deviceId) this.opOwners.delete(key);
         }
-        this.logSourceAskers.delete(deviceId);
         this.publishPresence(deviceId, false);
     }
 
@@ -814,36 +798,6 @@ export class MonitorHub {
     /** Fan out a persistence/privilege change outcome to the device's subscribers. */
     publishService(payload: DeviceServicePush): void {
         this.publishToSubscribers(payload.deviceId, DEVICE_SERVICE_EVENT, payload);
-    }
-
-    /** Ask a connected agent to enumerate its log sources, for `owner`. No-op if offline. */
-    requestLogSources(deviceId: string, owner?: WebSocket): boolean {
-        if (!this.sendToAgent(deviceId, AGENT_LOG_SOURCES)) return false;
-        if (owner) {
-            const askers = this.logSourceAskers.get(deviceId) ?? new Set<WebSocket>();
-            askers.add(owner);
-            this.logSourceAskers.set(deviceId, askers);
-        }
-        return true;
-    }
-
-    /** Ask a connected agent to run one log query, for `owner`. No-op if offline. */
-    requestLogQuery(deviceId: string, payload: AgentLogQueryPayload, owner?: WebSocket): boolean {
-        return this.requestOp(deviceId, AGENT_LOG_QUERY, logOp(payload.queryId), payload, owner, LOGS);
-    }
-
-    /** The log-source inventory, to the sockets that asked for it since the last one. */
-    publishLogSources(payload: DeviceLogSourcesPush): void {
-        const askers = this.logSourceAskers.get(payload.deviceId);
-        if (!askers) return;
-        this.logSourceAskers.delete(payload.deviceId);
-        const frame = JSON.stringify({ command: DEVICE_LOG_SOURCES_EVENT, payload: { ok: true, data: payload } });
-        for (const socket of askers) this.deliver(socket, payload.deviceId, LOGS, () => frame, true);
-    }
-
-    /** One chunk of queried log lines, to the socket that ran the query. */
-    publishLogLines(payload: DeviceLogLinesPush): void {
-        this.sendToOpOwner(payload.deviceId, logOp(payload.queryId), DEVICE_LOG_LINES_EVENT, payload, payload.done);
     }
 
     /**
@@ -1481,10 +1435,6 @@ export class MonitorHub {
         for (const [key, owner] of this.opOwners) {
             if (owner.socket === socket) this.opOwners.delete(key);
         }
-        for (const [deviceId, askers] of this.logSourceAskers) {
-            askers.delete(socket);
-            if (askers.size === 0) this.logSourceAskers.delete(deviceId);
-        }
         const watched = this.socketDevices.get(socket);
         if (watched) {
             for (const id of watched.keys()) {
@@ -1620,10 +1570,6 @@ export interface MonitorTransport {
     requestPower(deviceId: string, payload: AgentPowerPayload): boolean;
     /** Ask the device's agent to stop/restart its own process; false if offline. */
     requestLifecycle(deviceId: string, payload: AgentLifecyclePayload): boolean;
-    /** Ask the device's agent to enumerate its log sources; false if offline. */
-    requestLogSources(deviceId: string): boolean;
-    /** Ask the device's agent to run one log query; false if offline. */
-    requestLogQuery(deviceId: string, payload: AgentLogQueryPayload): boolean;
     /**
      * Ouvre un canal chiffré de cette connexion vers l'agent de l'appareil, et
      * rend la réponse de l'agent. `ChannelRefused` est levée quand rien n'est
@@ -1668,8 +1614,6 @@ export function createMonitorTransport(hub: MonitorHub, socket: WebSocket): Moni
         followDockerOp: (deviceId, opId, task) => hub.followDockerOp(deviceId, opId, task),
         requestPower: (deviceId, payload) => hub.requestPower(deviceId, payload),
         requestLifecycle: (deviceId, payload) => hub.requestLifecycle(deviceId, payload),
-        requestLogSources: (deviceId) => hub.requestLogSources(deviceId, socket),
-        requestLogQuery: (deviceId, payload) => hub.requestLogQuery(deviceId, payload, socket),
         openChannel: (request) => hub.channels.open(socket, request),
         requestFilesMutate: (deviceId, payload) => hub.requestFilesMutate(deviceId, payload, socket),
         subscribeSync: (workspaceId, shareIds) => hub.subscribeSync(socket, workspaceId, shareIds),

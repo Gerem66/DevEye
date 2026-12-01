@@ -2493,7 +2493,7 @@
     word-break: break-word;
 }
 
-/* ── Device log viewer (device.logSources / device.logQuery) ── */
+/* ── Device log viewer (agent.logSources / agent.logQuery) ── */
 .logsPanel {
     display: flex;
     flex-direction: column;
@@ -2625,6 +2625,9 @@
     align-items: center;
     gap: var(--space-xs);
     margin-left: auto;
+}
+.logSealed {
+    margin-right: var(--space-sm);
 }
 .logCount {
     margin-right: var(--space-xs);

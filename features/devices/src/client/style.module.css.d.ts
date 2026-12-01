@@ -211,6 +211,7 @@ declare const styles: {
     readonly logMark: string;
     readonly logMsg: string;
     readonly logRowAction: string;
+    readonly logSealed: string;
     readonly logSearch: string;
     readonly logSentinel: string;
     readonly logSourceSelect: string;

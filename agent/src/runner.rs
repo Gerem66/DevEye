@@ -13,9 +13,7 @@
 //! the tick already ran. The first instant is collected immediately on connect so
 //! the dashboard isn't blank.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -29,13 +27,13 @@ use tracing::{debug, info, warn};
 
 use crate::commands;
 use crate::config::Config;
-use crate::file_channels::ReadOrder;
 use crate::live_status::{self, Conn, Task};
 use crate::metrics::Collector;
 use crate::pause::Pause;
 use crate::protocol::{ClientMessage, DeviceReport, MetricSnapshot, ServerMessage};
 use crate::report;
 use crate::sockets::{self, SocketMap};
+use crate::streams::ReadOrder;
 
 const MAX_BATCH: usize = 100;
 /// Serialized ceiling for one batch frame. A snapshot now carries its process
@@ -632,12 +630,6 @@ async fn stream_session(
     // booléen, sans quoi la fin d'une action brève relâcherait le verrou d'une
     // longue toujours en cours.
     let mut docker_long: Option<String> = None;
-    // Log source/query tasks (a query shells out to journalctl/docker and can return
-    // many lines) stream their results back through this channel, same as packages.
-    let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<crate::logs::LogEvent>(256);
-    // The query in flight per source, with its cancel flag: a newer query on the
-    // same source replaces it, so flipping through sources never stacks reads.
-    let mut log_queries: HashMap<String, (String, Arc<AtomicBool>)> = HashMap::new();
     // Interactive terminals: PTY reader threads push output/exit events here; the
     // manager owns the live sessions and is dropped (killing shells) when we return.
     let (term_tx, mut term_rx) = tokio::sync::mpsc::channel::<crate::terminal::TermEvent>(1024);
@@ -645,13 +637,14 @@ async fn stream_session(
     // The encrypted channels the browser opens to this machine; each dies with
     // the session.
     let mut channels = crate::channels::Channels::new(device_id, crate::device_key::local());
-    // File explorer tasks (list/analyze/search/mutate) stream their results here.
+    // File changes and folder archives report here.
     let (files_tx, mut files_rx) = tokio::sync::mpsc::channel::<crate::files::FilesEvent>(256);
     // Folder archives run on their own threads under the server's credits; the
     // manager cancels them all when the session ends.
     let mut archives = crate::archive::ArchiveManager::new(files_tx.clone());
-    // File orders from a browser, each streaming over its own channel.
-    let mut file_channels = crate::file_channels::FileChannels::new(files_tx.clone());
+    // File and log orders from a browser, each streaming over its own channel.
+    let (stream_tx, mut stream_rx) = tokio::sync::mpsc::channel::<crate::streams::StreamEvent>(256);
+    let mut streams = crate::streams::Streams::new(stream_tx);
     // CloudSync: scans, uploads and the debounced watchers stream through here;
     // the manager owns assignments + watchers and is dropped with the session.
     let (sync_tx, mut sync_rx) = tokio::sync::mpsc::channel::<crate::sync::SyncEvent>(256);
@@ -699,32 +692,14 @@ async fn stream_session(
                 }
                 commands::send_docker_event(&mut sink, device_id, ev).await;
             }
-            Some(ev) = log_rx.recv() => {
-                if let crate::logs::LogEvent::Lines { query_id, done: true, .. } = &ev {
-                    log_queries.retain(|_, (pending, _)| pending != query_id);
-                }
-                commands::send_log_event(&mut sink, device_id, ev).await;
-            }
             Some(ev) = files_rx.recv() => {
-                use crate::files::FilesEvent;
-                match ev {
-                    FilesEvent::Piece { .. } | FilesEvent::End { .. } | FilesEvent::Wrote { .. } => {
-                        commands::send_file_channel_event(
-                            &mut sink,
-                            device_id,
-                            &mut channels,
-                            &mut file_channels,
-                            ev,
-                        )
-                        .await;
-                    }
-                    ev => {
-                        if let FilesEvent::ArchiveEnd { op_id, .. } = &ev {
-                            archives.forget(op_id);
-                        }
-                        commands::send_files_event(&mut sink, device_id, ev).await;
-                    }
+                if let crate::files::FilesEvent::ArchiveEnd { op_id, .. } = &ev {
+                    archives.forget(op_id);
                 }
+                commands::send_files_event(&mut sink, device_id, ev).await;
+            }
+            Some(ev) = stream_rx.recv() => {
+                commands::send_stream_event(&mut sink, device_id, &mut channels, &mut streams, ev).await;
             }
             Some(ev) = sync_rx.recv() => {
                 match ev {
@@ -967,37 +942,15 @@ async fn stream_session(
                             ServerMessage::Power { action } => {
                                 commands::handle_power(&mut sink, device_id, &action).await;
                             }
-                            // Enumerate log sources (off-loop; replies via log_rx).
-                            ServerMessage::LogSources {} => {
-                                tokio::spawn(crate::logs::detect_task(log_tx.clone()));
+                            // Log orders from a browser: each opens a channel and
+                            // streams what it reads, sealed.
+                            ServerMessage::LogSources { channel_id, opening } => {
+                                let opened = streams.open_log_sources(&mut channels, &channel_id, &opening);
+                                commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
-                            // Run a log query (off-loop; streams via log_rx).
-                            ServerMessage::LogQuery {
-                                query_id,
-                                source_id,
-                                filter,
-                                limit,
-                                offset,
-                                anchor,
-                            } => {
-                                let cancel = Arc::new(AtomicBool::new(false));
-                                if let Some((_, previous)) =
-                                    log_queries.insert(source_id.clone(), (query_id.clone(), Arc::clone(&cancel)))
-                                {
-                                    previous.store(true, Ordering::Relaxed);
-                                }
-                                tokio::spawn(crate::logs::run_query_task(
-                                    query_id,
-                                    source_id,
-                                    filter.unwrap_or_default(),
-                                    crate::logs::LogWindow {
-                                        limit: limit.map(|l| l as usize).unwrap_or(crate::logs::DEFAULT_LIMIT),
-                                        offset: offset.unwrap_or(0) as usize,
-                                        anchor: anchor.unwrap_or_default(),
-                                    },
-                                    log_tx.clone(),
-                                    cancel,
-                                ));
+                            ServerMessage::LogQuery { channel_id, opening } => {
+                                let opened = streams.open_log_query(&mut channels, &channel_id, &opening);
+                                commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
                             // Open an interactive terminal (PTY + shell) behind a channel.
                             ServerMessage::TermOpen { channel_id, cols, rows, user, opening } => {
@@ -1013,7 +966,7 @@ async fn stream_session(
                                         device_id,
                                         &mut channels,
                                         &mut terminals,
-                                        &mut file_channels,
+                                        &mut streams,
                                         channel_id,
                                         opened,
                                     )
@@ -1026,7 +979,7 @@ async fn stream_session(
                             // The browser is gone, or done: the shell goes with it.
                             ServerMessage::ChanClose { channel_id } => {
                                 terminals.close(&channel_id);
-                                file_channels.close(&channel_id);
+                                streams.close(&channel_id);
                                 channels.close(&channel_id);
                             }
                             ServerMessage::TunnelOpen { tunnel_id, host, port, window } => {
@@ -1068,26 +1021,26 @@ async fn stream_session(
                             // streams what it reads, sealed.
                             ServerMessage::FilesList { channel_id, path, opening } => {
                                 let kind = ReadOrder::List;
-                                let opened = file_channels.open_read(&mut channels, kind, &channel_id, path, &opening);
+                                let opened = streams.open_read(&mut channels, kind, &channel_id, path, &opening);
                                 commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
                             ServerMessage::FilesAnalyze { channel_id, path, opening } => {
                                 let kind = ReadOrder::Analyze;
-                                let opened = file_channels.open_read(&mut channels, kind, &channel_id, path, &opening);
+                                let opened = streams.open_read(&mut channels, kind, &channel_id, path, &opening);
                                 commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
                             ServerMessage::FilesSearch { channel_id, path, opening } => {
                                 let kind = ReadOrder::Search;
-                                let opened = file_channels.open_read(&mut channels, kind, &channel_id, path, &opening);
+                                let opened = streams.open_read(&mut channels, kind, &channel_id, path, &opening);
                                 commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
                             ServerMessage::FilesDownload { channel_id, path, opening } => {
                                 let kind = ReadOrder::Download;
-                                let opened = file_channels.open_read(&mut channels, kind, &channel_id, path, &opening);
+                                let opened = streams.open_read(&mut channels, kind, &channel_id, path, &opening);
                                 commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
                             ServerMessage::FilesPut { channel_id, path, opening } => {
-                                let opened = file_channels.open_put(&mut channels, &channel_id, path, &opening);
+                                let opened = streams.open_put(&mut channels, &channel_id, path, &opening);
                                 commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
                             ServerMessage::FilesMutate { op_id, op, path, dest } => {

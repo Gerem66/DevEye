@@ -11,6 +11,7 @@
 //! dies with its session.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use base64::Engine;
@@ -31,47 +32,51 @@ const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STA
 /// The frames a channel's producer may still send. Closed with the channel,
 /// which wakes whoever waits on it, for good.
 pub struct Credits {
-    state: Mutex<(u32, bool)>,
+    left: Mutex<u32>,
     wake: Condvar,
+    closed: AtomicBool,
 }
 
 impl Credits {
     fn new(credits: u32) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new((credits, false)),
+            left: Mutex::new(credits),
             wake: Condvar::new(),
+            closed: AtomicBool::new(false),
         })
     }
 
     /// Takes one credit, waiting for it. `false`: the channel is closed.
     pub fn take(&self) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if state.1 {
+            if self.closed.load(Ordering::Relaxed) {
                 return false;
             }
-            if state.0 > 0 {
-                state.0 -= 1;
+            if *left > 0 {
+                *left -= 1;
                 return true;
             }
-            state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+            left = self.wake.wait(left).unwrap_or_else(|e| e.into_inner());
         }
     }
 
-    /// `false` once the channel is closed.
-    pub fn is_open(&self) -> bool {
-        !self.state.lock().unwrap_or_else(|e| e.into_inner()).1
+    /// Raised once the channel is closed: what a long read polls to stop.
+    pub fn closed(&self) -> &AtomicBool {
+        &self.closed
     }
 
     /// Never more than the window at once, whatever the browser grants.
     fn add(&self, credits: u32) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.0 = state.0.saturating_add(credits).min(WINDOW);
+        let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
+        *left = left.saturating_add(credits).min(WINDOW);
         self.wake.notify_all();
     }
 
+    /// Under the lock, so a `take` about to wait cannot miss it.
     fn close(&self) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        let _left = self.left.lock().unwrap_or_else(|e| e.into_inner());
+        self.closed.store(true, Ordering::Relaxed);
         self.wake.notify_all();
     }
 }
@@ -501,10 +506,15 @@ mod tests {
             let credits = credits.clone();
             std::thread::spawn(move || credits.take())
         };
+        assert!(!credits.closed().load(Ordering::Relaxed));
         assert!(channels.close(CHANNEL));
         assert!(
             !waiting.join().unwrap(),
             "a closed channel wakes it for good"
+        );
+        assert!(
+            credits.closed().load(Ordering::Relaxed),
+            "and tells a long read to stop"
         );
         assert!(!channels.close(CHANNEL));
         assert!(channels.seal(CHANNEL, b"trop tard", false).is_none());

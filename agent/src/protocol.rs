@@ -382,7 +382,7 @@ pub enum LogAnchor {
     Oldest,
 }
 
-/// Advanced log-query filter as the server sends it (mirrors `deviceLogFilterSchema`).
+/// Advanced log-query filter (mirrors `deviceLogFilterSchema`).
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct LogFilter {
     #[serde(default)]
@@ -399,6 +399,23 @@ pub struct LogFilter {
     /// Window end, unix epoch seconds.
     #[serde(default)]
     pub until: Option<i64>,
+}
+
+/// One log query, as the browser seals it in the opening of the channel that
+/// carries the answer (mirrors `deviceLogQuerySchema`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct LogQuery {
+    #[serde(rename = "sourceId")]
+    pub source_id: String,
+    #[serde(default)]
+    pub filter: Option<LogFilter>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Lines to skip from the `anchor` end before the returned window.
+    #[serde(default)]
+    pub offset: Option<u32>,
+    #[serde(default)]
+    pub anchor: Option<LogAnchor>,
 }
 
 /// One directory entry (mirrors @deveye/types `fileEntrySchema`). `size` is the
@@ -774,25 +791,6 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// Reply to `log.sources`: the log sources discovered on the host.
-    #[serde(rename = "log.sourcesResult")]
-    LogSourcesResult {
-        #[serde(rename = "deviceId")]
-        device_id: String,
-        sources: Vec<LogSource>,
-    },
-    /// Reply to `log.query`: one chunk of matched log lines (last one `done: true`).
-    #[serde(rename = "log.lines")]
-    LogLines {
-        #[serde(rename = "deviceId")]
-        device_id: String,
-        #[serde(rename = "queryId")]
-        query_id: String,
-        lines: Vec<LogLine>,
-        done: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
     /// The TCP connection of a `tunnel.open` is up.
     #[serde(rename = "tunnel.opened")]
     TunnelOpened {
@@ -1134,25 +1132,21 @@ pub enum ServerMessage {
     /// `agent.powerResult`.
     #[serde(rename = "agent.power")]
     Power { action: String },
-    /// Enumerate the host's log sources (replies `log.sourcesResult`).
+    /// Enumerate the host's log sources over an encrypted channel: the list
+    /// streams back sealed. `opening` is the browser's handshake message, base64.
     #[serde(rename = "log.sources")]
-    LogSources {},
-    /// Run one log query; streams `log.lines` back, the last with `done: true`.
+    LogSources {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        opening: String,
+    },
+    /// Run one log query over an encrypted channel. The query itself (a
+    /// [`LogQuery`]) is sealed in `opening`, and its lines stream back sealed.
     #[serde(rename = "log.query")]
     LogQuery {
-        #[serde(rename = "queryId")]
-        query_id: String,
-        #[serde(rename = "sourceId")]
-        source_id: String,
-        #[serde(default)]
-        filter: Option<LogFilter>,
-        #[serde(default)]
-        limit: Option<u32>,
-        /// Lines to skip from the `anchor` end before the returned window.
-        #[serde(default)]
-        offset: Option<u32>,
-        #[serde(default)]
-        anchor: Option<LogAnchor>,
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        opening: String,
     },
     /// Open an interactive PTY session over an encrypted channel. `user`,
     /// when set, runs the shell under that account (`su -l`); otherwise it's
@@ -1555,8 +1549,10 @@ pub enum ServerMessage {
 /// would exhaust the nonce window) but only lands in a transfer a signed
 /// `sync.applyStart` opened; `agent.update` is not signed so an agent that
 /// predates this format can still be updated.
-pub const SIGNED_COMMANDS: [&str; 26] = [
+pub const SIGNED_COMMANDS: [&str; 28] = [
     "term.open",
+    "log.sources",
+    "log.query",
     "files.list",
     "files.analyze",
     "files.search",

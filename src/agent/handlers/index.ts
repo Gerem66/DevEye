@@ -7,7 +7,6 @@ export {
     handleFilesOpResult
 } from './files';
 export { handleDockerDone, handleDockerInventoryResult, handleDockerProgress, handleDockerStatsResult } from './docker';
-export { handleLogLines, handleLogSourcesResult } from './logs';
 export {
     handleSyncAck,
     handleSyncBusy,

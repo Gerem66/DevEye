@@ -757,23 +757,24 @@ serveur contrôle ce que chaque machine lui a permis**, à ceci près.
   peut ou non lui faire croire). À la demande : journaux (des sources que l'agent
   découvre lui-même : journal système, quatre fichiers de `/var/log`,
   conteneurs ; jamais un chemin libre), fichiers, terminal. Rien de cela n'est
-  persisté. Les lignes d'un journal ne sont relayées qu'à la connexion qui les
-  a demandées, et le serveur les voit passer ; un terminal et les fichiers
-  passent scellés (point suivant). L'état de Docker, des paquets et de
-  l'alimentation est partagé
+  persisté. Un terminal, les fichiers et les journaux passent scellés (point
+  suivant). L'état de Docker, des paquets et de l'alimentation est partagé
   entre ceux qui tiennent la permission de l'ordre sur cette machine
   (`DEVICE_EVENT_AUDIENCES`, `src/agent/hub.ts`) : la simple lecture
   d'Appareils ne donne que la télémétrie.
-- **Le terminal et les fichiers, scellés jusqu'à la machine.** Ce qui se tape
+- **Le terminal, les fichiers et les journaux, scellés jusqu'à la machine.** Ce qui se tape
   dans un terminal (un mot de passe `sudo` compris), ce que le shell écrit, un
   redimensionnement et la fin de la session ne traversent le serveur que
   chiffrés. De même pour l'explorateur de fichiers : la liste d'un dossier,
   son analyse, le filtre et les résultats d'une recherche, les octets d'un
-  fichier téléchargé ou envoyé. Le navigateur ouvre un canal vers la clé de
+  fichier téléchargé ou envoyé. De même pour les journaux d'une machine : la
+  liste de ses sources, la source lue, le filtre, la fenêtre et les lignes.
+  Le navigateur ouvre un canal vers la clé de
   l'appareil (`Noise_NK_25519_AESGCM_SHA256` : `@deveye/types/crypto`,
   `agent/src/channel.rs`). Son message d'ouverture voyage dans l'ordre signé
   (`term.open`, `files.list`, `files.analyze`, `files.search`,
-  `files.download`, `files.put`), la machine y répond (`chan.accept`), puis
+  `files.download`, `files.put`, `log.sources`, `log.query`), la machine y
+  répond (`chan.accept`), puis
   tout passe en trames AES-256-GCM numérotées (`chan.data`) que le hub relaie
   sans les lire (`src/agent/channels.ts`). Une trame perdue, rejouée,
   intervertie ou modifiée ferme la session, et un flux coupé se distingue
@@ -783,7 +784,10 @@ serveur contrôle ce que chaque machine lui a permis**, à ceci près.
   compte d'un terminal, le chemin d'un ordre de fichier restent en clair,
   parce que la politique de la machine, la garde du dossier de l'agent et le
   journal d'audit les lisent, mais ils sont liés à la poignée de main :
-  relayé avec d'autres valeurs, l'ordre n'ouvre rien. Chaque bout n'envoie
+  relayé avec d'autres valeurs, l'ordre n'ouvre rien. Un ordre de journal ne
+  porte rien en clair : le journal d'audit note qu'une lecture a eu lieu sur
+  la machine, une fois par session et par dix minutes, sans pouvoir dire de
+  quelle source. Chaque bout n'envoie
   que ce que l'autre lui a accordé (crédits), et le hub ferme le canal de qui
   dépasse : ni la machine ni la page ne lui font garder plus d'une fenêtre de
   trames. Un canal n'appartient qu'à la connexion qui l'a ouvert, dont le
@@ -793,14 +797,16 @@ serveur contrôle ce que chaque machine lui a permis**, à ceci près.
   que la politique de la machine permet, et garde deux ordres à lui, en clair,
   dont les sauvegardes se servent : lire un dossier (`files.archive`) et
   écrire un fichier (`files.upload`). Il voit toujours qu'un terminal est
-  ouvert ou quel chemin est lu, sur quelle machine, sous quel compte, et le
-  rythme et le volume de ce qui passe ; et sans comparaison de l'empreinte
+  ouvert, quel chemin est lu ou qu'un journal l'est, sur quelle machine, sous
+  quel compte, et le rythme et le volume de ce qui passe ; et sans comparaison
+  de l'empreinte
   (voir [la clé des appareils](#de-bout-en-bout--la-clé-des-appareils)), une
   clé substituée fait de lui un relais qui lit. Créer, renommer ou supprimer
   un fichier ne passe pas par un canal : ces ordres ne portent que des
-  chemins. Un agent qui ne connaît pas le canal (sondes `termChannel` et
-  `filesChannel` absentes de son rapport) n'ouvre plus de terminal ni
-  d'explorateur de fichiers tant qu'il n'est pas mis à jour.
+  chemins. Un agent qui ne connaît pas le canal (sondes `termChannel`,
+  `filesChannel` et `logsChannel` absentes de son rapport) n'ouvre plus de
+  terminal, d'explorateur de fichiers ni de journaux tant qu'il n'est pas mis
+  à jour.
 - **CloudSync** : la racine d'un partage est choisie côté serveur, sous un droit
   qui n'est pas celui du terminal. L'agent refuse un dossier système (`/root` et
   `/var/spool` compris), la racine, son propre dossier, un chemin qu'un lien
@@ -1247,8 +1253,8 @@ l'activité, pas son contenu.
   espace et de ses rôles, membres, adresses invitées, partages et droits.
 - **Journaux** : le journal d'audit garde un an la description de chaque geste,
   qui cite des noms (un partage, une ville) et des chemins (un dossier parcouru,
-  un fichier téléchargé ou écrit, un journal lu sur
-  une machine), avec l'adresse IP. L'historique des connexions garde l'adresse
+  un fichier téléchargé ou écrit), avec l'adresse IP. D'un journal lu sur une
+  machine, il garde le fait et la machine, pas la source. L'historique des connexions garde l'adresse
   IP quatre-vingt-dix jours.
 - **Partout** : les identifiants de ligne, l'espace et le compte propriétaires,
   les dates de création et de modification, les tailles.
