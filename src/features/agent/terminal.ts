@@ -1,21 +1,19 @@
-import { agentTermClose, agentTermInput, agentTermOpen, agentTermResize } from '@deveye/types';
+import { AGENT_TERM_CHANNEL_PROBE, AGENT_TERM_OPEN, agentTermOpen } from '@deveye/types';
 
+import { holders } from '@/agent/audience';
 import { authorizeReachableDevice } from '@/agent/authorize';
-import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
-
-function assertOwnsSession(ctx: FeatureContext, sessionId: string): void {
-    if (!ctx.monitor?.ownsTermSession(sessionId)) {
-        throw new FeatureError('forbidden', 'Cette session de terminal n’est pas la vôtre');
-    }
-}
+import { ChannelRefused } from '@/agent/channels';
+import { parseDeviceReport } from '@/agent/mappers';
+import { defineFeature, FeatureError, type FeatureDefinition } from '../_define';
 
 /**
- * Open an interactive terminal (PTY) on a device, running the agent user's shell.
- * Needs the `terminal` permission on Appareils + agent online. The command only
- * opens the session; PTY output streams back as `device.termOutput` push events
- * and the end as `device.termExit`, to the opening connection only: a shell
- * belongs to whoever opened it, and input is accepted from that connection
- * alone. A remote shell is a powerful action, so the open is audited (warning).
+ * Open an interactive terminal (PTY) on a device, running the agent user's shell,
+ * over an encrypted channel between this connection and the agent. Needs the
+ * `terminal` permission on Appareils + agent online. The command carries the
+ * browser's opening message in a signed order and returns the agent's answer;
+ * what is typed and what the shell writes then travel as `chan.data` frames this
+ * server relays and cannot read. A shell belongs to the connection that opened
+ * it. A remote shell is a powerful action, so the open is audited (warning).
  */
 export const agentTermOpenFeature: FeatureDefinition<
     typeof agentTermOpen.command,
@@ -26,74 +24,43 @@ export const agentTermOpenFeature: FeatureDefinition<
     access: { feature: 'devices', extras: ['terminal'], item: 'deviceId' },
     handler: async (ctx, input) => {
         const row = await authorizeReachableDevice(ctx, input.deviceId, { control: true });
-        const ok = ctx.monitor?.requestTermOpen(row.id, {
-            sessionId: input.sessionId,
-            cols: input.cols,
-            rows: input.rows,
-            user: input.user
-        });
-        if (!ok) throw new FeatureError('conflict', 'Agent hors ligne, ou session déjà ouverte');
+        if (!ctx.monitor) throw new FeatureError('conflict', 'Un terminal ne s’ouvre que depuis une page connectée');
+        if (!parseDeviceReport(row.report_json)?.agent?.probes.includes(AGENT_TERM_CHANNEL_PROBE)) {
+            throw new FeatureError('conflict', 'Agent trop ancien pour cette fonction : mettez-le à jour');
+        }
+        const refused = (e: unknown): never => {
+            if (e instanceof ChannelRefused) throw new FeatureError('conflict', e.message);
+            throw e;
+        };
+        let opening: Promise<string>;
+        try {
+            opening = ctx.monitor.openChannel({
+                deviceId: row.id,
+                workspaceId: ctx.workspaceId,
+                audience: holders('terminal'),
+                command: AGENT_TERM_OPEN,
+                payload: {
+                    channelId: input.channelId,
+                    cols: input.cols,
+                    rows: input.rows,
+                    user: input.user,
+                    opening: input.opening
+                }
+            });
+        } catch (e) {
+            return refused(e);
+        }
+        // L'ordre est parti : la machine a pu ouvrir le shell même si sa réponse se perd.
         ctx.audit({
             action: 'agent.terminal',
             level: 'warning',
             description: `Terminal distant ouvert : « ${row.name} »${input.user ? ` (utilisateur ${input.user})` : ''}`,
-            metadata: { deviceId: row.id, ownerId: row.owner_id, sessionId: input.sessionId, user: input.user ?? null }
+            metadata: { deviceId: row.id, ownerId: row.owner_id, channelId: input.channelId, user: input.user ?? null }
         });
-        return { ok: true };
-    }
-});
-
-/** Send input (keystrokes / paste) to a terminal session. */
-export const agentTermInputFeature: FeatureDefinition<
-    typeof agentTermInput.command,
-    typeof agentTermInput.input,
-    typeof agentTermInput.output
-> = defineFeature({
-    ...agentTermInput,
-    access: { feature: 'devices', extras: ['terminal'], item: 'deviceId' },
-    handler: async (ctx, input) => {
-        const row = await authorizeReachableDevice(ctx, input.deviceId);
-        assertOwnsSession(ctx, input.sessionId);
-        const ok = ctx.monitor?.requestTermInput(row.id, { sessionId: input.sessionId, data: input.data });
-        if (!ok) throw new FeatureError('conflict', 'Agent hors ligne');
-        return { ok: true };
-    }
-});
-
-/** Resize a terminal session's PTY to match the client viewport. */
-export const agentTermResizeFeature: FeatureDefinition<
-    typeof agentTermResize.command,
-    typeof agentTermResize.input,
-    typeof agentTermResize.output
-> = defineFeature({
-    ...agentTermResize,
-    access: { feature: 'devices', extras: ['terminal'], item: 'deviceId' },
-    handler: async (ctx, input) => {
-        const row = await authorizeReachableDevice(ctx, input.deviceId);
-        assertOwnsSession(ctx, input.sessionId);
-        const ok = ctx.monitor?.requestTermResize(row.id, {
-            sessionId: input.sessionId,
-            cols: input.cols,
-            rows: input.rows
-        });
-        if (!ok) throw new FeatureError('conflict', 'Agent hors ligne');
-        return { ok: true };
-    }
-});
-
-/** Close a terminal session (kills the shell on the device). */
-export const agentTermCloseFeature: FeatureDefinition<
-    typeof agentTermClose.command,
-    typeof agentTermClose.input,
-    typeof agentTermClose.output
-> = defineFeature({
-    ...agentTermClose,
-    access: { feature: 'devices', extras: ['terminal'], item: 'deviceId' },
-    handler: async (ctx, input) => {
-        const row = await authorizeReachableDevice(ctx, input.deviceId);
-        assertOwnsSession(ctx, input.sessionId);
-        // A close is best-effort: an offline agent has already torn down its PTYs.
-        ctx.monitor?.requestTermClose(row.id, { sessionId: input.sessionId });
-        return { ok: true };
+        try {
+            return { answer: await opening };
+        } catch (e) {
+            return refused(e);
+        }
     }
 });

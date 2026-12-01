@@ -1,8 +1,10 @@
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { terminalClearFields } from '@deveye/types';
 import {
     answerChannel,
+    channelClear,
     channelPrologue,
     fromHex,
     openChannel,
@@ -33,7 +35,8 @@ interface Case {
     deviceId: string;
     channelId: string;
     kind: string;
-    clear: string;
+    /** Les champs en clair de la demande, dans l'ordre que son genre fixe. */
+    fields: readonly string[];
     /** La clé privée de l'appareil, puis les deux éphémères. */
     deviceSecret: string;
     browserEphemeral: string;
@@ -49,7 +52,7 @@ const CASES: readonly Case[] = [
         deviceId: '11111111-1111-4111-8111-111111111111',
         channelId: 'c0',
         kind: 'log.sources',
-        clear: '',
+        fields: [],
         deviceSecret: '77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a',
         browserEphemeral: '5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb',
         deviceEphemeral: '4242424242424242424242424242424242424242424242424242424242424242',
@@ -62,7 +65,7 @@ const CASES: readonly Case[] = [
         deviceId: '22222222-2222-4222-8222-222222222222',
         channelId: '7f1c9e5a-0001',
         kind: 'term.open',
-        clear: '{"cols":120,"rows":40,"user":"deploy"}',
+        fields: terminalClearFields({ cols: 120, rows: 40, user: 'deploy' }),
         deviceSecret: '4242424242424242424242424242424242424242424242424242424242424242',
         browserEphemeral: '1111111111111111111111111111111111111111111111111111111111111111',
         deviceEphemeral: '2222222222222222222222222222222222222222222222222222222222222222',
@@ -83,7 +86,7 @@ const CASES: readonly Case[] = [
         deviceId: 'device',
         channelId: 'canal',
         kind: 'files.download',
-        clear: '{"path":"/home/léa/Documents/été 2026/relevé.pdf"}',
+        fields: ['/home/léa/Documents/été 2026/relevé.pdf'],
         deviceSecret: 'a8abababababababababababababababababababababababababababababab6b',
         browserEphemeral: '77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a',
         deviceEphemeral: '5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb',
@@ -104,7 +107,7 @@ async function vector(c: Case) {
         deviceId: c.deviceId,
         channelId: c.channelId,
         kind: c.kind,
-        clear: utf8(c.clear)
+        clear: channelClear(c.fields)
     });
     const opening = await openChannel(provider, {
         deviceKey,
@@ -135,7 +138,8 @@ async function vector(c: Case) {
         deviceId: c.deviceId,
         channelId: c.channelId,
         kind: c.kind,
-        clear: c.clear,
+        fields: c.fields,
+        clear: toHex(channelClear(c.fields)),
         deviceSecret: c.deviceSecret,
         deviceKey: toHex(deviceKey),
         browserEphemeral: c.browserEphemeral,
@@ -150,10 +154,18 @@ async function vector(c: Case) {
     };
 }
 
+/** Les champs en clair d'un terminal, tels que chaque bout les tire de sa demande. */
+const TERMINALS: readonly { cols: number; rows: number; user?: string }[] = [
+    { cols: 120, rows: 40, user: 'deploy' },
+    { cols: 80, rows: 24 },
+    { cols: 2000, rows: 1, user: 'léa' }
+];
+
 const vectors = [];
 for (const c of CASES) vectors.push(await vector(c));
+const terminals = TERMINALS.map((open) => ({ ...open, clear: toHex(channelClear(terminalClearFields(open))) }));
 writeFileSync(
     OUT,
-    `${JSON.stringify({ protocol: 'Noise_NK_25519_AESGCM_SHA256', label: 'deveye-chan/1', vectors }, null, 2)}\n`
+    `${JSON.stringify({ protocol: 'Noise_NK_25519_AESGCM_SHA256', label: 'deveye-chan/1', vectors, terminals }, null, 2)}\n`
 );
 console.log(`gen-channel-vectors: ${vectors.length} vecteur(s) écrits dans agent/testdata/channel_vectors.json`);

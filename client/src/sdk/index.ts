@@ -92,6 +92,10 @@ export { DeviceRelayField, useDeviceRelayOptions } from '@/Components/DeviceRela
 export { default as DeviceKeyCheck } from '@/Components/DeviceKeyCheck';
 export { trustedDeviceKey, useDeviceKey } from '@/agentChannel/deviceKey';
 export type { DeviceKeyView } from '@/agentChannel/deviceKey';
+// Un canal chiffré vers l'agent d'une machine : ce qui y passe, le serveur le
+// relaie sans pouvoir le lire.
+export { openAgentChannel } from '@/agentChannel/open';
+export type { AgentChannel, AgentChannelRequest } from '@/agentChannel/open';
 export { PathExclusionsEditor } from '@/Components/PathExclusionsEditor';
 export type { PathExclusionFound, PathExclusionItem } from '@/Components/PathExclusionsEditor';
 /**

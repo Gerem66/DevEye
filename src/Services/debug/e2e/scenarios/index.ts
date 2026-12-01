@@ -5,6 +5,7 @@ import { legacyAccount } from './legacyAccount';
 import { loginEmail } from './loginEmail';
 import { passwordReset } from './passwordReset';
 import { sharedWorkspace } from './sharing';
+import { terminalChannel } from './terminalChannel';
 import { twoFactor } from './twoFactor';
 
 /** Les scénarios du socle, dans l'ordre où ils tournent : le cycle de compte d'abord. */
@@ -18,5 +19,6 @@ export const CORE_SCENARIOS = [
     clientTier,
     clientTierMixed,
     clientTierPages,
-    deviceKey
+    deviceKey,
+    terminalChannel
 ] as const;

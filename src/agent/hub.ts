@@ -37,10 +37,6 @@ import {
     AGENT_SYNC_PUSH_ACK,
     AGENT_SYNC_RENAME,
     AGENT_SYNC_SCAN,
-    AGENT_TERM_CLOSE,
-    AGENT_TERM_INPUT,
-    AGENT_TERM_OPEN,
-    AGENT_TERM_RESIZE,
     AGENT_UPDATE,
     CLOUD_SYNC_CHUNK_EVENT,
     CLOUD_SYNC_PROGRESS_EVENT,
@@ -60,8 +56,6 @@ import {
     DEVICE_PRESENCE_EVENT,
     DEVICE_REPORT_EVENT,
     DEVICE_SERVICE_EVENT,
-    DEVICE_TERM_EXIT_EVENT,
-    DEVICE_TERM_OUTPUT_EVENT,
     METRICS_PUSH_EVENT,
     PACKAGE_COUNT_EVENT,
     PACKAGE_DONE_EVENT,
@@ -96,10 +90,6 @@ import {
     type AgentSyncPushAckPayload,
     type AgentSyncRenamePayload,
     type AgentSyncScanPayload,
-    type AgentTermClosePayload,
-    type AgentTermInputPayload,
-    type AgentTermOpenPayload,
-    type AgentTermResizePayload,
     type AgentUpdatePayload,
     type CloudSyncChunkPush,
     type CloudSyncProgressPush,
@@ -121,8 +111,6 @@ import {
     type DevicePresence,
     type DeviceReport,
     type DeviceServicePush,
-    type DeviceTermExitPush,
-    type DeviceTermOutputPush,
     type MetricSeriesPoint,
     type ProcessSample,
     type MetricSnapshot,
@@ -139,6 +127,7 @@ import type { AgentFolderArchive, AgentFolderArchiveSummary } from '@deveye/type
 import { accessEpochNow } from '@/features/_access';
 import { logger } from '@/logger';
 import { holders, mayReceiveDevice, READERS, SERVICE_MANAGERS, type DeviceAudience, type HubGrants } from './audience';
+import { AgentChannels, type ChannelRequest, type Gated } from './channels';
 import { agentFrame } from './orders';
 import { AgentTunnels } from './tunnels';
 
@@ -185,17 +174,13 @@ const MAX_PENDING_FRAMES = 512;
  */
 export type GrantRefresher = (workspaceId: number) => Promise<void>;
 
-interface PendingFrame {
-    deviceId: string;
-    audience: DeviceAudience;
-    frame: string;
-}
+/** Recalculs d'affilée pour une même file : au-delà, ce qui attend est refusé. */
+const MAX_REFRESH_ROUNDS = 3;
 
 const FILES = holders('files');
 const LOGS = holders('logs');
 const DOCKER = holders('docker');
 const SYSTEM = holders('system');
-const TERMINAL = holders('terminal');
 
 /** Une lecture de journal partage le registre des opérations de fichier, sous un préfixe à elle. */
 const logOp = (queryId: string): string => `log:${queryId}`;
@@ -225,9 +210,7 @@ export const DEVICE_EVENT_AUDIENCES: Readonly<Record<string, DeviceAudience | 'r
     [DEVICE_FILES_CHUNK_EVENT]: 'requester',
     [DEVICE_FILES_OP_EVENT]: 'requester',
     [DEVICE_LOG_SOURCES_EVENT]: 'requester',
-    [DEVICE_LOG_LINES_EVENT]: 'requester',
-    [DEVICE_TERM_OUTPUT_EVENT]: 'requester',
-    [DEVICE_TERM_EXIT_EVENT]: 'requester'
+    [DEVICE_LOG_LINES_EVENT]: 'requester'
 };
 
 function abortReason(signal: AbortSignal | undefined): Error {
@@ -344,13 +327,11 @@ export class MonitorHub {
      * lignes et l'issue que l'agent rapporte la nourrissent puis la soldent.
      */
     private readonly lockTasks = new Map<string, ServiceTask>();
-    /**
-     * Sessions de terminal ouvertes, par identifiant de session : l'appareil et
-     * la socket qui l'a ouverte. Un shell distant n'appartient qu'à qui l'a
-     * ouvert : la sortie ne va qu'à lui, la saisie ne vient que de lui, et sa
-     * socket fermée le referme sur la machine.
-     */
-    private readonly termSessions = new Map<string, { deviceId: string; socket: WebSocket }>();
+    /** Les canaux chiffrés qu'un navigateur ouvre vers une machine (un terminal). */
+    readonly channels = new AgentChannels(
+        (deviceId) => this.agents.get(deviceId),
+        (socket, workspaceId, check) => this.gate(socket, workspaceId, check, true)
+    );
     /**
      * La socket qui a demandé une opération de fichier ou une lecture de
      * journal, par appareil et identifiant : la réponse ne va qu'à elle. Une
@@ -374,11 +355,11 @@ export class MonitorHub {
     private readonly grants = new Map<WebSocket, Map<number, { held: HubGrants; epoch: number }>>();
     private readonly refreshers = new Map<WebSocket, GrantRefresher>();
     /**
-     * Les recalculs en cours, par socket et par espace, avec les réponses qui
-     * attendent leur verdict : une sortie de terminal ne doit pas se perdre
-     * parce qu'un rôle a changé ailleurs dans l'instance.
+     * Les recalculs en cours, par socket et par espace, avec ce qui attend leur
+     * verdict : une réponse ou la trame d'un canal ne doit pas se perdre parce
+     * qu'un rôle a changé ailleurs dans l'instance.
      */
-    private readonly refreshing = new Map<WebSocket, Map<number, PendingFrame[]>>();
+    private readonly refreshing = new Map<WebSocket, Map<number, Gated[]>>();
     /** deviceId → connexions comptées sur la fenêtre courante (voir `noteReconnect`). */
     private readonly reconnects = new Map<string, { since: number; count: number }>();
 
@@ -497,6 +478,7 @@ export class MonitorHub {
         // la nouvelle n'en sait rien.
         this.failArchives(socket, 'La machine s’est déconnectée pendant l’archive.');
         this.tunnels.failSocket(socket, 'La machine s’est déconnectée.');
+        this.channels.failAgent(socket, 'La machine s’est déconnectée.');
         // Only forget the agent if the socket closing is the one we still hold: a
         // fast reconnect may have replaced it, and a late close from the old
         // socket must not evict the new one.
@@ -509,16 +491,6 @@ export class MonitorHub {
             if (owner.deviceId === deviceId) this.opOwners.delete(key);
         }
         this.logSourceAskers.delete(deviceId);
-        // Le shell est mort avec la session de l'agent : son onglet doit le savoir.
-        for (const [sessionId, owner] of this.termSessions) {
-            if (owner.deviceId !== deviceId) continue;
-            this.sendToTermOwner(sessionId, deviceId, DEVICE_TERM_EXIT_EVENT, {
-                deviceId,
-                sessionId,
-                error: 'La machine s’est déconnectée.'
-            } satisfies DeviceTermExitPush);
-            this.termSessions.delete(sessionId);
-        }
         this.publishPresence(deviceId, false);
     }
 
@@ -892,57 +864,6 @@ export class MonitorHub {
     /** One chunk of queried log lines, to the socket that ran the query. */
     publishLogLines(payload: DeviceLogLinesPush): void {
         this.sendToOpOwner(payload.deviceId, logOp(payload.queryId), DEVICE_LOG_LINES_EVENT, payload, payload.done);
-    }
-
-    /**
-     * Open an interactive terminal session on a connected agent, owned by the
-     * requesting socket. No-op if offline; refused if the session id is taken.
-     */
-    requestTermOpen(socket: WebSocket, deviceId: string, payload: AgentTermOpenPayload): boolean {
-        if (this.termSessions.has(payload.sessionId)) return false;
-        if (!this.sendToAgent(deviceId, AGENT_TERM_OPEN, payload)) return false;
-        this.termSessions.set(payload.sessionId, { deviceId, socket });
-        return true;
-    }
-
-    /** Is this terminal session one the socket opened itself? */
-    ownsTermSession(socket: WebSocket, sessionId: string): boolean {
-        return this.termSessions.get(sessionId)?.socket === socket;
-    }
-
-    /** Send terminal input to a connected agent. No-op if offline. */
-    requestTermInput(deviceId: string, payload: AgentTermInputPayload): boolean {
-        return this.sendToAgent(deviceId, AGENT_TERM_INPUT, payload);
-    }
-
-    /** Resize a terminal session on a connected agent. No-op if offline. */
-    requestTermResize(deviceId: string, payload: AgentTermResizePayload): boolean {
-        return this.sendToAgent(deviceId, AGENT_TERM_RESIZE, payload);
-    }
-
-    /** Close a terminal session on a connected agent. No-op if offline. */
-    requestTermClose(deviceId: string, payload: AgentTermClosePayload): boolean {
-        this.termSessions.delete(payload.sessionId);
-        return this.sendToAgent(deviceId, AGENT_TERM_CLOSE, payload);
-    }
-
-    /** La trame d'une session de terminal, à sa seule socket propriétaire. */
-    private sendToTermOwner(sessionId: string, deviceId: string, command: string, data: unknown): void {
-        const owner = this.termSessions.get(sessionId);
-        if (owner?.deviceId !== deviceId) return;
-        this.deliver(owner.socket, deviceId, TERMINAL, () => frameOf(command, data), true);
-    }
-
-    /** A chunk of terminal output, to the session's owner only. */
-    publishTermOutput(payload: DeviceTermOutputPush): void {
-        this.sendToTermOwner(payload.sessionId, payload.deviceId, DEVICE_TERM_OUTPUT_EVENT, payload);
-    }
-
-    /** A terminal session-end, to the session's owner only. */
-    publishTermExit(payload: DeviceTermExitPush): void {
-        if (this.termSessions.get(payload.sessionId)?.deviceId !== payload.deviceId) return;
-        this.sendToTermOwner(payload.sessionId, payload.deviceId, DEVICE_TERM_EXIT_EVENT, payload);
-        this.termSessions.delete(payload.sessionId);
     }
 
     /**
@@ -1391,7 +1312,7 @@ export class MonitorHub {
             if (workspaceId === undefined) continue;
             const g = this.grants.get(socket)?.get(workspaceId);
             if (g === undefined || g.epoch !== epoch) {
-                if (!this.refreshing.get(socket)?.has(workspaceId)) this.refresh(socket, workspaceId, null);
+                if (!this.refreshing.get(socket)?.has(workspaceId)) this.refresh(socket, workspaceId, []);
                 continue;
             }
             if (!g.held.cloudSync) continue;
@@ -1455,11 +1376,9 @@ export class MonitorHub {
 
     /**
      * Envoie à cette socket ce qui s'adresse à `audience` sur cet appareil, si
-     * elle en a *encore* le droit. Refuse par défaut : sans instantané pour
-     * l'espace de l'abonnement, ou avec un instantané d'avant la dernière
-     * mutation d'accès, rien ne part, et le recalcul est demandé. `keep` : la
-     * trame est une réponse attendue, gardée jusqu'au verdict du recalcul ;
-     * sinon c'est un état qui se répétera, et elle se perd sans dommage.
+     * elle le suit et en a *encore* le droit. `keep` : la trame est une réponse
+     * attendue, gardée jusqu'au verdict d'un recalcul ; sinon c'est un état qui
+     * se répétera, et elle se perd sans dommage.
      */
     private deliver(
         socket: WebSocket,
@@ -1470,40 +1389,70 @@ export class MonitorHub {
     ): void {
         const workspaceId = this.socketDevices.get(socket)?.get(deviceId);
         if (workspaceId === undefined) return;
+        const check: Gated = {
+            deviceId,
+            audience,
+            pass: () => {
+                // L'abonnement a pu être retiré pendant le recalcul.
+                if (this.socketDevices.get(socket)?.get(deviceId) === workspaceId) socket.send(frame());
+            },
+            fail: () => undefined
+        };
+        this.gate(socket, workspaceId, check, keep);
+    }
+
+    /**
+     * Fait `pass` si cette socket tient encore `audience` sur l'appareil dans
+     * cet espace, `fail` sinon. Refuse par défaut : sans instantané pour
+     * l'espace, ou avec un instantané d'avant la dernière mutation d'accès, rien
+     * ne passe, et le recalcul est demandé. `keep` : la décision attend alors
+     * son verdict, derrière ce qui attend déjà.
+     */
+    private gate(socket: WebSocket, workspaceId: number, check: Gated, keep: boolean): void {
         const pending = this.refreshing.get(socket)?.get(workspaceId);
         if (pending) {
+            if (!keep) return;
             // Derrière ce qui attend déjà : l'ordre d'un flux ne se refait pas.
-            if (keep && pending.length < MAX_PENDING_FRAMES) pending.push({ deviceId, audience, frame: frame() });
+            if (pending.length < MAX_PENDING_FRAMES) pending.push(check);
+            else check.fail();
             return;
         }
         const g = this.grants.get(socket)?.get(workspaceId);
         if (g !== undefined && g.epoch === accessEpochNow()) {
-            if (mayReceiveDevice(g.held.devices, deviceId, audience)) socket.send(frame());
+            if (mayReceiveDevice(g.held.devices, check.deviceId, check.audience)) check.pass();
+            else check.fail();
             return;
         }
-        this.refresh(socket, workspaceId, keep ? { deviceId, audience, frame: frame() } : null);
+        this.refresh(socket, workspaceId, keep ? [check] : []);
     }
 
-    /** Lance le recalcul des droits d'une socket dans un espace, puis rend ce qui l'attendait. */
-    private refresh(socket: WebSocket, workspaceId: number, first: PendingFrame | null): void {
+    /** Lance le recalcul des droits d'une socket dans un espace, puis tranche ce qui l'attendait. */
+    private refresh(socket: WebSocket, workspaceId: number, queue: Gated[], round = 1): void {
         const refresher = this.refreshers.get(socket);
-        if (!refresher) return;
-        const queue: PendingFrame[] = first ? [first] : [];
-        const byWorkspace = this.refreshing.get(socket) ?? new Map<number, PendingFrame[]>();
+        if (!refresher) {
+            for (const check of queue) check.fail();
+            return;
+        }
+        const byWorkspace = this.refreshing.get(socket) ?? new Map<number, Gated[]>();
         byWorkspace.set(workspaceId, queue);
         this.refreshing.set(socket, byWorkspace);
         void refresher(workspaceId)
             .catch((e: unknown) => logger.error({ err: e, workspaceId }, 'Device grants refresh failed'))
             .finally(() => {
                 if (byWorkspace.get(workspaceId) !== queue) return;
+                const g = this.grants.get(socket)?.get(workspaceId);
+                const fresh = g !== undefined && g.epoch === accessEpochNow();
+                // Un accès a encore bougé pendant le calcul : ce qui attend ne se
+                // jette pas, il attend le calcul suivant.
+                if (!fresh && queue.length > 0 && round < MAX_REFRESH_ROUNDS) {
+                    this.refresh(socket, workspaceId, queue, round + 1);
+                    return;
+                }
                 byWorkspace.delete(workspaceId);
                 if (byWorkspace.size === 0) this.refreshing.delete(socket);
-                const g = this.grants.get(socket)?.get(workspaceId);
-                // Un accès a encore bougé pendant le calcul : la trame suivante le relancera.
-                if (g === undefined || g.epoch !== accessEpochNow()) return;
-                for (const p of queue) {
-                    if (this.socketDevices.get(socket)?.get(p.deviceId) !== workspaceId) continue;
-                    if (mayReceiveDevice(g.held.devices, p.deviceId, p.audience)) socket.send(p.frame);
+                for (const check of queue) {
+                    if (fresh && mayReceiveDevice(g.held.devices, check.deviceId, check.audience)) check.pass();
+                    else check.fail();
                 }
             });
     }
@@ -1513,11 +1462,23 @@ export class MonitorHub {
         this.refreshers.set(socket, refresher);
     }
 
-    /** Les appareils que cette socket suit au titre de cet espace. */
-    subscribedIn(socket: WebSocket, workspaceId: number): string[] {
+    /** Les appareils que cette socket suit, ou sur lesquels elle tient un canal, au titre de cet espace. */
+    reachedIn(socket: WebSocket, workspaceId: number): string[] {
+        const reached = new Set(this.channels.devicesOf(socket, workspaceId));
+        for (const [deviceId, ws] of this.socketDevices.get(socket) ?? []) {
+            if (ws === workspaceId) reached.add(deviceId);
+        }
+        return [...reached];
+    }
+
+    /** Ces appareils ne sont plus visibles de l'espace : ni abonnement ni canal n'y restent à ce titre. */
+    dropReached(socket: WebSocket, workspaceId: number, deviceIds: string[]): void {
         const watched = this.socketDevices.get(socket);
-        if (!watched) return [];
-        return [...watched].filter(([, ws]) => ws === workspaceId).map(([deviceId]) => deviceId);
+        this.unsubscribe(
+            socket,
+            deviceIds.filter((id) => watched?.get(id) === workspaceId)
+        );
+        this.channels.dropDevices(socket, workspaceId, deviceIds);
     }
 
     /**
@@ -1575,13 +1536,8 @@ export class MonitorHub {
     }
 
     dropSubscriber(socket: WebSocket): void {
-        // Un shell dont l'onglet a disparu ne doit pas rester ouvert sur la
-        // machine, à la merci d'une session qui reprendrait son identifiant.
-        for (const [sessionId, owner] of this.termSessions) {
-            if (owner.socket !== socket) continue;
-            this.termSessions.delete(sessionId);
-            this.sendToAgent(owner.deviceId, AGENT_TERM_CLOSE, { sessionId });
-        }
+        // Un shell dont l'onglet a disparu ne doit pas rester ouvert sur la machine.
+        this.channels.dropBrowser(socket);
         for (const [key, owner] of this.opOwners) {
             if (owner.socket === socket) this.opOwners.delete(key);
         }
@@ -1728,16 +1684,12 @@ export interface MonitorTransport {
     requestLogSources(deviceId: string): boolean;
     /** Ask the device's agent to run one log query; false if offline. */
     requestLogQuery(deviceId: string, payload: AgentLogQueryPayload): boolean;
-    /** Open a terminal session on the device's agent; false if offline or id taken. */
-    requestTermOpen(deviceId: string, payload: AgentTermOpenPayload): boolean;
-    /** Is this terminal session one this connection opened itself? */
-    ownsTermSession(sessionId: string): boolean;
-    /** Send terminal input to the device's agent; false if offline. */
-    requestTermInput(deviceId: string, payload: AgentTermInputPayload): boolean;
-    /** Resize a terminal session on the device's agent; false if offline. */
-    requestTermResize(deviceId: string, payload: AgentTermResizePayload): boolean;
-    /** Close a terminal session on the device's agent; false if offline. */
-    requestTermClose(deviceId: string, payload: AgentTermClosePayload): boolean;
+    /**
+     * Ouvre un canal chiffré de cette connexion vers l'agent de l'appareil, et
+     * rend la réponse de l'agent. `ChannelRefused` est levée quand rien n'est
+     * parti, et rejetée quand l'agent refuse ou se tait.
+     */
+    openChannel(request: ChannelRequest): Promise<string>;
     /** Ask the device's agent to list a directory; false if offline. */
     requestFilesList(deviceId: string, payload: AgentFilesListPayload): boolean;
     /** Ask the device's agent to analyse a directory's usage; false if offline. */
@@ -1788,11 +1740,7 @@ export function createMonitorTransport(hub: MonitorHub, socket: WebSocket): Moni
         requestLifecycle: (deviceId, payload) => hub.requestLifecycle(deviceId, payload),
         requestLogSources: (deviceId) => hub.requestLogSources(deviceId, socket),
         requestLogQuery: (deviceId, payload) => hub.requestLogQuery(deviceId, payload, socket),
-        requestTermOpen: (deviceId, payload) => hub.requestTermOpen(socket, deviceId, payload),
-        ownsTermSession: (sessionId) => hub.ownsTermSession(socket, sessionId),
-        requestTermInput: (deviceId, payload) => hub.requestTermInput(deviceId, payload),
-        requestTermResize: (deviceId, payload) => hub.requestTermResize(deviceId, payload),
-        requestTermClose: (deviceId, payload) => hub.requestTermClose(deviceId, payload),
+        openChannel: (request) => hub.channels.open(socket, request),
         requestFilesList: (deviceId, payload) => hub.requestFilesList(deviceId, payload, socket),
         requestFilesAnalyze: (deviceId, payload) => hub.requestFilesAnalyze(deviceId, payload, socket),
         requestFilesSearch: (deviceId, payload) => hub.requestFilesSearch(deviceId, payload, socket),

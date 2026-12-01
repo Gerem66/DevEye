@@ -14,6 +14,7 @@ import {
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import {
+    AGENT_TERM_CHANNEL_PROBE,
     DEVICE_PRESENCE_EVENT,
     DEVICE_REPORT_EVENT,
     devicePresenceSchema,
@@ -1026,6 +1027,10 @@ export default function MonitoringPanel({ deviceId }: MonitoringPanelProps) {
      */
     const noDockerProbe =
         online && report !== null && !(report.agent?.probes?.includes('docker') ?? false) ? OLD_AGENT : undefined;
+    const noTermChannelProbe =
+        online && report !== null && !(report.agent?.probes?.includes(AGENT_TERM_CHANNEL_PROBE) ?? false)
+            ? OLD_AGENT
+            : undefined;
     // Ce que la machine refuse chez elle. Lu dans son dernier rapport : sans
     // rapport, rien n'est présumé fermé, et l'agent refusera de toute façon.
     const policy = report?.agent?.policy;
@@ -1060,7 +1065,7 @@ export default function MonitoringPanel({ deviceId }: MonitoringPanelProps) {
             () => setTerminalOpen(true),
             'icon-terminal',
             'terminal',
-            rootTerminalRefused(selected, report?.agent)
+            noTermChannelProbe ?? rootTerminalRefused(selected, report?.agent)
         ),
         remote('logs', 'Journaux de l’appareil', () => setLogsOpen(true), 'icon-logs'),
         {

@@ -259,18 +259,6 @@ describe('MonitorHub : une machine ne répond que pour elle-même', () => {
         assert.deepEqual(await verdict, { ok: false, error: 'non' });
         assert.deepEqual(lines, ['vrai']);
     });
-
-    it('la fin d’une session de terminal ne vient que de sa machine', () => {
-        const hub = new MonitorHub();
-        const agent = fakeAgent();
-        const viewer = fakeAgent();
-        hub.agentOnline(DEVICE, agent.socket);
-        assert.ok(hub.requestTermOpen(viewer.socket, DEVICE, { sessionId: 's-1', cols: 80, rows: 24 }));
-        hub.publishTermExit({ deviceId: 'dev-other', sessionId: 's-1', code: 0 });
-        assert.ok(hub.ownsTermSession(viewer.socket, 's-1'));
-        hub.publishTermExit({ deviceId: DEVICE, sessionId: 's-1', code: 0 });
-        assert.ok(!hub.ownsTermSession(viewer.socket, 's-1'));
-    });
 });
 
 describe('MonitorHub : agent en pause', () => {
@@ -506,7 +494,7 @@ describe('MonitorHub : qui reçoit ce qu’une machine renvoie', () => {
         const events = Object.entries(types)
             .filter(([name]) => /^(DEVICE|PACKAGE|METRICS)_\w+_EVENT$/.test(name))
             .map(([, value]) => value as string);
-        assert.ok(events.length >= 23);
+        assert.ok(events.length >= 21);
         for (const event of events) {
             assert.ok(event in DEVICE_EVENT_AUDIENCES, `${event} n’a pas d’audience`);
         }
@@ -621,99 +609,372 @@ describe('MonitorHub : la réponse d’une opération va à qui l’a demandée'
     });
 });
 
-describe('MonitorHub : un instantané périmé se recalcule', () => {
-    const TERM_HOLDER = held({ extras: new Set(['terminal']) });
+const CHANNEL = '7f1c9e5a-0000-4000-8000-000000000001';
+const TERM_HOLDER = held({ extras: new Set(['terminal']) });
+const SEALED = 'c2NlbGzDqSBwb3VyIGxlIHRlc3Q=';
 
-    /** Un recalcul que le test laisse aboutir quand il le décide, sous les droits qu'il choisit. */
-    function refresherOf(hub: MonitorHub, browser: ReturnType<typeof fakeBrowser>) {
-        const calls: number[] = [];
-        let release: (grants: DeviceGrants) => void = () => undefined;
-        hub.setRefresher(browser.socket, (workspaceId) => {
-            calls.push(workspaceId);
-            const epoch = accessEpochNow();
-            return new Promise<void>((resolve) => {
-                release = (grants) => {
-                    hub.rememberGrants(browser.socket, workspaceId, { devices: grants, cloudSync: false }, epoch);
-                    resolve();
-                };
-            });
+const termOpen = (channelId = CHANNEL) => ({
+    deviceId: DEVICE,
+    workspaceId: WORKSPACE,
+    audience: { kind: 'extra' as const, key: 'terminal' },
+    command: 'term.open',
+    payload: { channelId, cols: 80, rows: 24, opening: 'A'.repeat(64) }
+});
+
+const frame = (seq: number, channelId = CHANNEL) => ({ channelId, seq, last: false, sealed: SEALED });
+const fromAgent = (seq: number, channelId = CHANNEL) => ({ deviceId: DEVICE, ...frame(seq, channelId) });
+
+/** Une machine, un navigateur qui tient le terminal, et un canal ouvert entre eux. */
+async function openedChannel(grants: DeviceGrants = TERM_HOLDER) {
+    const hub = new MonitorHub();
+    const agent = fakeAgent();
+    hub.agentOnline(DEVICE, agent.socket);
+    const browser = fakeBrowser();
+    hub.rememberGrants(browser.socket, WORKSPACE, { devices: grants, cloudSync: false }, accessEpochNow());
+    const answer = hub.channels.open(browser.socket, termOpen());
+    hub.channels.accepted(DEVICE, agent.socket, { deviceId: DEVICE, channelId: CHANNEL, answer: 'B'.repeat(64) });
+    assert.equal(await answer, 'B'.repeat(64));
+    return { hub, agent, browser };
+}
+
+/** Un recalcul que le test laisse aboutir quand il le décide, sous les droits qu'il choisit. */
+function refresherOf(hub: MonitorHub, browser: ReturnType<typeof fakeBrowser>) {
+    const calls: number[] = [];
+    let release: (grants: DeviceGrants) => void = () => undefined;
+    hub.setRefresher(browser.socket, (workspaceId) => {
+        calls.push(workspaceId);
+        const epoch = accessEpochNow();
+        return new Promise<void>((resolve) => {
+            release = (grants) => {
+                hub.rememberGrants(browser.socket, workspaceId, { devices: grants, cloudSync: false }, epoch);
+                resolve();
+            };
         });
-        return { calls, release: (grants: DeviceGrants) => release(grants) };
-    }
+    });
+    return { calls, release: (grants: DeviceGrants) => release(grants) };
+}
 
-    const output = (data: string) => ({ deviceId: DEVICE, sessionId: 't1', data });
+const commandsOf = (agent: ReturnType<typeof fakeAgent>) => agent.sent.map((f) => f.command);
 
-    it('la sortie d’un terminal attend le recalcul, puis arrive dans l’ordre', async () => {
-        const hub = onlineHub();
-        const browser = watching(hub, TERM_HOLDER);
+describe('MonitorHub : un canal chiffré entre un navigateur et une machine', () => {
+    it('l’ordre d’ouverture part signé, et la réponse de l’agent revient à qui a ouvert', async () => {
+        const hub = new MonitorHub();
+        const agent = fakeAgent();
+        hub.agentOnline(DEVICE, agent.socket);
+        const browser = fakeBrowser();
+        hub.rememberGrants(browser.socket, WORKSPACE, { devices: TERM_HOLDER, cloudSync: false }, accessEpochNow());
+
+        const answer = hub.channels.open(browser.socket, termOpen());
+        const order = agent.sent[0] as { command: string; payload: Record<string, unknown>; sig?: unknown };
+        assert.equal(order.command, 'term.open');
+        assert.deepEqual(order.payload, termOpen().payload);
+        assert.ok(order.sig, 'l’ordre d’ouverture est signé');
+
+        hub.channels.accepted(DEVICE, agent.socket, { deviceId: DEVICE, channelId: CHANNEL, answer: 'B'.repeat(64) });
+        assert.equal(await answer, 'B'.repeat(64));
+        // La réponse est celle de la commande : rien n'est poussé au navigateur.
+        assert.deepEqual(browser.got, []);
+    });
+
+    it('les trames passent dans les deux sens, pour la seule socket qui a ouvert', async () => {
+        const { hub, agent, browser } = await openedChannel();
+        const other = watching(hub, TERM_HOLDER);
+
+        hub.channels.data(browser.socket, frame(0));
+        hub.channels.data(other.socket, frame(1));
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
+
+        assert.deepEqual(commandsOf(agent), ['term.open', 'chan.data']);
+        assert.deepEqual(agent.sent[1].payload, frame(0));
+        assert.deepEqual(browser.got, ['chan.data']);
+        assert.deepEqual(browser.data[0], frame(0));
+        assert.deepEqual(other.got, []);
+        // Ni la fermeture ni les crédits d'une autre socket n'atteignent le canal.
+        hub.channels.close(other.socket, { channelId: CHANNEL });
+        hub.channels.credit(other.socket, { channelId: CHANNEL, credits: 1 });
+        assert.deepEqual(commandsOf(agent), ['term.open', 'chan.data']);
+    });
+
+    it('le refus de l’agent, une machine hors ligne et un identifiant pris font échouer l’ouverture', async () => {
+        const hub = new MonitorHub();
+        const browser = fakeBrowser();
+        hub.rememberGrants(browser.socket, WORKSPACE, { devices: TERM_HOLDER, cloudSync: false }, accessEpochNow());
+        // Rien ne part : le refus est levé sur place, pas rendu plus tard.
+        assert.throws(() => hub.channels.open(browser.socket, termOpen()), /pas connectée/);
+
+        const agent = fakeAgent();
+        hub.agentOnline(DEVICE, agent.socket);
+        const refused = hub.channels.open(browser.socket, termOpen());
+        assert.throws(() => hub.channels.open(browser.socket, termOpen()), /déjà ouverte/);
+        const second = fakeBrowser();
+        assert.throws(() => hub.channels.open(second.socket, termOpen()), /déjà ouverte/);
+        assert.deepEqual(commandsOf(agent), ['term.open']);
+        hub.channels.closed(DEVICE, agent.socket, { deviceId: DEVICE, channelId: CHANNEL, error: 'allow_terminal' });
+        await assert.rejects(refused, /allow_terminal/);
+        assert.deepEqual(browser.got, []);
+
+        // L'identifiant est libre à nouveau, et une page ne tient pas plus de seize canaux.
+        const opened = [];
+        for (let n = 0; n < 16; n++) {
+            const id = `7f1c9e5a-0000-4000-8000-${String(n).padStart(12, '0')}`;
+            opened.push(hub.channels.open(browser.socket, termOpen(id)));
+        }
+        const oneMore = termOpen('7f1c9e5a-0000-4000-8000-0000000000ff');
+        assert.throws(() => hub.channels.open(browser.socket, oneMore), /Trop de sessions/);
+        hub.channels.dropBrowser(browser.socket);
+        for (const pending of opened) await assert.rejects(pending, /fermée/);
+    });
+
+    it('un agent qui ne répond pas fait échouer l’ouverture', async (t) => {
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        const hub = new MonitorHub();
+        const agent = fakeAgent();
+        hub.agentOnline(DEVICE, agent.socket);
+        const browser = fakeBrowser();
+
+        const answer = hub.channels.open(browser.socket, termOpen());
+        t.mock.timers.tick(10_000);
+        await assert.rejects(answer, /ne répond pas/);
+        assert.deepEqual(commandsOf(agent), ['term.open', 'chan.close']);
+        // Une réponse tardive n'ouvre plus rien.
+        hub.channels.accepted(DEVICE, agent.socket, { deviceId: DEVICE, channelId: CHANNEL, answer: 'B'.repeat(64) });
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
+        assert.deepEqual(browser.got, []);
+    });
+
+    it('chaque bout n’envoie que ce que l’autre lui a accordé', async () => {
+        const { hub, agent, browser } = await openedChannel();
+        for (let seq = 0; seq < 32; seq++) hub.channels.agentData(DEVICE, agent.socket, fromAgent(seq));
+        assert.equal(browser.got.length, 32);
+        // Le navigateur rend huit crédits : huit trames de plus, pas neuf.
+        hub.channels.credit(browser.socket, { channelId: CHANNEL, credits: 8 });
+        assert.deepEqual(agent.sent.at(-1), { command: 'chan.credit', payload: { channelId: CHANNEL, credits: 8 } });
+        for (let seq = 32; seq < 40; seq++) hub.channels.agentData(DEVICE, agent.socket, fromAgent(seq));
+        assert.equal(browser.got.length, 40);
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(40));
+        assert.equal(browser.got.at(-1), 'chan.closed');
+        assert.match((browser.data.at(-1) as { error: string }).error, /plus que ce qui lui était permis/);
+        assert.equal(agent.sent.at(-1)?.command, 'chan.close');
+
+        const again = await openedChannel();
+        for (let seq = 0; seq < 32; seq++) again.hub.channels.data(again.browser.socket, frame(seq));
+        again.hub.channels.agentCredit(DEVICE, again.agent.socket, {
+            deviceId: DEVICE,
+            channelId: CHANNEL,
+            credits: 8
+        });
+        assert.deepEqual(again.browser.data.at(-1), { channelId: CHANNEL, credits: 8 });
+        for (let seq = 32; seq < 41; seq++) again.hub.channels.data(again.browser.socket, frame(seq));
+        assert.equal(again.agent.sent.filter((f) => f.command === 'chan.data').length, 40);
+        assert.equal(again.agent.sent.at(-1)?.command, 'chan.close');
+        assert.equal(again.browser.got.at(-1), 'chan.closed');
+    });
+
+    it('accorder plus de crédits que de trames reçues ferme le canal', async () => {
+        const fromBrowser = await openedChannel();
+        fromBrowser.hub.channels.credit(fromBrowser.browser.socket, { channelId: CHANNEL, credits: 1 });
+        assert.equal(fromBrowser.agent.sent.at(-1)?.command, 'chan.close');
+        assert.equal(fromBrowser.browser.got.at(-1), 'chan.closed');
+
+        const fromDevice = await openedChannel();
+        fromDevice.hub.channels.agentCredit(DEVICE, fromDevice.agent.socket, {
+            deviceId: DEVICE,
+            channelId: CHANNEL,
+            credits: 1
+        });
+        assert.equal(fromDevice.agent.sent.at(-1)?.command, 'chan.close');
+        assert.equal(fromDevice.browser.got.at(-1), 'chan.closed');
+    });
+
+    it('le navigateur qui ferme, ou dont la socket tombe, fait fermer sur la machine', async () => {
+        const closing = await openedChannel();
+        closing.hub.channels.close(closing.browser.socket, { channelId: CHANNEL });
+        assert.deepEqual(closing.agent.sent.at(-1), { command: 'chan.close', payload: { channelId: CHANNEL } });
+        // Il le sait déjà : rien ne lui est renvoyé, et ce qui arrive encore se perd.
+        closing.hub.channels.agentData(DEVICE, closing.agent.socket, fromAgent(0));
+        assert.deepEqual(closing.browser.got, []);
+
+        const dropped = await openedChannel();
+        dropped.hub.dropSubscriber(dropped.browser.socket);
+        assert.deepEqual(dropped.agent.sent.at(-1), { command: 'chan.close', payload: { channelId: CHANNEL } });
+        assert.deepEqual(dropped.browser.got, []);
+    });
+
+    it('la fin d’un canal ne vient que de la session de sa machine', async () => {
+        const { hub, agent, browser } = await openedChannel();
+        const stranger = fakeAgent();
+        hub.agentOnline('dev-other', stranger.socket);
+
+        hub.channels.closed('dev-other', stranger.socket, { deviceId: 'dev-other', channelId: CHANNEL });
+        hub.channels.closed(DEVICE, stranger.socket, { deviceId: DEVICE, channelId: CHANNEL });
+        hub.channels.agentData(DEVICE, stranger.socket, fromAgent(0));
+        assert.deepEqual(browser.got, []);
+
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
+        hub.channels.closed(DEVICE, agent.socket, { deviceId: DEVICE, channelId: CHANNEL });
+        assert.deepEqual(browser.got, ['chan.data', 'chan.closed']);
+        assert.deepEqual(browser.data.at(-1), { channelId: CHANNEL });
+        // Fermé par la machine : aucun ordre de fermeture ne lui repart.
+        assert.deepEqual(commandsOf(agent), ['term.open']);
+    });
+
+    it('une machine qui se déconnecte clôt ses canaux chez qui les a ouverts', async () => {
+        const { hub, agent, browser } = await openedChannel();
+        const other = watching(hub, TERM_HOLDER);
+        const opening = hub.channels.open(other.socket, termOpen('7f1c9e5a-0000-4000-8000-000000000002'));
+
+        hub.agentOffline(DEVICE, agent.socket);
+
+        assert.deepEqual(browser.got, ['chan.closed']);
+        assert.match((browser.data[0] as { error: string }).error, /déconnectée/);
+        await assert.rejects(opening, /déconnectée/);
+        assert.deepEqual(
+            other.got.filter((command) => command.startsWith('chan.')),
+            []
+        );
+        // Une session revenue ne retrouve pas les canaux de la précédente.
+        hub.agentOnline(DEVICE, agent.socket);
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
+        assert.deepEqual(browser.got, ['chan.closed']);
+    });
+});
+
+describe('MonitorHub : un instantané périmé se recalcule', () => {
+    const FILES_HOLDER = held({ extras: new Set(['files']) });
+
+    it('les trames d’un canal attendent le recalcul, puis passent dans l’ordre', async () => {
+        const { hub, agent, browser } = await openedChannel();
         const refresh = refresherOf(hub, browser);
-        hub.requestTermOpen(browser.socket, DEVICE, { sessionId: 't1', cols: 80, rows: 24 });
+        hub.subscribe(browser.socket, WORKSPACE, [DEVICE]);
 
         invalidateAccess();
-        hub.publishTermOutput(output('YQ=='));
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
+        hub.channels.data(browser.socket, frame(0));
         hub.publishMetric(DEVICE, {} as never);
-        hub.publishTermOutput(output('Yg=='));
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(1));
+        hub.channels.data(browser.socket, frame(1));
         assert.deepEqual(browser.got, []);
+        assert.deepEqual(commandsOf(agent), ['term.open']);
         assert.deepEqual(refresh.calls, [WORKSPACE]);
 
         refresh.release(TERM_HOLDER);
         await settle();
-        hub.publishTermOutput(output('Yw=='));
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(2));
+        hub.channels.data(browser.socket, frame(2));
         hub.publishMetric(DEVICE, {} as never);
 
         assert.deepEqual(
-            browser.data.map((d) => (d as { data?: string }).data),
-            ['YQ==', 'Yg==', 'Yw==', undefined]
+            browser.data.map((d) => (d as { seq?: number }).seq),
+            [0, 1, 2, undefined]
+        );
+        assert.deepEqual(
+            agent.sent.slice(1).map((f) => f.payload.seq),
+            [0, 1, 2]
         );
         assert.deepEqual(browser.got.at(-1), 'metrics.push');
         assert.deepEqual(refresh.calls, [WORKSPACE]);
     });
 
-    it('un recalcul qui retire le droit jette ce qui attendait', async () => {
-        const hub = onlineHub();
-        const browser = watching(hub, TERM_HOLDER);
+    it('un accès qui bouge encore pendant le recalcul ne fait rien perdre', async () => {
+        const { hub, agent, browser } = await openedChannel();
         const refresh = refresherOf(hub, browser);
-        hub.requestTermOpen(browser.socket, DEVICE, { sessionId: 't1', cols: 80, rows: 24 });
 
         invalidateAccess();
-        hub.publishTermOutput(output('YQ=='));
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
+        invalidateAccess();
+        refresh.release(TERM_HOLDER);
+        await settle();
+        // L'instantané rendu date d'avant le second changement : un autre calcul part.
+        assert.deepEqual(browser.got, []);
+        assert.deepEqual(refresh.calls, [WORKSPACE, WORKSPACE]);
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(1));
+
+        refresh.release(TERM_HOLDER);
+        await settle();
+        assert.deepEqual(
+            browser.data.map((d) => (d as { seq: number }).seq),
+            [0, 1]
+        );
+    });
+
+    it('un recalcul qui retire le droit ferme le canal des deux côtés', async () => {
+        const { hub, agent, browser } = await openedChannel();
+        const refresh = refresherOf(hub, browser);
+
+        invalidateAccess();
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
+        hub.channels.data(browser.socket, frame(0));
         refresh.release(held());
         await settle();
-        hub.publishTermOutput(output('Yg=='));
 
-        assert.deepEqual(browser.got, []);
+        assert.deepEqual(browser.got, ['chan.closed']);
+        assert.match((browser.data[0] as { error: string }).error, /plus accès/);
+        assert.deepEqual(commandsOf(agent), ['term.open', 'chan.close']);
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(1));
+        hub.channels.data(browser.socket, frame(1));
+        assert.deepEqual(browser.got, ['chan.closed']);
+        assert.deepEqual(commandsOf(agent), ['term.open', 'chan.close']);
     });
 
-    it('sans recalcul possible, rien ne part', () => {
-        const hub = onlineHub();
-        const browser = watching(hub, TERM_HOLDER);
-        hub.requestTermOpen(browser.socket, DEVICE, { sessionId: 't1', cols: 80, rows: 24 });
+    it('ce qui attendait le recalcul ne part plus une fois le canal fermé', async () => {
+        const { hub, agent, browser } = await openedChannel();
+        const refresh = refresherOf(hub, browser);
 
         invalidateAccess();
-        hub.publishTermOutput(output('YQ=='));
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
+        hub.channels.data(browser.socket, frame(0));
+        hub.channels.close(browser.socket, { channelId: CHANNEL });
+        refresh.release(TERM_HOLDER);
+        await settle();
 
         assert.deepEqual(browser.got, []);
+        assert.deepEqual(commandsOf(agent), ['term.open', 'chan.close']);
     });
 
-    it('une machine qui se déconnecte clôt ses terminaux chez qui les a ouverts', () => {
-        const hub = new MonitorHub();
-        const agent = fakeAgent();
-        hub.agentOnline(DEVICE, agent.socket);
-        const owner = watching(hub, TERM_HOLDER);
-        const other = watching(hub, TERM_HOLDER);
-        hub.requestTermOpen(owner.socket, DEVICE, { sessionId: 't1', cols: 80, rows: 24 });
+    it('sans recalcul possible, le canal se ferme', async () => {
+        const { hub, agent, browser } = await openedChannel();
 
-        hub.agentOffline(DEVICE, agent.socket);
+        invalidateAccess();
+        hub.channels.agentData(DEVICE, agent.socket, fromAgent(0));
 
-        assert.deepEqual(
-            owner.got.filter((command) => command === 'device.termExit'),
-            ['device.termExit']
-        );
-        assert.deepEqual(
-            other.got.filter((command) => command === 'device.termExit'),
-            []
-        );
-        assert.equal(hub.ownsTermSession(owner.socket, 't1'), false);
+        assert.deepEqual(browser.got, ['chan.closed']);
+        assert.deepEqual(commandsOf(agent), ['term.open', 'chan.close']);
+    });
+
+    it('un appareil sorti de l’espace perd son abonnement et ses canaux', async () => {
+        const { hub, agent, browser } = await openedChannel();
+        hub.subscribe(browser.socket, WORKSPACE, [DEVICE]);
+        hub.subscribe(browser.socket, WORKSPACE + 1, ['dev-other']);
+        assert.deepEqual(hub.reachedIn(browser.socket, WORKSPACE), [DEVICE]);
+
+        hub.dropReached(browser.socket, WORKSPACE, [DEVICE, 'dev-other']);
+
+        assert.deepEqual(browser.got, ['chan.closed']);
+        assert.equal(agent.sent.at(-1)?.command, 'chan.close');
+        assert.deepEqual(hub.reachedIn(browser.socket, WORKSPACE), []);
+        // L'abonnement pris au titre d'un autre espace reste.
+        assert.deepEqual(hub.reachedIn(browser.socket, WORKSPACE + 1), ['dev-other']);
+    });
+
+    it('la réponse d’une opération attend le recalcul, et se perd si le droit est retiré', async () => {
+        const hub = onlineHub();
+        const kept = watching(hub, FILES_HOLDER);
+        const lost = watching(hub, FILES_HOLDER);
+        const keeping = refresherOf(hub, kept);
+        const losing = refresherOf(hub, lost);
+        hub.requestFilesList(DEVICE, { opId: 'l1', path: '/etc' }, kept.socket);
+        hub.requestFilesList(DEVICE, { opId: 'l2', path: '/etc' }, lost.socket);
+
+        invalidateAccess();
+        hub.publishFilesListing({ deviceId: DEVICE, opId: 'l1', listing: null });
+        hub.publishFilesListing({ deviceId: DEVICE, opId: 'l2', listing: null });
+        assert.deepEqual(kept.got, []);
+        keeping.release(FILES_HOLDER);
+        losing.release(held());
+        await settle();
+
+        assert.deepEqual(kept.got, ['device.filesListing']);
+        assert.deepEqual(lost.got, []);
     });
 });
 

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { terminalClearFields } from '@deveye/types';
 import {
+    channelClear,
     channelPrologue,
     fromHex,
     openChannel,
     toHex,
-    utf8,
     webCryptoProvider,
     type Bytes,
     type CryptoProvider
@@ -25,6 +26,7 @@ interface Vector {
     deviceId: string;
     channelId: string;
     kind: string;
+    fields: string[];
     clear: string;
     deviceKey: string;
     browserEphemeral: string;
@@ -37,9 +39,16 @@ interface Vector {
     frames: { from: 'browser' | 'device'; seq: number; last: boolean; plain: string; sealed: string }[];
 }
 
-const { protocol, vectors } = JSON.parse(
+interface TerminalVector {
+    cols: number;
+    rows: number;
+    user?: string;
+    clear: string;
+}
+
+const { protocol, vectors, terminals } = JSON.parse(
     readFileSync(new URL('../../../agent/testdata/channel_vectors.json', import.meta.url), 'utf8')
-) as { protocol: string; vectors: Vector[] };
+) as { protocol: string; vectors: Vector[]; terminals: TerminalVector[] };
 
 const hex = (text: string): Bytes => fromHex(text) ?? assert.fail(`hex : ${text}`);
 
@@ -51,14 +60,23 @@ describe('le canal chiffré vers un agent', () => {
         assert.ok(vectors.length >= 3);
     });
 
+    it('lie un terminal aux champs que l’agent lie de son côté', () => {
+        assert.ok(terminals.length >= 3);
+        for (const { clear, ...open } of terminals) {
+            assert.equal(toHex(channelClear(terminalClearFields(open))), clear);
+        }
+    });
+
     for (const provider of PROVIDERS) {
         for (const v of vectors) {
             it(`écrit et lit les octets que l’agent attend (${provider.kind}) : ${v.name}`, async () => {
+                const clear = channelClear(v.fields);
+                assert.equal(toHex(clear), v.clear);
                 const prologue = channelPrologue({
                     deviceId: v.deviceId,
                     channelId: v.channelId,
                     kind: v.kind,
-                    clear: utf8(v.clear)
+                    clear
                 });
                 assert.equal(toHex(prologue), v.prologue);
 

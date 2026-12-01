@@ -665,6 +665,20 @@ right). Holding the socket is therefore not enough: a TLS-terminating proxy or a
 stolen device token cannot order anything. A config without `order_key` refuses
 every signed order: run `link` again, it keeps the device record.
 
+**Sealed terminals.** A terminal opens over an encrypted channel between the
+browser and this machine. `term.open` carries the browser's half of a handshake
+(`Noise_NK_25519_AESGCM_SHA256`) that only this machine's device key answers;
+what is typed, what the shell writes, a resize and the end of the session then
+travel as sealed, numbered frames (`chan.data`) the server relays and cannot
+read. A frame lost, replayed, reordered or altered ends the session, and a
+session cut short is told from one that ended. The size and the account travel
+in clear, bound to the handshake: relayed with other values, the order opens
+nothing. Two limits. The server still signs the order, so a compromised server
+can open a session of its own, within what the policy above allows. And a
+browser that never compared this machine's key cannot tell a substituted one:
+`deveye-agent status` prints it as `Device key`, the same twenty characters
+DevEye shows on the device.
+
 **The transport.** Plain `http://` is refused unless the server is this very
 machine; `link --insecure-plaintext` (kept as `allow_plaintext`) accepts it
 knowingly, and DevEye then flags the device. The device token travels in the

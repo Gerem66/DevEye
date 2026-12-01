@@ -3,20 +3,23 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import {
-    acquireMetrics,
     Button,
+    DeviceKeyCheck,
     errorNote,
     ErrorNote,
     FeatureSettingsButton,
-    onServerEvent,
+    openAgentChannel,
+    useDeviceKey,
+    type AgentChannel,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import {
-    DEVICE_TERM_EXIT_EVENT,
-    DEVICE_TERM_OUTPUT_EVENT,
-    deviceTermExitPushSchema,
-    deviceTermOutputPushSchema,
-    terminalUser
+    AGENT_TERM_OPEN,
+    TERMINAL_PIECE_BYTES,
+    terminalClearFields,
+    terminalMessage,
+    terminalUser,
+    type TerminalExit
 } from '@deveye/types';
 
 import { agent } from './api';
@@ -36,21 +39,6 @@ function terminalPrefs(deviceId: string): { user: string | undefined; closeOnExi
     };
 }
 
-/** base64 → bytes, for PTY output coming off the wire. */
-function base64ToBytes(b64: string): Uint8Array {
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-}
-
-/** bytes → base64, for keystrokes going to the agent. */
-function bytesToBase64(bytes: Uint8Array): string {
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-}
-
 /** Les couleurs du terminal, prises au thème (`--terminal-*`, sombres dans les deux). */
 function themeColors() {
     const cs = getComputedStyle(document.documentElement);
@@ -65,29 +53,34 @@ function themeColors() {
 
 /**
  * Interactive remote terminal for one device, backed by an agent-side PTY:
- * xterm.js bridged over the WS push channel, PTY sized to the viewport, session
- * closed on unmount. Keystrokes and output are base64 so raw bytes survive JSON.
+ * xterm.js bridged over an encrypted channel to the agent, PTY sized to the
+ * viewport, session closed on unmount. What is typed and what the shell
+ * writes are sealed here and on the machine: the server relays them unread.
  */
 export function TerminalPanel({ deviceId, onClose }: { deviceId: string; onClose?: () => void }) {
     const containerRef = useRef<HTMLDivElement>(null);
     const deviceName = useDevices().devices.find((d) => d.id === deviceId)?.name ?? 'Appareil';
+    const deviceKey = useDeviceKey(deviceId);
     const [exited, setExited] = useState<{ code: number | null; error?: string } | null>(null);
     /** La session n'a pas pu s'ouvrir : un échec de la commande, pas une fin de shell. */
     const [failure, setFailure] = useState<ErrorNoteInput | null>(null);
     // Bumped to force a full remount of the effect (a fresh session) on "restart".
     const [generation, setGeneration] = useState(0);
     const relaunch = () => setGeneration((g) => g + 1);
+    // La clé changée vient d'être confirmée ici : la session repart d'elle-même.
+    const keyChanged = useRef(false);
+    useEffect(() => {
+        if (failure && keyChanged.current && deviceKey.status === 'verified') relaunch();
+        keyChanged.current = deviceKey.status === 'changed';
+    }, [deviceKey.status, failure]);
     // In a ref so the session effect never re-runs on a parent re-render.
     const onCloseRef = useRef(onClose);
     onCloseRef.current = onClose;
-
-    useEffect(() => acquireMetrics(deviceId), [deviceId]);
 
     useEffect(() => {
         const container = containerRef.current;
         if (!container) return;
 
-        const sessionId = crypto.randomUUID();
         setExited(null);
         setFailure(null);
 
@@ -106,6 +99,16 @@ export function TerminalPanel({ deviceId, onClose }: { deviceId: string; onClose
         term.open(container);
 
         let disposed = false;
+        let channel: AgentChannel | null = null;
+        let over = false;
+        // Fin du shell : la popup se ferme, ou reste avec le bandeau. Une session
+        // coupée se dit toujours.
+        const ended = (exit: TerminalExit) => {
+            if (over || disposed) return;
+            over = true;
+            if (!exit.error && terminalPrefs(deviceId).closeOnExit) onCloseRef.current?.();
+            else setExited({ code: exit.code ?? null, error: exit.error });
+        };
         const safeFit = () => {
             try {
                 fit.fit();
@@ -126,29 +129,68 @@ export function TerminalPanel({ deviceId, onClose }: { deviceId: string; onClose
                 safeFit();
                 term.refresh(0, term.rows - 1);
             });
-            void agent
-                .send('agent.termOpen', {
-                    deviceId,
-                    sessionId,
-                    cols: term.cols,
-                    rows: term.rows,
-                    user: terminalPrefs(deviceId).user
-                })
-                .catch((e: unknown) => setFailure(errorNote(e, 'La session n’a pas pu s’ouvrir.')));
+            const size = { cols: term.cols, rows: term.rows };
+            const user = terminalPrefs(deviceId).user;
+            openAgentChannel({
+                deviceId,
+                kind: AGENT_TERM_OPEN,
+                clear: terminalClearFields({ ...size, user }),
+                open: ({ channelId, opening }) =>
+                    agent.send('agent.termOpen', { deviceId, channelId, ...size, user, opening }),
+                // La machine n'écrit pas plus vite que le terminal n'affiche : son
+                // crédit lui revient quand xterm a pris ce qu'elle a envoyé.
+                onMessage: (plain) => {
+                    const event = terminalMessage.readEvent(plain);
+                    if (event?.kind === 'exit') return ended(event.exit);
+                    if (event?.kind !== 'output') return;
+                    return new Promise<void>((shown) => term.write(event.bytes, shown));
+                },
+                onClose: (error) => {
+                    if (error !== null) ended({ error });
+                }
+            }).then(
+                (opened) => {
+                    if (disposed) return opened.close();
+                    channel = opened;
+                    // La fenêtre a pu bouger pendant l'ouverture.
+                    if (term.cols !== size.cols || term.rows !== size.rows) pushResize();
+                },
+                (e: unknown) => {
+                    if (!disposed) setFailure(errorNote(e, 'La session n’a pas pu s’ouvrir.'));
+                }
+            );
         });
 
-        // Keystrokes / paste → agent.
+        // Keystrokes / paste → agent, a pasted megabyte in pieces a frame can hold.
+        const encoder = new TextEncoder();
         const onData = term.onData((d) => {
-            void agent
-                .send('agent.termInput', { deviceId, sessionId, data: bytesToBase64(new TextEncoder().encode(d)) })
-                .catch(() => {});
+            const bytes = encoder.encode(d);
+            for (let at = 0; at < bytes.length; at += TERMINAL_PIECE_BYTES) {
+                const piece = terminalMessage.input(bytes.subarray(at, at + TERMINAL_PIECE_BYTES));
+                void channel?.send(piece).catch(() => {});
+            }
         });
 
-        // Viewport changes → resize the PTY to match.
+        // Viewport changes → resize the PTY to match. A window being dragged asks
+        // for dozens: only the size it settles on travels behind the one in flight.
+        let resizing = false;
+        let resizeAgain = false;
         const pushResize = () => {
-            void agent
-                .send('agent.termResize', { deviceId, sessionId, cols: term.cols, rows: term.rows })
-                .catch(() => {});
+            if (!channel) return;
+            if (resizing) {
+                resizeAgain = true;
+                return;
+            }
+            resizing = true;
+            void channel
+                .send(terminalMessage.resize(term.cols, term.rows))
+                .catch(() => {})
+                .finally(() => {
+                    resizing = false;
+                    if (!resizeAgain) return;
+                    resizeAgain = false;
+                    pushResize();
+                });
         };
         const onResize = term.onResize(pushResize);
         const observer = new ResizeObserver(() => {
@@ -156,25 +198,12 @@ export function TerminalPanel({ deviceId, onClose }: { deviceId: string; onClose
         });
         observer.observe(container);
 
-        // Agent → terminal: output + session end, filtered to this session.
-        const offOutput = onServerEvent(DEVICE_TERM_OUTPUT_EVENT, deviceTermOutputPushSchema, (d) => {
-            if (d.deviceId === deviceId && d.sessionId === sessionId) term.write(base64ToBytes(d.data));
-        });
-        const offExit = onServerEvent(DEVICE_TERM_EXIT_EVENT, deviceTermExitPushSchema, (d) => {
-            if (d.deviceId !== deviceId || d.sessionId !== sessionId) return;
-            // End of shell closes the popup, or keeps it open with the banner.
-            if (terminalPrefs(deviceId).closeOnExit) onCloseRef.current?.();
-            else setExited({ code: d.code ?? null, error: d.error });
-        });
-
         return () => {
             disposed = true;
-            offOutput();
-            offExit();
             onData.dispose();
             onResize.dispose();
             observer.disconnect();
-            void agent.send('agent.termClose', { deviceId, sessionId }).catch(() => {});
+            channel?.close();
             term.dispose();
         };
     }, [deviceId, generation]);
@@ -192,6 +221,8 @@ export function TerminalPanel({ deviceId, onClose }: { deviceId: string; onClose
 
     return (
         <div className={styles.terminalWrap}>
+            {/* Une clé changée refuse l'ouverture : c'est ici qu'elle se compare. */}
+            {failure && deviceKey.status === 'changed' && <DeviceKeyCheck deviceId={deviceId} />}
             {/* Les réglages vivent dans la coquille, à l'échelle de CET
                 appareil ; relancer applique un nouveau compte. */}
             <div className={styles.terminalBar}>

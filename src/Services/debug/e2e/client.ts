@@ -27,6 +27,22 @@ type Envelope = {
     payload: { ok: true; data: unknown } | { ok: false; error: { code: string; message: string; details?: unknown } };
 };
 
+/** Un ordre reçu par un agent d'essai : sa charge, et s'il portait une signature. */
+export interface AgentOrder<T> {
+    payload: T;
+    signed: boolean;
+}
+
+/** Un agent d'essai qui reste connecté : il lit ses ordres et y répond comme le ferait une machine. */
+export interface TestAgent {
+    send(command: string, payload: unknown): void;
+    /** L'ordre suivant de cette commande, déjà reçu ou à venir. */
+    next<T = unknown>(command: string): Promise<AgentOrder<T>>;
+    /** Les ordres de cette commande déjà reçus et pas encore lus. */
+    waiting(command: string): number;
+    close(): void;
+}
+
 /**
  * Un navigateur sans navigateur : HTTP et socket vers ce serveur même, un pot
  * à cookies comme en a une page, et le jeton de l'essai sur chaque requête.
@@ -46,6 +62,7 @@ export function createTestClient({
 }) {
     const jar = new Map<string, string>();
     const pending = new Map<string, Pending>();
+    const pushListeners = new Set<(command: string, data: unknown) => void>();
     let socket: WebSocket | null = null;
 
     const cookieHeader = (): string => [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
@@ -142,6 +159,9 @@ export function createTestClient({
                         return;
                     }
                     const waiting = msg.requestId ? pending.get(msg.requestId) : undefined;
+                    if (!msg.requestId && msg.payload.ok) {
+                        for (const fn of [...pushListeners]) fn(msg.command, msg.payload.data);
+                    }
                     if (!waiting || !msg.requestId) return;
                     pending.delete(msg.requestId);
                     clearTimeout(waiting.timer);
@@ -188,6 +208,18 @@ export function createTestClient({
             });
         },
 
+        /** Une trame sans réponse, comme en poste une page sur la voie rapide (curseurs, canaux). */
+        post(command: string, payload: unknown): void {
+            if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Socket non connectée');
+            socket.send(JSON.stringify({ requestId: '-', command, payload }));
+        },
+
+        /** Ce que le serveur pousse sans qu'on le demande. Rend le désabonnement. */
+        onPush(fn: (command: string, data: unknown) => void): () => void {
+            pushListeners.add(fn);
+            return () => pushListeners.delete(fn);
+        },
+
         /** La socket est ouverte : sans elle, la page n'a plus de session. */
         connected(): boolean {
             return socket?.readyState === WebSocket.OPEN;
@@ -231,6 +263,72 @@ export function createTestClient({
                     if (msg.command === AGENT_ACK) settle();
                 });
                 ws.addEventListener('error', () => settle('Agent : socket refusée'));
+            });
+        },
+
+        /**
+         * Un agent qui reste : sa socket sous son jeton, son bonjour, puis les
+         * ordres qu'il reçoit. Résout à l'accusé du bonjour.
+         */
+        agent(deviceToken: string, hello: { agentVersion: string; deviceKey?: string }): Promise<TestAgent> {
+            return new Promise((resolve, reject) => {
+                const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/agent`, {
+                    headers: { authorization: `Bearer ${deviceToken}`, [RUN_HEADER]: runToken }
+                });
+                const inbox = new Map<string, AgentOrder<unknown>[]>();
+                const waiters = new Map<string, ((order: AgentOrder<unknown>) => void)[]>();
+                let greeted = false;
+                const agent: TestAgent = {
+                    send: (command, payload) => ws.send(JSON.stringify({ command, payload })),
+                    next: <T>(command: string) =>
+                        new Promise<AgentOrder<T>>((deliver, fail) => {
+                            const ready = inbox.get(command)?.shift();
+                            if (ready) return deliver(ready as AgentOrder<T>);
+                            const timer = setTimeout(
+                                () => fail(new Error(`Agent : aucun ordre ${command} en ${HTTP_TIMEOUT_MS / 1000} s`)),
+                                HTTP_TIMEOUT_MS
+                            );
+                            const list = waiters.get(command) ?? [];
+                            list.push((order) => {
+                                clearTimeout(timer);
+                                deliver(order as AgentOrder<T>);
+                            });
+                            waiters.set(command, list);
+                        }),
+                    waiting: (command) => inbox.get(command)?.length ?? 0,
+                    close: () => {
+                        if (ws.readyState <= WebSocket.OPEN) ws.close();
+                    }
+                };
+                const timer = setTimeout(() => {
+                    agent.close();
+                    reject(new Error('Agent : pas d’accusé du serveur'));
+                }, HTTP_TIMEOUT_MS);
+                signal.addEventListener('abort', agent.close, { once: true });
+                ws.addEventListener('open', () => agent.send(AGENT_HELLO, hello));
+                ws.addEventListener('message', (event) => {
+                    let msg: { command?: string; payload?: unknown; sig?: unknown };
+                    try {
+                        msg = JSON.parse(String(event.data));
+                    } catch {
+                        return;
+                    }
+                    if (typeof msg.command !== 'string') return;
+                    if (!greeted && msg.command === AGENT_ACK) {
+                        greeted = true;
+                        clearTimeout(timer);
+                        resolve(agent);
+                        return;
+                    }
+                    const order = { payload: msg.payload, signed: msg.sig !== undefined };
+                    const waiter = waiters.get(msg.command)?.shift();
+                    if (waiter) waiter(order);
+                    else inbox.set(msg.command, [...(inbox.get(msg.command) ?? []), order]);
+                });
+                ws.addEventListener('error', () => {
+                    clearTimeout(timer);
+                    reject(new Error('Agent : socket refusée'));
+                });
             });
         }
     };

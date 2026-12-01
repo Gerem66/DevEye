@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn a_signed_order_verifies_and_a_tampered_one_does_not() {
         let mut guard = OrderGuard::new(Some(&pinned()), DEVICE);
-        let payload = r#"{"sessionId":"s1","cols":80,"rows":24}"#;
+        let payload = r#"{"channelId":"s1","opening":"AA==","cols":80,"rows":24}"#;
         let good = frame("term.open", payload, "n1", NOW);
         assert_eq!(check(&mut guard, &good, NOW), Ok(()));
 
@@ -360,7 +360,12 @@ mod tests {
         for key in [None, Some("not base64"), Some("AAAA")] {
             let mut guard = OrderGuard::new(key, DEVICE);
             assert!(!guard.has_key());
-            let order = frame("term.open", r#"{"sessionId":"s"}"#, "n1", NOW);
+            let order = frame(
+                "term.open",
+                r#"{"channelId":"s","opening":"AA=="}"#,
+                "n1",
+                NOW,
+            );
             assert_eq!(check(&mut guard, &order, NOW), Err(Refusal::NoPinnedKey));
         }
     }
@@ -381,7 +386,7 @@ mod tests {
         };
         let order = frame(
             "term.open",
-            r#"{"sessionId":"s9","cols":80,"rows":24}"#,
+            r#"{"channelId":"s9","opening":"AA==","cols":80,"rows":24}"#,
             "n1",
             NOW,
         );
@@ -392,14 +397,14 @@ mod tests {
                 reason,
             } => {
                 assert_eq!(command, "term.open");
-                assert_eq!(payload["sessionId"], "s9");
+                assert_eq!(payload["channelId"], "s9");
                 assert!(reason.contains("allow_terminal"), "{reason}");
             }
             _ => panic!("a closed policy must refuse term.open"),
         }
         let again = frame(
             "term.open",
-            r#"{"sessionId":"s9","cols":80,"rows":24}"#,
+            r#"{"channelId":"s9","opening":"AA==","cols":80,"rows":24}"#,
             "n2",
             NOW,
         );
@@ -429,7 +434,10 @@ mod tests {
     fn a_machine_left_at_its_defaults_takes_no_order() {
         let mut guard = OrderGuard::new(Some(&pinned()), DEVICE);
         for (n, (command, payload)) in [
-            ("term.open", r#"{"sessionId":"s","cols":80,"rows":24}"#),
+            (
+                "term.open",
+                r#"{"channelId":"s","opening":"AA==","cols":80,"rows":24}"#,
+            ),
             ("files.list", r#"{"opId":"o","path":"/srv"}"#),
             (
                 "files.mutate",
@@ -467,9 +475,9 @@ mod tests {
             allow_terminal_root: false,
             ..open()
         };
-        let unnamed = r#"{"sessionId":"s1","cols":80,"rows":24}"#;
-        let as_root = r#"{"sessionId":"s2","cols":80,"rows":24,"user":"root"}"#;
-        let as_alice = r#"{"sessionId":"s3","cols":80,"rows":24,"user":"alice"}"#;
+        let unnamed = r#"{"channelId":"s1","opening":"AA==","cols":80,"rows":24}"#;
+        let as_root = r#"{"channelId":"s2","opening":"AA==","cols":80,"rows":24,"user":"root"}"#;
+        let as_alice = r#"{"channelId":"s3","opening":"AA==","cols":80,"rows":24,"user":"alice"}"#;
 
         for (nonce, payload) in [("n1", unnamed), ("n2", as_root)] {
             let order = frame("term.open", payload, nonce, NOW);
@@ -543,7 +551,7 @@ mod tests {
     #[test]
     fn a_frame_the_gate_cannot_read_is_never_run() {
         let mut guard = OrderGuard::new(Some(&pinned()), DEVICE);
-        let payload = r#"{"sessionId":"x","cols":80,"rows":24,"user":"root"}"#;
+        let payload = r#"{"channelId":"x","opening":"AA==","cols":80,"rows":24,"user":"root"}"#;
         for sig in [
             "0",
             "{}",
@@ -565,8 +573,8 @@ mod tests {
         // The same order, properly signed, is the one that runs.
         let good = frame("term.open", payload, "n1", NOW);
         match admit(&good, &mut guard, &open(), NOW) {
-            Admission::Dispatch(ServerMessage::TermOpen { session_id, .. }) => {
-                assert_eq!(session_id, "x")
+            Admission::Dispatch(ServerMessage::TermOpen { channel_id, .. }) => {
+                assert_eq!(channel_id, "x")
             }
             _ => panic!("a signed order dispatches as what it is"),
         }

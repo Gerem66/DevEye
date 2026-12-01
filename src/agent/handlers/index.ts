@@ -27,7 +27,7 @@ export {
     handlePkgListResult,
     handlePkgProgress
 } from './packages';
-export { handleTermExit, handleTermOutput } from './terminal';
+export { handleChanAccept, handleChanClosed, handleChanCredit, handleChanData } from './channel';
 export { handleTunnelClosed, handleTunnelData, handleTunnelOpened } from './tunnel';
 export { handleMetricsBatch, handleReport } from './telemetry';
 export { handleAuthEvents, handleIntegrity } from './security';

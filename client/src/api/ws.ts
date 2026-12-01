@@ -565,6 +565,22 @@ export class DevEyeWs {
     post(command: string, payload: unknown): void {
         if (this._state !== 'open' || !this.socket) return;
         if (this.socket.bufferedAmount > POST_BACKPRESSURE_BYTES) return;
+        this.postFrame(this.socket, command, payload);
+    }
+
+    /**
+     * Poste une trame sans réponse, sans jamais la laisser tomber : `false`
+     * quand la socket n'est pas ouverte. Pour un flux dont chaque trame compte
+     * et qui se régule lui-même (les crédits d'un canal chiffré), là où
+     * {@link post} jette sous contre-pression.
+     */
+    postOrdered(command: string, payload: unknown): boolean {
+        if (this._state !== 'open' || !this.socket) return false;
+        this.postFrame(this.socket, command, payload);
+        return true;
+    }
+
+    private postFrame(socket: WebSocket, command: string, payload: unknown): void {
         const workspaceId = this.stamp();
         const envelope: ClientMessage = {
             // `requestId` est obligatoire dans l'enveloppe mais n'est jamais lu
@@ -574,7 +590,7 @@ export class DevEyeWs {
             ...(workspaceId !== null ? { workspaceId } : {}),
             payload
         };
-        this.socket.send(JSON.stringify(envelope));
+        socket.send(JSON.stringify(envelope));
     }
 
     /**

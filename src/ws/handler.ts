@@ -3,6 +3,12 @@ import { randomUUID } from 'crypto';
 import {
     clientMessageSchema,
     err,
+    CHAN_CLOSE,
+    CHAN_CREDIT,
+    CHAN_DATA,
+    chanCloseSchema,
+    chanCreditSchema,
+    chanDataSchema,
     LIVE_CURSOR_COMMAND,
     LIVE_SAY_COMMAND,
     LIVE_TYPING_COMMAND,
@@ -191,15 +197,15 @@ export async function registerWS(
         // Un accès qui change n'importe où dans l'instance périme l'instantané
         // du hub : il le fait recalculer ici, sans attendre une commande de
         // l'onglet. Un appareil qui n'est plus visible de l'espace (projection
-        // retirée, appareil déplacé) quitte l'abonnement.
+        // retirée, appareil déplacé) quitte l'abonnement, et ses canaux se ferment.
         hub.setRefresher(socket, async (workspaceId) => {
             const epoch = accessEpochNow();
             try {
                 const held = await hubGrantsOf(await access.forWorkspace(workspaceId));
-                const watched = hub.subscribedIn(socket, workspaceId);
-                const visible = await Promise.all(watched.map((id) => db.devices.findVisible(id, workspaceId)));
-                const gone = watched.filter((_, i) => visible[i] === null);
-                if (gone.length > 0) hub.unsubscribe(socket, gone);
+                const reached = hub.reachedIn(socket, workspaceId);
+                const visible = await Promise.all(reached.map((id) => db.devices.findVisible(id, workspaceId)));
+                const gone = reached.filter((_, i) => visible[i] === null);
+                if (gone.length > 0) hub.dropReached(socket, workspaceId, gone);
                 hub.rememberGrants(socket, workspaceId, held, epoch);
             } catch {
                 // Plus membre, compte suspendu, espace supprimé : aucun droit.
@@ -276,6 +282,27 @@ export async function registerWS(
             if (command === LIVE_SAY_COMMAND) {
                 const frame = liveSayFrameSchema.safeParse(payload);
                 if (frame.success) liveHub.say(socket, frame.data.message);
+                return;
+            }
+
+            // Voie rapide des canaux chiffrés vers un agent, synchrone de bout en
+            // bout : chaque trame porte son rang, et deux trames qui se
+            // doubleraient derrière une lecture en base tueraient le canal. Le
+            // hub ne relaie que pour la socket qui a ouvert le canal, et
+            // revérifie son droit sur l'instantané que les commandes lui posent.
+            if (command === CHAN_DATA) {
+                const frame = chanDataSchema.safeParse(payload);
+                if (frame.success) hub.channels.data(socket, frame.data);
+                return;
+            }
+            if (command === CHAN_CREDIT) {
+                const grant = chanCreditSchema.safeParse(payload);
+                if (grant.success) hub.channels.credit(socket, grant.data);
+                return;
+            }
+            if (command === CHAN_CLOSE) {
+                const closing = chanCloseSchema.safeParse(payload);
+                if (closing.success) hub.channels.close(socket, closing.data);
                 return;
             }
 

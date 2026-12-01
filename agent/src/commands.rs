@@ -12,6 +12,7 @@ use tracing::{info, warn};
 
 use base64::Engine as _;
 
+use crate::channels::{Channels, Received, Sealed};
 use crate::config::Config;
 use crate::docker::DockerEvent;
 use crate::files::FilesEvent;
@@ -19,7 +20,7 @@ use crate::logs::LogEvent;
 use crate::packages::PkgEvent;
 use crate::protocol::ClientMessage;
 use crate::sync::SyncEvent;
-use crate::terminal::TermEvent;
+use crate::terminal::{Applied, TermEvent, TermManager};
 use crate::tunnel::TunnelEvent;
 
 /// Self-destruct on the server's request. On success the agent wipes its local
@@ -476,32 +477,122 @@ where
     }
 }
 
-/// Forward one terminal event to the server (PTY output is base64-encoded so any
-/// raw bytes survive the JSON wire), stamping it with the device id.
-pub(crate) async fn send_term_event<S>(sink: &mut S, device_id: &str, ev: TermEvent)
+/// Send one frame about a channel to the server.
+pub(crate) async fn send_channel_frame<S>(sink: &mut S, msg: ClientMessage)
 where
     S: SinkExt<Message> + Unpin,
     S::Error: std::error::Error + Send + Sync + 'static,
 {
-    let msg = match ev {
-        TermEvent::Output { session_id, data } => ClientMessage::TermOutput {
-            device_id: device_id.to_string(),
-            session_id,
-            data: base64::engine::general_purpose::STANDARD.encode(&data),
-        },
-        TermEvent::Exit {
-            session_id,
-            code,
-            error,
-        } => ClientMessage::TermExit {
-            device_id: device_id.to_string(),
-            session_id,
-            code,
-            error,
-        },
-    };
     if let Ok(text) = serde_json::to_string(&msg) {
         let _ = sink.send(Message::Text(text)).await;
+    }
+}
+
+/// Seal what a terminal reports for its browser, and send it. The end of the
+/// shell is the channel's last frame: it closes the channel behind it.
+pub(crate) async fn send_term_event<S>(
+    sink: &mut S,
+    device_id: &str,
+    channels: &mut Channels,
+    ev: TermEvent,
+) where
+    S: SinkExt<Message> + Unpin,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    let device_id = device_id.to_string();
+    match ev {
+        TermEvent::Output { channel_id, data } => {
+            let message = crate::terminal::output_message(&data);
+            if let Some(frame) = channels.seal(&channel_id, &message, false) {
+                send_channel_frame(sink, channel_data(device_id, channel_id, frame)).await;
+            }
+        }
+        TermEvent::Wrote { channel_id } => {
+            if let Some(credits) = channels.consumed(&channel_id) {
+                let credit = ClientMessage::ChanCredit {
+                    device_id,
+                    channel_id,
+                    credits,
+                };
+                send_channel_frame(sink, credit).await;
+            }
+        }
+        TermEvent::Exit {
+            channel_id,
+            code,
+            error,
+        } => {
+            let message = crate::terminal::exit_message(code, error.as_deref());
+            if let Some(frame) = channels.seal(&channel_id, &message, true) {
+                let data = channel_data(device_id.clone(), channel_id.clone(), frame);
+                send_channel_frame(sink, data).await;
+            }
+            if channels.close(&channel_id) {
+                let closed = ClientMessage::ChanClosed {
+                    device_id,
+                    channel_id,
+                    error: None,
+                };
+                send_channel_frame(sink, closed).await;
+            }
+        }
+    }
+}
+
+/// Apply what a frame from the browser held to the terminal behind its
+/// channel. A frame that did not open, a message a terminal does not know and
+/// the browser's last frame all end the channel, and the shell with it.
+pub(crate) async fn apply_channel_frame<S>(
+    sink: &mut S,
+    device_id: &str,
+    channels: &mut Channels,
+    terminals: &mut TermManager,
+    channel_id: String,
+    opened: Result<Received, &'static str>,
+) where
+    S: SinkExt<Message> + Unpin,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    let device_id = device_id.to_string();
+    let error = match opened {
+        Err(reason) => Some(reason.to_string()),
+        Ok(received) => match terminals.apply(&channel_id, &received.plain) {
+            Applied::Unknown => Some("Message de session inconnu de cet agent.".to_string()),
+            applied => {
+                if applied == Applied::Done {
+                    if let Some(credits) = channels.consumed(&channel_id) {
+                        let credit = ClientMessage::ChanCredit {
+                            device_id: device_id.clone(),
+                            channel_id: channel_id.clone(),
+                            credits,
+                        };
+                        send_channel_frame(sink, credit).await;
+                    }
+                }
+                if !received.ended {
+                    return;
+                }
+                None
+            }
+        },
+    };
+    terminals.close(&channel_id);
+    channels.close(&channel_id);
+    let closed = ClientMessage::ChanClosed {
+        device_id,
+        channel_id,
+        error,
+    };
+    send_channel_frame(sink, closed).await;
+}
+
+fn channel_data(device_id: String, channel_id: String, frame: Sealed) -> ClientMessage {
+    ClientMessage::ChanData {
+        device_id,
+        channel_id,
+        seq: frame.seq,
+        last: frame.last,
+        sealed: frame.sealed,
     }
 }
 
@@ -787,16 +878,12 @@ pub(crate) async fn refuse_order<S>(
             .await;
         }
         "term.open" => {
-            send_term_event(
-                sink,
-                device_id,
-                crate::terminal::TermEvent::Exit {
-                    session_id: text("sessionId"),
-                    code: None,
-                    error,
-                },
-            )
-            .await;
+            let closed = ClientMessage::ChanClosed {
+                device_id: device_id.to_string(),
+                channel_id: text("channelId"),
+                error,
+            };
+            send_channel_frame(sink, closed).await;
         }
         "files.mutate" | "files.upload" => {
             let op = if command == "files.upload" {

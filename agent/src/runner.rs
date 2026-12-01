@@ -588,6 +588,9 @@ async fn stream_session(
     // manager owns the live sessions and is dropped (killing shells) when we return.
     let (term_tx, mut term_rx) = tokio::sync::mpsc::channel::<crate::terminal::TermEvent>(1024);
     let mut terminals = crate::terminal::TermManager::new(term_tx);
+    // The encrypted channels the browser opens to this machine; each dies with
+    // the session.
+    let mut channels = crate::channels::Channels::new(device_id, crate::device_key::local());
     // File explorer tasks (list/analyze/search/mutate) stream their results here.
     let (files_tx, mut files_rx) = tokio::sync::mpsc::channel::<crate::files::FilesEvent>(256);
     // Folder archives run on their own threads under the server's credits; the
@@ -664,10 +667,10 @@ async fn stream_session(
             Some(ev) = term_rx.recv() => {
                 // A session that ended is also dropped from the manager (the reader
                 // thread is already gone; this frees the slot + writer thread).
-                if let crate::terminal::TermEvent::Exit { session_id, .. } = &ev {
-                    terminals.close(session_id);
+                if let crate::terminal::TermEvent::Exit { channel_id, .. } = &ev {
+                    terminals.close(channel_id);
                 }
-                commands::send_term_event(&mut sink, device_id, ev).await;
+                commands::send_term_event(&mut sink, device_id, &mut channels, ev).await;
             }
             Some(ev) = tunnel_rx.recv() => {
                 if let crate::tunnel::TunnelEvent::Closed { tunnel_id, .. } = &ev {
@@ -925,36 +928,40 @@ async fn stream_session(
                                     cancel,
                                 ));
                             }
-                            // Open an interactive terminal (PTY + shell).
-                            ServerMessage::TermOpen { session_id, cols, rows, user } => {
-                                if let Err(e) = terminals.open(session_id.clone(), cols, rows, user) {
-                                    commands::send_term_event(
+                            // Open an interactive terminal (PTY + shell) behind a channel.
+                            ServerMessage::TermOpen { channel_id, cols, rows, user, opening } => {
+                                let opened =
+                                    terminals.open_channel(&mut channels, &channel_id, cols, rows, user, &opening);
+                                let device_id = device_id.to_string();
+                                let reply = match opened {
+                                    Ok(answer) => ClientMessage::ChanAccept { device_id, channel_id, answer },
+                                    Err(error) => {
+                                        ClientMessage::ChanClosed { device_id, channel_id, error: Some(error) }
+                                    }
+                                };
+                                commands::send_channel_frame(&mut sink, reply).await;
+                            }
+                            // One sealed frame from the browser: what it typed, or a resize.
+                            ServerMessage::ChanData { channel_id, seq, last, sealed } => {
+                                if let Some(opened) = channels.unseal(&channel_id, seq, last, &sealed) {
+                                    commands::apply_channel_frame(
                                         &mut sink,
                                         device_id,
-                                        crate::terminal::TermEvent::Exit {
-                                            session_id,
-                                            code: None,
-                                            error: Some(e.to_string()),
-                                        },
+                                        &mut channels,
+                                        &mut terminals,
+                                        channel_id,
+                                        opened,
                                     )
                                     .await;
                                 }
                             }
-                            // Keystrokes for a terminal session (base64 → raw bytes).
-                            ServerMessage::TermInput { session_id, data } => {
-                                if let Ok(bytes) =
-                                    base64::engine::general_purpose::STANDARD.decode(data.as_bytes())
-                                {
-                                    terminals.input(&session_id, bytes);
-                                }
+                            ServerMessage::ChanCredit { channel_id, credits } => {
+                                channels.credit(&channel_id, credits);
                             }
-                            // Resize a terminal session's PTY.
-                            ServerMessage::TermResize { session_id, cols, rows } => {
-                                terminals.resize(&session_id, cols, rows);
-                            }
-                            // Close a terminal session (the reader then emits a final exit).
-                            ServerMessage::TermClose { session_id } => {
-                                terminals.close(&session_id);
+                            // The browser is gone, or done: the shell goes with it.
+                            ServerMessage::ChanClose { channel_id } => {
+                                terminals.close(&channel_id);
+                                channels.close(&channel_id);
                             }
                             ServerMessage::TunnelOpen { tunnel_id, host, port, window } => {
                                 if let Err(error) = tunnels.open(tunnel_id.clone(), host, port, window) {

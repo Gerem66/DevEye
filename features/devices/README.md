@@ -8,7 +8,7 @@ document décrit le **modèle de collecte**, la **carte** du code et les
 
 Deux préfixes de commandes, et c'est la frontière :
 
-- **`agent.*`, le transport, dans l'app.** Vingt-six relais du `MonitorHub` vers
+- **`agent.*`, le transport, dans l'app.** Vingt-trois relais du `MonitorHub` vers
   l'agent d'un appareil : contrats `features/agent.ts` de `@deveye/types`,
   handlers dans `src/features/agent/`, accessibles à tout membre sous le droit
   `devices` et la permission supplémentaire de leur famille :
@@ -16,7 +16,7 @@ Deux préfixes de commandes, et c'est la frontière :
     | Famille                                                                                         | Accès                                            |
     | ----------------------------------------------------------------------------------------------- | ------------------------------------------------ |
     | `agent.subscribe`, `unsubscribe`, `collect`                                                     | `devices` en lecture                             |
-    | `agent.termOpen`, `termInput`, `termResize`, `termClose`                                        | permission « Terminal distant »                  |
+    | `agent.termOpen`                                                                                | permission « Terminal distant »                  |
     | `agent.filesList`, `filesAnalyze`, `filesSearch`, `filesMutate`, `filesDownload`, `filesUpload` | permission « Explorateur de fichiers »           |
     | `agent.logSources`, `logQuery`                                                                  | permission « Journaux de l’appareil »            |
     | `agent.dockerInventory`, `dockerStats`, `dockerAction`                                          | permission « Conteneurs Docker »                 |

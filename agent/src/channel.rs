@@ -6,10 +6,8 @@
 //! The browser speaks the same bytes (`channel.ts` in `@deveye/types/crypto`),
 //! and `testdata/channel_vectors.json` holds both sides to them. Noise leaves
 //! the one who opens anonymous: who may open a channel is settled by the
-//! signed order that carries the opening message, not here.
-
-// No order opens a channel yet: only the tests call this module.
-#![allow(dead_code)]
+//! signed order that carries the opening message, not here. `channels.rs`
+//! carries the frames.
 
 use std::fmt;
 
@@ -50,10 +48,28 @@ impl fmt::Display for ChannelError {
 
 impl std::error::Error for ChannelError {}
 
+/// A field with its length before it: no two lists of fields read as the
+/// same bytes.
+fn push_field(out: &mut Vec<u8>, field: &[u8]) {
+    out.extend_from_slice(&(field.len() as u32).to_be_bytes());
+    out.extend_from_slice(field);
+}
+
+/// The fields of an order that travel in clear, as the handshake binds them:
+/// each as text with its length before it, in the order its kind fixes. Built
+/// from the values this machine acts on, so a relay that handed it other
+/// values than the browser sent makes the handshake fail.
+pub fn clear<S: AsRef<str>>(fields: &[S]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for field in fields {
+        push_field(&mut out, field.as_ref().as_bytes());
+    }
+    out
+}
+
 /// What both ends bind the handshake to: the device, the channel, the kind of
-/// request and its fields that travel in clear. `clear` is those fields as the
-/// very bytes that were received, never a re-encoding of them. Each field
-/// carries its length, so no two lists of fields read as the same bytes.
+/// request (the order that opens it) and its fields that travel in clear
+/// ([`clear`]).
 pub fn prologue(device_id: &str, channel_id: &str, kind: &str, clear: &[u8]) -> Vec<u8> {
     let mut out = LABEL.to_vec();
     for field in [
@@ -62,8 +78,7 @@ pub fn prologue(device_id: &str, channel_id: &str, kind: &str, clear: &[u8]) -> 
         kind.as_bytes(),
         clear,
     ] {
-        out.extend_from_slice(&(field.len() as u32).to_be_bytes());
-        out.extend_from_slice(field);
+        push_field(&mut out, field);
     }
     out
 }
@@ -172,6 +187,7 @@ pub struct Opening {
 /// share, and the two transport keys.
 struct Answer {
     message: Vec<u8>,
+    #[cfg(test)]
     binding: [u8; KEY_LEN],
     from_browser: [u8; KEY_LEN],
     to_browser: [u8; KEY_LEN],
@@ -215,7 +231,6 @@ impl Opening {
         rand::rngs::OsRng.fill_bytes(&mut ephemeral);
         let answer = self.answer(reply, ephemeral)?;
         let channel = Channel {
-            binding: answer.binding,
             send: Direction::new(&answer.to_browser),
             receive: Direction::new(&answer.from_browser),
             ended: false,
@@ -238,6 +253,7 @@ impl Opening {
         let (from_browser, to_browser) = self.state.split();
         Ok(Answer {
             message,
+            #[cfg(test)]
             binding: self.state.h,
             from_browser,
             to_browser,
@@ -276,19 +292,12 @@ fn flag(last: bool) -> aead::Aad<[u8; 1]> {
 }
 
 pub struct Channel {
-    binding: [u8; KEY_LEN],
     send: Direction,
     receive: Direction,
     ended: bool,
 }
 
 impl Channel {
-    /// The hash of the whole handshake: equal on both ends, and known to them
-    /// alone.
-    pub fn binding(&self) -> &[u8; KEY_LEN] {
-        &self.binding
-    }
-
     /// The browser sent its last frame.
     pub fn ended(&self) -> bool {
         self.ended
@@ -338,6 +347,45 @@ impl Channel {
     }
 }
 
+/// The browser's end, for the tests of whatever rides on a channel: another
+/// implementation of Noise runs the handshake, this code seals and opens the
+/// frames.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub(crate) struct Browser(snow::HandshakeState);
+
+    impl Browser {
+        /// Opens towards `device_key`: the browser, and its opening message.
+        pub(crate) fn open(device_key: &[u8], prologue: &[u8], payload: &[u8]) -> (Self, Vec<u8>) {
+            let mut state = snow::Builder::new("Noise_NK_25519_AESGCM_SHA256".parse().unwrap())
+                .remote_public_key(device_key)
+                .unwrap()
+                .prologue(prologue)
+                .unwrap()
+                .build_initiator()
+                .unwrap();
+            let mut buffer = vec![0u8; payload.len() + 2 * KEY_LEN + TAG_LEN];
+            let written = state.write_message(payload, &mut buffer).unwrap();
+            buffer.truncate(written);
+            (Self(state), buffer)
+        }
+
+        /// Reads the device's answer: `None` when it is not one to this opening.
+        pub(crate) fn finish(mut self, answer: &[u8]) -> Option<Channel> {
+            let mut buffer = vec![0u8; answer.len()];
+            self.0.read_message(answer, &mut buffer).ok()?;
+            let (from_browser, to_browser) = self.0.dangerously_get_raw_split();
+            Some(Channel {
+                send: Direction::new(&from_browser),
+                receive: Direction::new(&to_browser),
+                ended: false,
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;
@@ -362,6 +410,7 @@ mod tests {
         device_id: String,
         channel_id: String,
         kind: String,
+        fields: Vec<String>,
         clear: String,
         device_secret: String,
         device_key: String,
@@ -386,10 +435,19 @@ mod tests {
     }
 
     #[derive(Deserialize)]
+    struct Terminal {
+        cols: u16,
+        rows: u16,
+        user: Option<String>,
+        clear: String,
+    }
+
+    #[derive(Deserialize)]
     struct Vectors {
         protocol: String,
         label: String,
         vectors: Vec<Vector>,
+        terminals: Vec<Terminal>,
     }
 
     fn vectors() -> Vectors {
@@ -398,7 +456,6 @@ mod tests {
 
     fn channel_of(answer: Answer) -> Channel {
         Channel {
-            binding: answer.binding,
             send: Direction::new(&answer.to_browser),
             receive: Direction::new(&answer.from_browser),
             ended: false,
@@ -416,7 +473,9 @@ mod tests {
         for v in all.vectors {
             let device = DeviceKey::from_secret(key(&v.device_secret));
             assert_eq!(device.public(), &key(&v.device_key), "{}", v.name);
-            let bound = prologue(&v.device_id, &v.channel_id, &v.kind, v.clear.as_bytes());
+            let fields = clear(&v.fields);
+            assert_eq!(fields, unhex(&v.clear), "{}: clear fields", v.name);
+            let bound = prologue(&v.device_id, &v.channel_id, &v.kind, &fields);
             assert_eq!(bound, unhex(&v.prologue), "{}: prologue", v.name);
 
             let opening = read_opening(&device, &bound, &unhex(&v.opening_message)).unwrap();
@@ -450,12 +509,23 @@ mod tests {
         }
     }
 
+    /// A terminal's clear fields, as the browser derives them from what it asks.
+    #[test]
+    fn a_terminal_binds_the_fields_the_browser_binds() {
+        let all = vectors();
+        assert!(all.terminals.len() >= 3);
+        for t in all.terminals {
+            let fields = crate::terminal::clear_fields(t.cols, t.rows, t.user.as_deref());
+            assert_eq!(clear(&fields), unhex(&t.clear), "{}x{}", t.cols, t.rows);
+        }
+    }
+
     /// Another implementation of Noise opens, on other primitives: it must
     /// accept this side's answer, and end on the same hash and the same keys.
     #[test]
     fn another_noise_implementation_agrees() {
         let device = DeviceKey::from_secret([0x42; KEY_LEN]);
-        let bound = prologue("device", "channel", "term.open", br#"{"cols":80}"#);
+        let bound = prologue("device", "channel", "term.open", &clear(&["80", "24", ""]));
         let mut browser = snow::Builder::new("Noise_NK_25519_AESGCM_SHA256".parse().unwrap())
             .remote_public_key(device.public())
             .unwrap()
@@ -497,7 +567,7 @@ mod tests {
     #[test]
     fn an_opening_for_another_key_or_over_other_fields_is_refused() {
         let device = DeviceKey::from_secret([0x42; KEY_LEN]);
-        let bound = prologue("device", "channel", "files.list", br#"{"path":"/srv"}"#);
+        let bound = prologue("device", "channel", "files.list", &clear(&["/srv"]));
         let message = opened(&device, &bound);
         assert!(read_opening(&device, &bound, &message).is_ok());
 
@@ -506,7 +576,7 @@ mod tests {
             read_opening(&other, &bound, &message).err(),
             Some(ChannelError::Refused)
         );
-        let rewritten = prologue("device", "channel", "files.list", br#"{"path":"/etc"}"#);
+        let rewritten = prologue("device", "channel", "files.list", &clear(&["/etc"]));
         assert_eq!(
             read_opening(&device, &rewritten, &message).err(),
             Some(ChannelError::Refused)
@@ -531,7 +601,6 @@ mod tests {
         let opening = read_opening(&device, &bound, &opened(&device, &bound)).unwrap();
         let answer = opening.answer(b"", [0x24; KEY_LEN]).unwrap();
         let browser = Channel {
-            binding: answer.binding,
             send: Direction::new(&answer.from_browser),
             receive: Direction::new(&answer.to_browser),
             ended: false,

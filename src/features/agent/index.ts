@@ -15,7 +15,7 @@ import { agentListPackagesFeature, agentUpgradePackagesFeature } from './package
 import { agentPowerFeature } from './power';
 import { agentDropPrivilegesFeature, agentElevateFeature, agentSetAutostartFeature } from './service';
 import { agentCollectFeature, agentSubscribeFeature, agentUnsubscribeFeature } from './subscription';
-import { agentTermCloseFeature, agentTermInputFeature, agentTermOpenFeature, agentTermResizeFeature } from './terminal';
+import { agentTermOpenFeature } from './terminal';
 import { agentUpdateFeature } from './update';
 
 /**
@@ -43,9 +43,6 @@ export const agentFeatures: FeatureDefinition<string, any, any>[] = [
     agentLogSourcesFeature,
     agentLogQueryFeature,
     agentTermOpenFeature,
-    agentTermInputFeature,
-    agentTermResizeFeature,
-    agentTermCloseFeature,
     agentFilesListFeature,
     agentFilesAnalyzeFeature,
     agentFilesSearchFeature,

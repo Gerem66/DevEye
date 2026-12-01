@@ -42,9 +42,11 @@ import {
     AGENT_SYNC_CHUNK,
     AGENT_SYNC_INDEX,
     AGENT_SYNC_OP_RESULT,
-    AGENT_TERM_EXIT,
-    AGENT_TERM_OUTPUT,
     AGENT_UPDATED,
+    CHAN_ACCEPT,
+    CHAN_CLOSED,
+    CHAN_CREDIT,
+    CHAN_DATA,
     type AgentClientMessage,
     type AgentServerMessage,
     AGENT_TOKEN_ROTATE,
@@ -90,9 +92,11 @@ import {
     handleSyncChanged,
     handleSyncChunk,
     handleSyncIndex,
+    handleChanAccept,
+    handleChanClosed,
+    handleChanCredit,
+    handleChanData,
     handleSyncOpResult,
-    handleTermExit,
-    handleTermOutput,
     handleTunnelClosed,
     handleTunnelData,
     handleTunnelOpened,
@@ -172,10 +176,14 @@ function dispatch(session: AgentSession, msg: AgentClientMessage): void | Promis
             return handleLogSourcesResult(session, msg.payload);
         case AGENT_LOG_LINES:
             return handleLogLines(session, msg.payload);
-        case AGENT_TERM_OUTPUT:
-            return handleTermOutput(session, msg.payload);
-        case AGENT_TERM_EXIT:
-            return handleTermExit(session, msg.payload);
+        case CHAN_ACCEPT:
+            return handleChanAccept(session, msg.payload);
+        case CHAN_DATA:
+            return handleChanData(session, msg.payload);
+        case CHAN_CREDIT:
+            return handleChanCredit(session, msg.payload);
+        case CHAN_CLOSED:
+            return handleChanClosed(session, msg.payload);
         case AGENT_FILES_LISTING:
             return handleFilesListing(session, msg.payload);
         case AGENT_FILES_USAGE:
@@ -291,8 +299,8 @@ export async function registerAgentWS(
         const earlyFrames: Buffer[] = [];
         let onMessage: ((raw: Buffer) => void) | null = null;
         socket.on('message', (raw: Buffer) => {
-            // La plus grosse trame d'un agent est une sortie de terminal (2 Mo)
-            // ou un morceau de fichier (1,4 Mo) ; au-delà, l'agent n'est pas le nôtre.
+            // La plus grosse trame d'un agent est un morceau de fichier (1,4 Mo) ;
+            // au-delà, l'agent n'est pas le nôtre.
             if (raw.length > AGENT_FRAME_MAX_BYTES) {
                 socket.close(1009, 'frame too big');
                 return;

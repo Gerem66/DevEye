@@ -820,24 +820,44 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// A chunk of PTY output for a terminal session (`data` is base64 of raw bytes).
-    #[serde(rename = "term.output")]
-    TermOutput {
+    /// The answer to the opening message of an order: the channel is open.
+    #[serde(rename = "chan.accept")]
+    ChanAccept {
         #[serde(rename = "deviceId")]
         device_id: String,
-        #[serde(rename = "sessionId")]
-        session_id: String,
-        data: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        /// Base64 of the handshake's second message.
+        answer: String,
     },
-    /// A terminal session ended (shell exited, killed, or open failed).
-    #[serde(rename = "term.exit")]
-    TermExit {
+    /// One sealed frame of a channel (`sealed` is base64). Spends one credit.
+    #[serde(rename = "chan.data")]
+    ChanData {
         #[serde(rename = "deviceId")]
         device_id: String,
-        #[serde(rename = "sessionId")]
-        session_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        code: Option<i32>,
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        seq: u64,
+        last: bool,
+        sealed: String,
+    },
+    /// More credits for the browser's frames, as this machine consumes them.
+    #[serde(rename = "chan.credit")]
+    ChanCredit {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        credits: u32,
+    },
+    /// The channel is gone here, the last frame for its id. `error` when it
+    /// did not end with a sealed last frame.
+    #[serde(rename = "chan.closed")]
+    ChanClosed {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -1180,37 +1200,41 @@ pub enum ServerMessage {
         #[serde(default)]
         anchor: Option<LogAnchor>,
     },
-    /// Open an interactive PTY session. `user`, when set, runs the shell under that
-    /// account (`su -l`); otherwise it's the account the agent runs as.
+    /// Open an interactive PTY session over an encrypted channel. `user`,
+    /// when set, runs the shell under that account (`su -l`); otherwise it's
+    /// the account the agent runs as. `opening` is the browser's handshake
+    /// message, base64.
     #[serde(rename = "term.open")]
     TermOpen {
-        #[serde(rename = "sessionId")]
-        session_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
         cols: u16,
         rows: u16,
         #[serde(default)]
         user: Option<String>,
+        opening: String,
     },
-    /// Write input bytes (base64) to a session's PTY.
-    #[serde(rename = "term.input")]
-    TermInput {
-        #[serde(rename = "sessionId")]
-        session_id: String,
-        data: String,
+    /// One sealed frame of a channel (`sealed` is base64).
+    #[serde(rename = "chan.data")]
+    ChanData {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        seq: u64,
+        last: bool,
+        sealed: String,
     },
-    /// Resize a session's PTY.
-    #[serde(rename = "term.resize")]
-    TermResize {
-        #[serde(rename = "sessionId")]
-        session_id: String,
-        cols: u16,
-        rows: u16,
+    /// More credits for this machine's frames on a channel.
+    #[serde(rename = "chan.credit")]
+    ChanCredit {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        credits: u32,
     },
-    /// Close a session (kill the shell, free the PTY).
-    #[serde(rename = "term.close")]
-    TermClose {
-        #[serde(rename = "sessionId")]
-        session_id: String,
+    /// Close a channel. Nothing is sent back: the server has already forgotten it.
+    #[serde(rename = "chan.close")]
+    ChanClose {
+        #[serde(rename = "channelId")]
+        channel_id: String,
     },
     /// Open a TCP connection from this machine to `host:port` and relay it,
     /// `window` credits up front (see `tunnel.rs`).

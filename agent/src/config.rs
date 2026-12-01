@@ -843,7 +843,7 @@ mod tests {
         let closed = Policy::default();
         for command in [
             "agent.collect",
-            "term.input",
+            "chan.data",
             "agent.update",
             "docker.inventory",
         ] {
