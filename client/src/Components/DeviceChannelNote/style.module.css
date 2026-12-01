@@ -1,0 +1,16 @@
+.root {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+}
+
+.key::before {
+    content: '·';
+    margin-right: var(--space-xs);
+}
+
+.root[data-status='changed'] .key {
+    color: var(--danger);
+}

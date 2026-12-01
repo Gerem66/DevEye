@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import {
     Button,
+    DeviceChannelNote,
     DeviceKeyCheck,
     errorNote,
     ErrorNote,
@@ -226,6 +227,7 @@ export function TerminalPanel({ deviceId, onClose }: { deviceId: string; onClose
             {/* Les réglages vivent dans la coquille, à l'échelle de CET
                 appareil ; relancer applique un nouveau compte. */}
             <div className={styles.terminalBar}>
+                <DeviceChannelNote deviceId={deviceId} className={styles.terminalSealed} />
                 <Button variant='ghost' icon='refresh' onClick={relaunch} title='Relancer la session'>
                     Relancer la session
                 </Button>

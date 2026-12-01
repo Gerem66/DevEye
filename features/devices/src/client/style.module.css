@@ -2814,7 +2814,12 @@
 .terminalBar {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: var(--space-xs);
+}
+/* La mention du chiffrement à gauche, les actions à droite. */
+.terminalSealed {
+    margin-right: auto;
 }
 
 /* ── File explorer (device.files*) ── */

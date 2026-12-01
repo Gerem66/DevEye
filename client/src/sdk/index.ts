@@ -90,6 +90,7 @@ export { DeviceRelayField, useDeviceRelayOptions } from '@/Components/DeviceRela
 // La clé d'une machine : son empreinte à comparer, et la clé pour laquelle
 // sceller, refusée tant qu'un changement n'a pas été confirmé.
 export { default as DeviceKeyCheck } from '@/Components/DeviceKeyCheck';
+export { default as DeviceChannelNote } from '@/Components/DeviceChannelNote';
 export { trustedDeviceKey, useDeviceKey } from '@/agentChannel/deviceKey';
 export type { DeviceKeyView } from '@/agentChannel/deviceKey';
 // Un canal chiffré vers l'agent d'une machine : ce qui y passe, le serveur le

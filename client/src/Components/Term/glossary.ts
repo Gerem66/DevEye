@@ -33,6 +33,14 @@ export const GLOSSARY = {
             'Une clé qui change est normale après une réinstallation de l’agent. Sans cela, quelqu’un peut se faire passer pour la machine : comparez avant de lui confier quoi que ce soit.'
         ]
     },
+    deviceChannel: {
+        title: 'Chiffré jusqu’à la machine',
+        body: [
+            'Ce qui s’échange ici avec la machine est chiffré dans votre navigateur et n’est déchiffré que sur la machine, et inversement. Le serveur DevEye fait passer ces messages sans pouvoir les lire ni les modifier.',
+            'Il voit encore qu’une session est ouverte, sur quelle machine et sous quel compte, ainsi que le rythme et le volume de ce qui passe.',
+            'La garantie repose sur la clé de la machine. Tant qu’elle n’a pas été comparée avec celle que la machine affiche (« Fonctions », « Agent », ligne « Clé de la machine »), un serveur malveillant pourrait présenter la sienne et se placer au milieu.'
+        ]
+    },
     encryption: {
         title: 'Chiffrement',
         body: [
