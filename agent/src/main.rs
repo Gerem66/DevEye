@@ -12,6 +12,7 @@ mod docker;
 mod elevate;
 mod enroll;
 mod exclusions;
+mod file_channels;
 mod files;
 mod identity;
 mod instance;

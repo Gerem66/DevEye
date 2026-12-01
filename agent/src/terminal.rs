@@ -23,7 +23,7 @@ use anyhow::{Context, Result};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::mpsc::Sender;
 
-use crate::channels::{Channels, Credits};
+use crate::channels::{Applied, Channels, Credits};
 
 /// What a session reports to the loop, which seals it for the browser.
 pub enum TermEvent {
@@ -83,17 +83,6 @@ pub fn exit_message(code: Option<i32>, error: Option<&str>) -> Vec<u8> {
     let mut out = vec![TAG_EXIT];
     out.extend_from_slice(serde_json::Value::Object(body).to_string().as_bytes());
     out
-}
-
-/// What became of a frame from the browser.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Applied {
-    /// Handed to the PTY's writer: a [`TermEvent::Wrote`] follows.
-    Queued,
-    /// Done: its credit goes back now.
-    Done,
-    /// Not a message a terminal knows.
-    Unknown,
 }
 
 struct Session {

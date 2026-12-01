@@ -58,6 +58,11 @@ impl Credits {
         }
     }
 
+    /// `false` once the channel is closed.
+    pub fn is_open(&self) -> bool {
+        !self.state.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+
     /// Never more than the window at once, whatever the browser grants.
     fn add(&self, credits: u32) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -86,6 +91,18 @@ pub struct Sealed {
     pub seq: u64,
     pub last: bool,
     pub sealed: String,
+}
+
+/// What became of a message the browser sealed for whatever sits behind a
+/// channel.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Handed to a writer of its own: it says when the message is consumed.
+    Queued,
+    /// Consumed: its credit goes back now.
+    Done,
+    /// Not a message this channel expects.
+    Unknown,
 }
 
 /// What a frame from the browser held.

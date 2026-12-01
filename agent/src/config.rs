@@ -217,7 +217,7 @@ impl PolicyKey {
             "term.open" => &[Terminal],
             "files.list" | "files.analyze" | "files.search" | "files.download"
             | "files.archive" => &[FilesRead],
-            "files.mutate" | "files.upload" => &[FilesWrite],
+            "files.mutate" | "files.upload" | "files.put" => &[FilesWrite],
             "agent.power" => &[Power],
             "pkg.upgrade" => &[PkgUpgrade],
             "agent.service" if action == Some("elevate") => &[ServiceElevate],
@@ -806,6 +806,7 @@ mod tests {
             ("files.archive", None, PolicyKey::FilesRead),
             ("files.mutate", None, PolicyKey::FilesWrite),
             ("files.upload", None, PolicyKey::FilesWrite),
+            ("files.put", None, PolicyKey::FilesWrite),
             ("agent.power", None, PolicyKey::Power),
             ("pkg.upgrade", None, PolicyKey::PkgUpgrade),
             ("agent.service", Some("elevate"), PolicyKey::ServiceElevate),

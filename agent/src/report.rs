@@ -371,7 +371,7 @@ fn agent_info() -> AgentInfo {
 /// Ce que cette version de l'agent sait relever : décrit le binaire, pas la
 /// machine. Le serveur distingue ainsi « la sonde a échoué ici » d'« un agent
 /// trop ancien pour l'avoir ». Ajouter une sonde, c'est ajouter son nom ici.
-const PROBES: [&str; 12] = [
+const PROBES: [&str; 13] = [
     "execPath",
     "posture",
     "integrity",
@@ -384,6 +384,7 @@ const PROBES: [&str; 12] = [
     "pkgInventory",
     "linkAllow",
     "termChannel",
+    "filesChannel",
 ];
 
 /// Effective uid 0 ⇒ root.

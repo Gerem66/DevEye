@@ -861,40 +861,6 @@ pub enum ClientMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// A directory listing (reply to `files.list`).
-    #[serde(rename = "files.listing")]
-    FilesListing {
-        #[serde(rename = "deviceId")]
-        device_id: String,
-        #[serde(rename = "opId")]
-        op_id: String,
-        listing: Option<FileListing>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    /// Recursive usage of a directory's children (reply to `files.analyze`).
-    #[serde(rename = "files.usage")]
-    FilesUsage {
-        #[serde(rename = "deviceId")]
-        device_id: String,
-        #[serde(rename = "opId")]
-        op_id: String,
-        entries: Vec<FileUsageEntry>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    /// Search hits (reply to `files.search`).
-    #[serde(rename = "files.matches")]
-    FilesMatches {
-        #[serde(rename = "deviceId")]
-        device_id: String,
-        #[serde(rename = "opId")]
-        op_id: String,
-        matches: Vec<FileMatch>,
-        truncated: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
     /// Outcome of a `files.mutate` (delete/mkdir/rename) or an upload.
     #[serde(rename = "files.opResult")]
     FilesOpResult {
@@ -904,18 +870,6 @@ pub enum ClientMessage {
         op_id: String,
         op: String,
         ok: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<String>,
-    },
-    /// One chunk of a downloaded file (`data` base64; the last carries `done`).
-    #[serde(rename = "files.chunk")]
-    FilesChunk {
-        #[serde(rename = "deviceId")]
-        device_id: String,
-        #[serde(rename = "opId")]
-        op_id: String,
-        data: String,
-        done: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -1266,27 +1220,31 @@ pub enum ServerMessage {
         #[serde(rename = "tunnelId")]
         tunnel_id: String,
     },
-    /// List a directory (replies `files.listing`).
+    /// List a directory over an encrypted channel: the listing streams back
+    /// sealed. `opening` is the browser's handshake message, base64.
     #[serde(rename = "files.list")]
     FilesList {
-        #[serde(rename = "opId")]
-        op_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
         path: String,
+        opening: String,
     },
-    /// Analyse a directory's recursive usage (replies `files.usage`).
+    /// Analyse a directory's recursive usage over an encrypted channel.
     #[serde(rename = "files.analyze")]
     FilesAnalyze {
-        #[serde(rename = "opId")]
-        op_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
         path: String,
+        opening: String,
     },
-    /// Recursively search a directory (replies `files.matches`).
+    /// Recursively search a directory over an encrypted channel: the filter
+    /// is the opening's sealed payload.
     #[serde(rename = "files.search")]
     FilesSearch {
-        #[serde(rename = "opId")]
-        op_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
         path: String,
-        filter: FileSearchFilter,
+        opening: String,
     },
     /// Mutate the filesystem: delete / mkdir / rename (replies `files.opResult`).
     #[serde(rename = "files.mutate")]
@@ -1298,12 +1256,21 @@ pub enum ServerMessage {
         #[serde(default)]
         dest: Option<String>,
     },
-    /// Download a file (streams `files.chunk`).
+    /// Download a file (a directory as a `.tar.gz`) over an encrypted channel.
     #[serde(rename = "files.download")]
     FilesDownload {
-        #[serde(rename = "opId")]
-        op_id: String,
+        #[serde(rename = "channelId")]
+        channel_id: String,
         path: String,
+        opening: String,
+    },
+    /// Write a file the browser streams over an encrypted channel.
+    #[serde(rename = "files.put")]
+    FilesPut {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        path: String,
+        opening: String,
     },
     /// Archive a folder as a `.tar.gz`, streamed as `files.archiveChunk` pieces
     /// under credits: `window` up front, more with `files.archiveCredit`.
@@ -1588,11 +1555,15 @@ pub enum ServerMessage {
 /// would exhaust the nonce window) but only lands in a transfer a signed
 /// `sync.applyStart` opened; `agent.update` is not signed so an agent that
 /// predates this format can still be updated.
-pub const SIGNED_COMMANDS: [&str; 22] = [
+pub const SIGNED_COMMANDS: [&str; 26] = [
     "term.open",
+    "files.list",
+    "files.analyze",
+    "files.search",
     "files.mutate",
     "files.upload",
     "files.download",
+    "files.put",
     "files.archive",
     "sync.config",
     "sync.scan",

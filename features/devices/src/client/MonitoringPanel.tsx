@@ -14,6 +14,7 @@ import {
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import {
+    AGENT_FILES_CHANNEL_PROBE,
     AGENT_TERM_CHANNEL_PROBE,
     DEVICE_PRESENCE_EVENT,
     DEVICE_REPORT_EVENT,
@@ -1022,15 +1023,15 @@ export default function MonitoringPanel({ deviceId }: MonitoringPanelProps) {
     const reach = agentReach(selected);
     /**
      * L'agent annonce ce qu'il sait relever. Un agent en ligne dont le rapport
-     * ne cite pas la sonde est trop ancien pour l'inventaire des conteneurs ;
-     * hors ligne, il n'y a pas de rapport, et c'est `reach` qui parle en premier.
+     * ne cite pas une sonde est trop ancien pour ce qu'elle annonce ; hors
+     * ligne, il n'y a pas de rapport, et c'est `reach` qui parle en premier.
      */
-    const noDockerProbe =
-        online && report !== null && !(report.agent?.probes?.includes('docker') ?? false) ? OLD_AGENT : undefined;
-    const noTermChannelProbe =
-        online && report !== null && !(report.agent?.probes?.includes(AGENT_TERM_CHANNEL_PROBE) ?? false)
-            ? OLD_AGENT
-            : undefined;
+    const lacksProbe = (probe: string): Unavailable | undefined =>
+        online && report !== null && !(report.agent?.probes?.includes(probe) ?? false) ? OLD_AGENT : undefined;
+    const noDockerProbe = lacksProbe('docker');
+    // Le terminal et l'explorateur passent par un canal chiffré que l'agent doit connaître.
+    const noTermChannelProbe = lacksProbe(AGENT_TERM_CHANNEL_PROBE);
+    const noFilesChannelProbe = lacksProbe(AGENT_FILES_CHANNEL_PROBE);
     // Ce que la machine refuse chez elle. Lu dans son dernier rapport : sans
     // rapport, rien n'est présumé fermé, et l'agent refusera de toute façon.
     const policy = report?.agent?.policy;
@@ -1058,7 +1059,14 @@ export default function MonitoringPanel({ deviceId }: MonitoringPanelProps) {
     const deviceActions: DeviceAction[] = [
         // Le seul geste qui ne dépend de rien : il relit le dernier rapport reçu.
         { icon: 'icon-cpu', label: 'Matériel', onClick: showHardwareInfo },
-        remote('files', 'Explorateur de fichiers', () => setFilesOpen(true), 'icon-folder', 'filesRead'),
+        remote(
+            'files',
+            'Explorateur de fichiers',
+            () => setFilesOpen(true),
+            'icon-folder',
+            'filesRead',
+            noFilesChannelProbe
+        ),
         remote(
             'terminal',
             'Terminal distant',

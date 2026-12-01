@@ -648,33 +648,40 @@ a parent never enters it. Be honest about the limit: a machine that allows
 the root terminal has allowed everything else with it, and so has a root agent
 allowed to write files or to act on Docker, which reach the whole machine too.
 
-**Signed orders.** Twenty-two orders must carry the server's Ed25519 signature
+**Signed orders.** Twenty-six orders must carry the server's Ed25519 signature
 (`ORDER_SIGNING_KEY` on the server) over the exact payload, a nonce and a
-timestamp: `term.open`, the file orders (`files.mutate`, `files.upload`,
-`files.download`, `files.archive`), the CloudSync orders (`sync.config`,
+timestamp: `term.open`, the file orders (`files.list`, `files.analyze`,
+`files.search`, `files.mutate`, `files.upload`, `files.download`, `files.put`,
+`files.archive`), the CloudSync orders (`sync.config`,
 `sync.scan`, `sync.push`, `sync.applyStart`, `sync.applyDir`,
 `sync.applyLocal`, `sync.move`, `sync.delete`, `sync.rename`), `agent.service`,
 `agent.power`, `agent.destroy`, `pkg.upgrade`, `agent.lifecycle`,
 `docker.action`, `tunnel.open` and `agent.tokenRotate` (`SIGNED_COMMANDS` in
 `src/protocol.rs`). `agent.update` is not, so that an older agent can still
-be updated: the binary it fetches carries the CI's signature instead. Listing and searching
-files and the Docker inventory are bound by the policy only. The agent pins the public key at `link` (`order_key`), refuses
+be updated: the binary it fetches carries the CI's signature instead. The
+Docker inventory is bound by the policy only. The agent pins the public key at `link` (`order_key`), refuses
 an unsigned or replayed order (nonces are remembered across reconnects), and
 refuses one whose timestamp is more than five minutes off (keep the clock
 right). Holding the socket is therefore not enough: a TLS-terminating proxy or a
 stolen device token cannot order anything. A config without `order_key` refuses
 every signed order: run `link` again, it keeps the device record.
 
-**Sealed terminals.** A terminal opens over an encrypted channel between the
-browser and this machine. `term.open` carries the browser's half of a handshake
-(`Noise_NK_25519_AESGCM_SHA256`) that only this machine's device key answers;
-what is typed, what the shell writes, a resize and the end of the session then
-travel as sealed, numbered frames (`chan.data`) the server relays and cannot
-read. A frame lost, replayed, reordered or altered ends the session, and a
-session cut short is told from one that ended. The size and the account travel
-in clear, bound to the handshake: relayed with other values, the order opens
-nothing. Two limits. The server still signs the order, so a compromised server
-can open a session of its own, within what the policy above allows. And a
+**Sealed terminals and files.** A terminal, and each file order from a browser
+(a listing, a usage analysis, a search, a download, an upload), opens over an
+encrypted channel between the browser and this machine. The order carries the
+browser's half of a handshake (`Noise_NK_25519_AESGCM_SHA256`) that only this
+machine's device key answers; what is typed and what the shell writes, a
+listing, a search's filter and its hits, the bytes of a file then travel as
+sealed, numbered frames (`chan.data`) the server relays and cannot read. A
+frame lost, replayed, reordered or altered ends the session, and a stream cut
+short is told from one that ended: an upload is written beside its destination
+and put in place only once received whole. A terminal's size and account and
+a file order's path travel in clear, bound to the handshake: relayed with
+other values, the order opens nothing. Two limits. The server still signs the
+order, so a compromised server can open a session of its own, within what the
+policy above allows, and it keeps two orders of its own in clear, which
+backups use: reading a folder (`files.archive`) and writing a file
+(`files.upload`). And a
 browser that never compared this machine's key cannot tell a substituted one:
 `deveye-agent status` prints it as `Device key`, the same twenty characters
 DevEye shows on the device.

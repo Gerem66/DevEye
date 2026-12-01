@@ -2,6 +2,8 @@ import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState }
 import {
     acquireMetrics,
     Button,
+    DeviceChannelNote,
+    deviceFiles,
     Dialog,
     errorNote,
     ErrorNote,
@@ -14,16 +16,8 @@ import {
     type SearchSelectOption
 } from 'deveye-sdk-client';
 import {
-    DEVICE_FILES_CHUNK_EVENT,
-    DEVICE_FILES_LISTING_EVENT,
-    DEVICE_FILES_MATCHES_EVENT,
     DEVICE_FILES_OP_EVENT,
-    DEVICE_FILES_USAGE_EVENT,
-    deviceFilesChunkPushSchema,
-    deviceFilesListingPushSchema,
-    deviceFilesMatchesPushSchema,
     deviceFilesOpPushSchema,
-    deviceFilesUsagePushSchema,
     type FileEntry,
     type FileListing,
     type FileMatch,
@@ -34,21 +28,6 @@ import {
 import { agent } from './api';
 import { formatBytes } from './utils';
 import styles from './style.module.css';
-
-/** Upload chunk size (raw bytes; base64 keeps the frame under the wire cap). */
-const UPLOAD_CHUNK = 256 * 1024;
-
-function base64ToBytes(b64: string): Uint8Array {
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-}
-function bytesToBase64(bytes: Uint8Array): string {
-    let bin = '';
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
-}
 
 /**
  * Clickable path segments. Windows roots stay whole: `C:` alone means « current
@@ -134,8 +113,9 @@ const onDevice = (message: string): ErrorNoteInput => ({ message, code: 'conflic
 
 /**
  * File explorer for one device, in the spirit of ncdu: browse, recursive disk
- * usage as bars, advanced search, new folder / rename / delete. All ops stream
- * over the device push channel, correlated by an `opId`.
+ * usage as bars, advanced search, new folder / rename / delete. What the machine
+ * reads or receives travels on an encrypted channel to its agent, one per
+ * gesture; a mutation only names paths, and its verdict comes back as an event.
  */
 /** `writable` faux : l'agent refuse d'écrire chez lui (sa politique locale), seuls parcourir et télécharger restent. */
 export function FilesPanel({ deviceId, writable = true }: { deviceId: string; writable?: boolean }) {
@@ -164,52 +144,87 @@ export function FilesPanel({ deviceId, writable = true }: { deviceId: string; wr
     const [downloading, setDownloading] = useState<string | null>(null);
     const [uploading, setUploading] = useState<{ name: string; pct: number } | null>(null);
 
-    const listOp = useRef('');
-    const usageOp = useRef('');
-    // The path the in-flight usage pass is for, and the per-directory usage
-    // cache so navigating back is instant.
-    const usagePath = useRef('');
+    // Le dernier geste de chaque sorte fait foi : une réponse plus ancienne qui
+    // arrive après lui s'ignore.
+    const listTurn = useRef(0);
+    const usageTurn = useRef(0);
+    const searchTurn = useRef(0);
+    // Per-directory usage cache so navigating back is instant.
     const usageCache = useRef<Map<string, Map<string, FileUsageEntry>>>(new Map());
-    const searchOp = useRef('');
     const mutateOp = useRef('');
     // Path of the folder the in-flight mkdir creates (opened once confirmed).
     const mkdirTarget = useRef<string | null>(null);
-    const downloadOp = useRef('');
-    const uploadOp = useRef('');
-    const dlBuf = useRef<Uint8Array[]>([]);
-    const dlName = useRef('');
+    // Les transferts en cours : quitter l'écran ou changer de machine les interrompt.
+    const transfers = useRef(new AbortController());
     const fileInput = useRef<HTMLInputElement>(null);
 
+    // Le verdict d'une modification revient en événement, à la connexion abonnée à la machine.
     useEffect(() => acquireMetrics(deviceId), [deviceId]);
+    useEffect(() => {
+        const controller = new AbortController();
+        transfers.current = controller;
+        return () => controller.abort();
+    }, [deviceId]);
 
     const analyze = useCallback(
         (target: string) => {
-            const opId = crypto.randomUUID();
-            usageOp.current = opId;
-            usagePath.current = target;
+            const turn = ++usageTurn.current;
             setAnalyzing(true);
-            void agent.send('agent.filesAnalyze', { deviceId, opId, path: target }).catch(() => setAnalyzing(false));
+            deviceFiles.analyze(deviceId, target).then(
+                (entries) => {
+                    if (turn !== usageTurn.current) return;
+                    // Partial results are cached too: a huge tree that hits the
+                    // walk budget must not be recomputed on every visit. Partial
+                    // entries keep their "+" marker; refresh forces a fresh pass.
+                    const map = new Map(entries.map((e) => [e.name, e]));
+                    usageCache.current.set(target, map);
+                    setUsage(map);
+                    setAnalyzing(false);
+                },
+                () => {
+                    if (turn === usageTurn.current) setAnalyzing(false);
+                }
+            );
         },
         [deviceId]
     );
 
     const navigate = useCallback(
         (target: string) => {
-            const opId = crypto.randomUUID();
-            listOp.current = opId;
+            const turn = ++listTurn.current;
+            // L'analyse du dossier qu'on quitte ne vaut plus.
+            usageTurn.current++;
             setLoading(true);
             setError(null);
             setUsage(null);
             // Indeterminate bars until the cache hit / fresh analysis lands, so
             // navigation never flashes misleading own-size bars.
             setAnalyzing(true);
-            void agent.send('agent.filesList', { deviceId, opId, path: target }).catch((e: unknown) => {
-                setLoading(false);
-                setAnalyzing(false);
-                setError(errorNote(e, 'Le dossier n’a pas pu être lu.'));
-            });
+            deviceFiles.list(deviceId, target).then(
+                (found) => {
+                    if (turn !== listTurn.current) return;
+                    setLoading(false);
+                    setListing(found);
+                    setPath(found.path);
+                    setPathInput(found.path);
+                    // Cached recursive sizes if any, else the bounded ncdu pass.
+                    const cached = usageCache.current.get(found.path);
+                    if (cached) {
+                        setUsage(cached);
+                        setAnalyzing(false);
+                    } else {
+                        analyze(found.path);
+                    }
+                },
+                (e: unknown) => {
+                    if (turn !== listTurn.current) return;
+                    setLoading(false);
+                    setAnalyzing(false);
+                    setError(errorNote(e, 'Le dossier n’a pas pu être lu.'));
+                }
+            );
         },
-        [deviceId]
+        [deviceId, analyze]
     );
 
     // Drop the cached usage for a path and its ancestors, whose recursive totals
@@ -236,89 +251,20 @@ export function FilesPanel({ deviceId, writable = true }: { deviceId: string; wr
         navigate('/');
     }, [deviceId, navigate]);
 
-    // The file pushes, one typed subscription per event, correlated by opId.
-    useEffect(() => {
-        const offs = [
-            onServerEvent(DEVICE_FILES_LISTING_EVENT, deviceFilesListingPushSchema, (d) => {
-                if (d.deviceId !== deviceId || d.opId !== listOp.current) return;
-                setLoading(false);
-                if (d.error || !d.listing) {
-                    setError(onDevice(d.error ?? 'Dossier illisible'));
-                    return;
-                }
-                setError(null);
-                setListing(d.listing);
-                setPath(d.listing.path);
-                setPathInput(d.listing.path);
-                // Cached recursive sizes if any, else the bounded ncdu pass.
-                const cached = usageCache.current.get(d.listing.path);
-                if (cached) {
-                    setUsage(cached);
-                    setAnalyzing(false);
-                } else {
-                    analyze(d.listing.path);
-                }
-            }),
-            onServerEvent(DEVICE_FILES_USAGE_EVENT, deviceFilesUsagePushSchema, (d) => {
-                if (d.deviceId !== deviceId || d.opId !== usageOp.current) return;
-                setAnalyzing(false);
-                if (!d.error) {
-                    const map = new Map(d.entries.map((e) => [e.name, e]));
-                    // Partial results are cached too: a huge tree that hits the
-                    // walk budget must not be recomputed on every visit. Partial
-                    // entries keep their "+" marker; refresh forces a fresh pass.
-                    usageCache.current.set(usagePath.current, map);
-                    setUsage(map);
-                }
-            }),
-            onServerEvent(DEVICE_FILES_MATCHES_EVENT, deviceFilesMatchesPushSchema, (d) => {
-                if (d.deviceId !== deviceId || d.opId !== searchOp.current) return;
-                setSearching(false);
-                setMatches(d.error ? [] : d.matches);
-                setTruncated(d.truncated);
-                if (d.error) setError(onDevice(d.error));
-            }),
+    // Le verdict d'une modification, corrélé par son `opId`.
+    useEffect(
+        () =>
             onServerEvent(DEVICE_FILES_OP_EVENT, deviceFilesOpPushSchema, (d) => {
-                if (d.deviceId !== deviceId) return;
-                if (d.opId === mutateOp.current) {
-                    if (d.ok) {
-                        invalidateUsage(path); // sizes changed → drop this dir + ancestors
-                        // A successful mkdir opens the new folder directly.
-                        navigate(mkdirTarget.current ?? path);
-                        mkdirTarget.current = null;
-                    } else setError(onDevice(d.error ?? 'Opération échouée'));
-                } else if (d.opId === uploadOp.current) {
-                    setUploading(null);
-                    if (d.ok) {
-                        invalidateUsage(path);
-                        navigate(path);
-                    } else setError(onDevice(d.error ?? 'Téléversement échoué'));
-                }
+                if (d.deviceId !== deviceId || d.opId !== mutateOp.current) return;
+                if (d.ok) {
+                    invalidateUsage(path); // sizes changed → drop this dir + ancestors
+                    // A successful mkdir opens the new folder directly.
+                    navigate(mkdirTarget.current ?? path);
+                    mkdirTarget.current = null;
+                } else setError(onDevice(d.error ?? 'Opération échouée'));
             }),
-            onServerEvent(DEVICE_FILES_CHUNK_EVENT, deviceFilesChunkPushSchema, (d) => {
-                if (d.deviceId !== deviceId || d.opId !== downloadOp.current) return;
-                if (d.error) {
-                    setError(onDevice(d.error));
-                    setDownloading(null);
-                    dlBuf.current = [];
-                    return;
-                }
-                if (d.data) dlBuf.current.push(base64ToBytes(d.data));
-                if (d.done) {
-                    const blob = new Blob(dlBuf.current as BlobPart[]);
-                    dlBuf.current = [];
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = dlName.current || 'fichier';
-                    a.click();
-                    URL.revokeObjectURL(url);
-                    setDownloading(null);
-                }
-            })
-        ];
-        return () => offs.forEach((off) => off());
-    }, [deviceId, analyze, navigate, invalidateUsage, path]);
+        [deviceId, navigate, invalidateUsage, path]
+    );
 
     /**
      * Télécharge une entrée. Un dossier arrive en archive `.tar.gz` construite à
@@ -327,57 +273,51 @@ export function FilesPanel({ deviceId, writable = true }: { deviceId: string; wr
      */
     const download = useCallback(
         (entry: FileEntry) => {
-            const opId = crypto.randomUUID();
-            downloadOp.current = opId;
-            dlBuf.current = [];
-            dlName.current = entry.kind === 'dir' ? `${entry.name}.tar.gz` : entry.name;
+            const { signal } = transfers.current;
             setDownloading(entry.name);
             setError(null);
-            void agent
-                .send('agent.filesDownload', { deviceId, opId, path: joinPath(path, entry.name) })
-                .catch((e: unknown) => {
+            deviceFiles.download(deviceId, joinPath(path, entry.name), { signal }).then(
+                (blob) => {
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = entry.kind === 'dir' ? `${entry.name}.tar.gz` : entry.name;
+                    a.click();
+                    URL.revokeObjectURL(url);
                     setDownloading(null);
-                    setError(errorNote(e, 'Le téléchargement n’a pas pu démarrer.'));
-                });
+                },
+                (e: unknown) => {
+                    if (signal.aborted) return;
+                    setDownloading(null);
+                    setError(errorNote(e, 'Le téléchargement a échoué.'));
+                }
+            );
         },
         [deviceId, path]
     );
 
+    /** Envoie un fichier, lu tranche par tranche : il n'est jamais entier en mémoire. */
     const upload = useCallback(
         async (file: File) => {
-            const opId = crypto.randomUUID();
-            uploadOp.current = opId;
-            const dest = joinPath(path, file.name);
-            const bytes = new Uint8Array(await file.arrayBuffer());
+            const { signal } = transfers.current;
             setUploading({ name: file.name, pct: 0 });
             setError(null);
             try {
-                for (let off = 0; off === 0 || off < bytes.length; off += UPLOAD_CHUNK) {
-                    const slice = bytes.subarray(off, Math.min(off + UPLOAD_CHUNK, bytes.length));
-                    const done = off + UPLOAD_CHUNK >= bytes.length;
-                    await agent.send('agent.filesUpload', {
-                        deviceId,
-                        opId,
-                        path: dest,
-                        offset: off,
-                        data: bytesToBase64(slice),
-                        done
-                    });
-                    setUploading({
-                        name: file.name,
-                        pct: bytes.length
-                            ? Math.round((Math.min(off + UPLOAD_CHUNK, bytes.length) / bytes.length) * 100)
-                            : 100
-                    });
-                    if (done) break;
-                }
-                // Completion is confirmed by the device.filesOp push (refreshes the listing).
+                await deviceFiles.put(deviceId, joinPath(path, file.name), file, {
+                    signal,
+                    onProgress: (done, total) =>
+                        setUploading({ name: file.name, pct: total ? Math.round((done / total) * 100) : 100 })
+                });
+                setUploading(null);
+                invalidateUsage(path);
+                navigate(path);
             } catch (e) {
+                if (signal.aborted) return;
                 setUploading(null);
                 setError(errorNote(e, 'Le téléversement a échoué.'));
             }
         },
-        [deviceId, path]
+        [deviceId, path, invalidateUsage, navigate]
     );
 
     const mutate = useCallback(
@@ -410,15 +350,25 @@ export function FilesPanel({ deviceId, writable = true }: { deviceId: string; wr
         if (form.until) filter.until = Math.floor(new Date(form.until + 'T23:59:59').getTime() / 1000);
         if (form.minMb) filter.minSize = Math.round(parseFloat(form.minMb) * 1_000_000);
         if (form.maxMb) filter.maxSize = Math.round(parseFloat(form.maxMb) * 1_000_000);
-        const opId = crypto.randomUUID();
-        searchOp.current = opId;
+        const turn = ++searchTurn.current;
         setSearching(true);
         setMatches(null);
         setError(null);
-        void agent.send('agent.filesSearch', { deviceId, opId, path, filter }).catch((e: unknown) => {
-            setSearching(false);
-            setError(errorNote(e, 'La recherche n’a pas pu démarrer.'));
-        });
+        deviceFiles.search(deviceId, path, filter).then(
+            (found) => {
+                if (turn !== searchTurn.current) return;
+                setSearching(false);
+                setMatches(found.matches);
+                setTruncated(found.truncated);
+            },
+            (e: unknown) => {
+                if (turn !== searchTurn.current) return;
+                setSearching(false);
+                setMatches([]);
+                setTruncated(false);
+                setError(errorNote(e, 'La recherche a échoué.'));
+            }
+        );
     }, [deviceId, path, form]);
 
     // Visible entries with their display size (recursive when analysed), the
@@ -482,6 +432,7 @@ export function FilesPanel({ deviceId, writable = true }: { deviceId: string; wr
                 <button type='button' className={styles.filesIconBtn} title='Actualiser' onClick={refresh}>
                     <span className={`icon icon-refresh ${loading ? styles.spinning : ''}`} />
                 </button>
+                <DeviceChannelNote deviceId={deviceId} />
             </div>
 
             {/* Toolbar */}

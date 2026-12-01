@@ -29,6 +29,7 @@ use tracing::{debug, info, warn};
 
 use crate::commands;
 use crate::config::Config;
+use crate::file_channels::ReadOrder;
 use crate::live_status::{self, Conn, Task};
 use crate::metrics::Collector;
 use crate::pause::Pause;
@@ -172,9 +173,9 @@ struct ConnectMarks {
     scan: Option<Instant>,
 }
 
-/// Attend un ordre d'arrêt du système (SIGTERM, celui que systemd et launchd
-/// envoient) ou du terminal (Ctrl-C), pour fermer la socket avant de mourir.
-async fn shutdown_signal() {
+/// L'ordre d'arrêt du système (SIGTERM, celui que systemd et launchd envoient)
+/// ou du terminal (Ctrl-C).
+async fn os_stop_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -190,6 +191,42 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// L'arrêt demandé au processus, retenu une fois pour toutes. Écouter le
+/// signal retire au système son action par défaut : un SIGTERM arrivé quand
+/// rien ne l'attendait (entre deux sessions, pendant une connexion) serait
+/// sinon perdu, et l'agent ne s'arrêterait plus.
+fn stop_requests() -> &'static tokio::sync::watch::Sender<bool> {
+    static STOP: std::sync::OnceLock<tokio::sync::watch::Sender<bool>> = std::sync::OnceLock::new();
+    STOP.get_or_init(|| {
+        let (requests, _) = tokio::sync::watch::channel(false);
+        let heard = requests.clone();
+        tokio::spawn(async move {
+            os_stop_signal().await;
+            heard.send_replace(true);
+        });
+        requests
+    })
+}
+
+/// Attend que le système demande l'arrêt, pour fermer la socket avant de
+/// mourir. Rend la main tout de suite si c'est déjà fait.
+async fn shutdown_signal() {
+    let mut requests = stop_requests().subscribe();
+    let _ = requests.wait_for(|stop| *stop).await;
+}
+
+/// Attend `delay` avant la prochaine tentative de connexion. `true` : l'arrêt
+/// a été demandé entre-temps.
+async fn stopped_during(
+    delay: Duration,
+    requests: &mut tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => false,
+        stop = requests.wait_for(|stop| *stop) => stop.is_ok(),
     }
 }
 
@@ -232,6 +269,8 @@ pub async fn run(mut config: Config, opts: RunOptions) -> Result<()> {
 
     info!(device_id = %device_id, metric_interval_secs = opts.interval.as_secs(), "DevEye agent starting");
 
+    // Écouté dès maintenant : un arrêt demandé entre deux sessions compte aussi.
+    let mut stop = stop_requests().subscribe();
     loop {
         // A pause in force opens the control session instead of the working
         // one, at startup as well as after a pause.
@@ -260,7 +299,10 @@ pub async fn run(mut config: Config, opts: RunOptions) -> Result<()> {
                 );
                 backoff = MIN_BACKOFF;
                 rejected_streak = 0;
-                tokio::time::sleep(delay).await;
+                if stopped_during(delay, &mut stop).await {
+                    info!("stopping on the system's signal");
+                    return Ok(());
+                }
             }
             Ok(SessionOutcome::Woke) => {
                 // Aucune attente : c'est le SEUL cas où l'on sait déjà que la
@@ -282,7 +324,10 @@ pub async fn run(mut config: Config, opts: RunOptions) -> Result<()> {
                     streak = rejected_streak,
                     "refused by the server (unknown, revoked or removed device): run `deveye-agent link` again on this machine"
                 );
-                tokio::time::sleep(delay).await;
+                if stopped_during(delay, &mut stop).await {
+                    info!("stopping on the system's signal");
+                    return Ok(());
+                }
             }
             Ok(SessionOutcome::PendingApproval) => {
                 backoff = MIN_BACKOFF;
@@ -293,13 +338,19 @@ pub async fn run(mut config: Config, opts: RunOptions) -> Result<()> {
                     retry_secs = delay.as_secs(),
                     "device awaiting approval in DevEye (Appareils, Agent popup); retrying"
                 );
-                tokio::time::sleep(delay).await;
+                if stopped_during(delay, &mut stop).await {
+                    info!("stopping on the system's signal");
+                    return Ok(());
+                }
             }
             Ok(SessionOutcome::Paused) => {
                 info!("paused: reconnecting for control only");
                 backoff = MIN_BACKOFF;
                 rejected_streak = 0;
-                tokio::time::sleep(PAUSE_RECONNECT_DELAY).await;
+                if stopped_during(PAUSE_RECONNECT_DELAY, &mut stop).await {
+                    info!("stopping on the system's signal");
+                    return Ok(());
+                }
             }
             Ok(SessionOutcome::Resumed) => {
                 info!("resumed: reconnecting for work");
@@ -322,7 +373,10 @@ pub async fn run(mut config: Config, opts: RunOptions) -> Result<()> {
                 let delay = jittered(MIN_BACKOFF, backoff);
                 offline_until(delay);
                 warn!(error = %e, backoff_secs = delay.as_secs(), "session error, retrying");
-                tokio::time::sleep(delay).await;
+                if stopped_during(delay, &mut stop).await {
+                    info!("stopping on the system's signal");
+                    return Ok(());
+                }
                 backoff = (backoff * 2).min(MAX_BACKOFF);
             }
         }
@@ -596,6 +650,8 @@ async fn stream_session(
     // Folder archives run on their own threads under the server's credits; the
     // manager cancels them all when the session ends.
     let mut archives = crate::archive::ArchiveManager::new(files_tx.clone());
+    // File orders from a browser, each streaming over its own channel.
+    let mut file_channels = crate::file_channels::FileChannels::new(files_tx.clone());
     // CloudSync: scans, uploads and the debounced watchers stream through here;
     // the manager owns assignments + watchers and is dropped with the session.
     let (sync_tx, mut sync_rx) = tokio::sync::mpsc::channel::<crate::sync::SyncEvent>(256);
@@ -650,10 +706,25 @@ async fn stream_session(
                 commands::send_log_event(&mut sink, device_id, ev).await;
             }
             Some(ev) = files_rx.recv() => {
-                if let crate::files::FilesEvent::ArchiveEnd { op_id, .. } = &ev {
-                    archives.forget(op_id);
+                use crate::files::FilesEvent;
+                match ev {
+                    FilesEvent::Piece { .. } | FilesEvent::End { .. } | FilesEvent::Wrote { .. } => {
+                        commands::send_file_channel_event(
+                            &mut sink,
+                            device_id,
+                            &mut channels,
+                            &mut file_channels,
+                            ev,
+                        )
+                        .await;
+                    }
+                    ev => {
+                        if let FilesEvent::ArchiveEnd { op_id, .. } = &ev {
+                            archives.forget(op_id);
+                        }
+                        commands::send_files_event(&mut sink, device_id, ev).await;
+                    }
                 }
-                commands::send_files_event(&mut sink, device_id, ev).await;
             }
             Some(ev) = sync_rx.recv() => {
                 match ev {
@@ -932,14 +1003,7 @@ async fn stream_session(
                             ServerMessage::TermOpen { channel_id, cols, rows, user, opening } => {
                                 let opened =
                                     terminals.open_channel(&mut channels, &channel_id, cols, rows, user, &opening);
-                                let device_id = device_id.to_string();
-                                let reply = match opened {
-                                    Ok(answer) => ClientMessage::ChanAccept { device_id, channel_id, answer },
-                                    Err(error) => {
-                                        ClientMessage::ChanClosed { device_id, channel_id, error: Some(error) }
-                                    }
-                                };
-                                commands::send_channel_frame(&mut sink, reply).await;
+                                commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
                             // One sealed frame from the browser: what it typed, or a resize.
                             ServerMessage::ChanData { channel_id, seq, last, sealed } => {
@@ -949,6 +1013,7 @@ async fn stream_session(
                                         device_id,
                                         &mut channels,
                                         &mut terminals,
+                                        &mut file_channels,
                                         channel_id,
                                         opened,
                                     )
@@ -961,6 +1026,7 @@ async fn stream_session(
                             // The browser is gone, or done: the shell goes with it.
                             ServerMessage::ChanClose { channel_id } => {
                                 terminals.close(&channel_id);
+                                file_channels.close(&channel_id);
                                 channels.close(&channel_id);
                             }
                             ServerMessage::TunnelOpen { tunnel_id, host, port, window } => {
@@ -998,21 +1064,34 @@ async fn stream_session(
                                 tunnels.close(&tunnel_id);
                             }
                             // File explorer (all off-loop; stream via files_rx).
-                            ServerMessage::FilesList { op_id, path } => {
-                                tokio::spawn(crate::files::list_task(op_id, path, files_tx.clone()));
+                            // File orders from a browser: each opens a channel and
+                            // streams what it reads, sealed.
+                            ServerMessage::FilesList { channel_id, path, opening } => {
+                                let kind = ReadOrder::List;
+                                let opened = file_channels.open_read(&mut channels, kind, &channel_id, path, &opening);
+                                commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
-                            ServerMessage::FilesAnalyze { op_id, path } => {
-                                tokio::spawn(crate::files::analyze_task(op_id, path, files_tx.clone()));
+                            ServerMessage::FilesAnalyze { channel_id, path, opening } => {
+                                let kind = ReadOrder::Analyze;
+                                let opened = file_channels.open_read(&mut channels, kind, &channel_id, path, &opening);
+                                commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
-                            ServerMessage::FilesSearch { op_id, path, filter } => {
-                                tokio::spawn(crate::files::search_task(op_id, path, filter, files_tx.clone()));
+                            ServerMessage::FilesSearch { channel_id, path, opening } => {
+                                let kind = ReadOrder::Search;
+                                let opened = file_channels.open_read(&mut channels, kind, &channel_id, path, &opening);
+                                commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
+                            }
+                            ServerMessage::FilesDownload { channel_id, path, opening } => {
+                                let kind = ReadOrder::Download;
+                                let opened = file_channels.open_read(&mut channels, kind, &channel_id, path, &opening);
+                                commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
+                            }
+                            ServerMessage::FilesPut { channel_id, path, opening } => {
+                                let opened = file_channels.open_put(&mut channels, &channel_id, path, &opening);
+                                commands::answer_channel_order(&mut sink, device_id, channel_id, opened).await;
                             }
                             ServerMessage::FilesMutate { op_id, op, path, dest } => {
                                 tokio::spawn(crate::files::mutate_task(op_id, op, path, dest, files_tx.clone()));
-                            }
-                            // Download streams on its own thread (bounded by the channel).
-                            ServerMessage::FilesDownload { op_id, path } => {
-                                crate::files::spawn_download(op_id, path, files_tx.clone());
                             }
                             ServerMessage::FilesArchive { op_id, path, exclusions, one_file_system, window } => {
                                 let request = crate::archive::ArchiveRequest { path, exclusions, one_file_system };
@@ -1598,6 +1677,25 @@ fn log_server_text(txt: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Between two sessions the agent sleeps before it retries: a stop asked
+    /// meanwhile ends that wait, and one asked before it is not forgotten.
+    #[tokio::test]
+    async fn a_stop_asked_between_two_sessions_is_heard() {
+        let (requests, mut heard) = tokio::sync::watch::channel(false);
+        assert!(!stopped_during(Duration::from_millis(5), &mut heard).await);
+
+        let asking = requests.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            asking.send_replace(true);
+        });
+        let started = Instant::now();
+        assert!(stopped_during(Duration::from_secs(3600), &mut heard).await);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Already asked: the next wait does not even start.
+        assert!(stopped_during(Duration::from_secs(3600), &mut heard).await);
+    }
 
     #[test]
     fn close_codes_at_the_handshake() {

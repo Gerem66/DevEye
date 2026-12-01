@@ -1,37 +1,53 @@
 import {
+    AGENT_FILES_ANALYZE,
+    AGENT_FILES_CHANNEL_PROBE,
+    AGENT_FILES_DOWNLOAD,
+    AGENT_FILES_LIST,
+    AGENT_FILES_PUT,
+    AGENT_FILES_SEARCH,
     agentFilesAnalyze,
     agentFilesDownload,
     agentFilesList,
     agentFilesMutate,
-    agentFilesSearch,
-    agentFilesUpload
+    agentFilesPut,
+    agentFilesSearch
 } from '@deveye/types';
 
 import { authorizeReachableDevice } from '@/agent/authorize';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
+import { openDeviceChannel } from './channel';
 
 /**
  * File explorer commands for a device. Needs the `files` permission on Appareils
- * + agent online. Read ops
- * (list/analyze/search) only acknowledge; results come back as `device.files*`
- * push events keyed by `opId`, to the socket that asked (which must be
- * subscribed to the device). Every op that reads or writes a path is audited.
+ * + agent online. Listing, analysing, searching, downloading and writing a file
+ * each open an encrypted channel to the agent: what the machine reads or
+ * receives travels as `chan.data` frames this server relays and cannot read. The
+ * path stays in clear, and every op that reads or writes one is audited.
  */
 
-/** Ce qu'un geste de lecture laisse au journal : la machine et le chemin. */
-function auditRead(
+/** Ouvre le canal d'un ordre de fichier : le chemin part en clair, lié à la poignée de main. */
+async function fileChannel(
     ctx: FeatureContext,
+    input: { deviceId: string; channelId: string; path: string; opening: string },
+    command: string,
     action: string,
-    label: string,
-    row: { id: string; name: string; owner_id: number },
-    path: string
-): void {
-    ctx.audit({
-        action,
-        description: `${label} sur « ${row.name} » : ${path}`,
-        metadata: { deviceId: row.id, ownerId: row.owner_id, path }
+    label: string
+): Promise<{ answer: string }> {
+    const row = await authorizeReachableDevice(ctx, input.deviceId, { control: true });
+    return openDeviceChannel(ctx, row, {
+        probe: AGENT_FILES_CHANNEL_PROBE,
+        extra: 'files',
+        command,
+        payload: { channelId: input.channelId, path: input.path, opening: input.opening },
+        audit: {
+            action,
+            description: `${label} sur « ${row.name} » : ${input.path}`,
+            metadata: { deviceId: row.id, ownerId: row.owner_id, path: input.path }
+        }
     });
 }
+
+const FILES = { feature: 'devices', extras: ['files'], item: 'deviceId' } as const;
 
 export const agentFilesListFeature: FeatureDefinition<
     typeof agentFilesList.command,
@@ -39,14 +55,8 @@ export const agentFilesListFeature: FeatureDefinition<
     typeof agentFilesList.output
 > = defineFeature({
     ...agentFilesList,
-    access: { feature: 'devices', extras: ['files'], item: 'deviceId' },
-    handler: async (ctx, input) => {
-        const row = await authorizeReachableDevice(ctx, input.deviceId, { control: true });
-        const ok = ctx.monitor?.requestFilesList(row.id, { opId: input.opId, path: input.path });
-        if (!ok) throw new FeatureError('conflict', 'Agent hors ligne');
-        auditRead(ctx, 'agent.filesList', 'Parcours', row, input.path);
-        return { ok: true };
-    }
+    access: FILES,
+    handler: (ctx, input) => fileChannel(ctx, input, AGENT_FILES_LIST, 'agent.filesList', 'Parcours')
 });
 
 export const agentFilesAnalyzeFeature: FeatureDefinition<
@@ -55,34 +65,19 @@ export const agentFilesAnalyzeFeature: FeatureDefinition<
     typeof agentFilesAnalyze.output
 > = defineFeature({
     ...agentFilesAnalyze,
-    access: { feature: 'devices', extras: ['files'], item: 'deviceId' },
-    handler: async (ctx, input) => {
-        const row = await authorizeReachableDevice(ctx, input.deviceId, { control: true });
-        const ok = ctx.monitor?.requestFilesAnalyze(row.id, { opId: input.opId, path: input.path });
-        if (!ok) throw new FeatureError('conflict', 'Agent hors ligne');
-        auditRead(ctx, 'agent.filesAnalyze', 'Analyse', row, input.path);
-        return { ok: true };
-    }
+    access: FILES,
+    handler: (ctx, input) => fileChannel(ctx, input, AGENT_FILES_ANALYZE, 'agent.filesAnalyze', 'Analyse')
 });
 
+/** Le filtre voyage scellé dans l'ouverture : le journal ne garde que le dossier fouillé. */
 export const agentFilesSearchFeature: FeatureDefinition<
     typeof agentFilesSearch.command,
     typeof agentFilesSearch.input,
     typeof agentFilesSearch.output
 > = defineFeature({
     ...agentFilesSearch,
-    access: { feature: 'devices', extras: ['files'], item: 'deviceId' },
-    handler: async (ctx, input) => {
-        const row = await authorizeReachableDevice(ctx, input.deviceId, { control: true });
-        const ok = ctx.monitor?.requestFilesSearch(row.id, {
-            opId: input.opId,
-            path: input.path,
-            filter: input.filter
-        });
-        if (!ok) throw new FeatureError('conflict', 'Agent hors ligne');
-        auditRead(ctx, 'agent.filesSearch', 'Recherche', row, input.path);
-        return { ok: true };
-    }
+    access: FILES,
+    handler: (ctx, input) => fileChannel(ctx, input, AGENT_FILES_SEARCH, 'agent.filesSearch', 'Recherche')
 });
 
 /** French label per mutation, for the audit description. */
@@ -124,51 +119,22 @@ export const agentFilesMutateFeature: FeatureDefinition<
     }
 });
 
-/** Download a file: chunks stream back as `device.filesChunk` push events. */
 export const agentFilesDownloadFeature: FeatureDefinition<
     typeof agentFilesDownload.command,
     typeof agentFilesDownload.input,
     typeof agentFilesDownload.output
 > = defineFeature({
     ...agentFilesDownload,
-    access: { feature: 'devices', extras: ['files'], item: 'deviceId' },
-    handler: async (ctx, input) => {
-        const row = await authorizeReachableDevice(ctx, input.deviceId, { control: true });
-        const ok = ctx.monitor?.requestFilesDownload(row.id, { opId: input.opId, path: input.path });
-        if (!ok) throw new FeatureError('conflict', 'Agent hors ligne');
-        auditRead(ctx, 'agent.filesDownload', 'Téléchargement', row, input.path);
-        return { ok: true };
-    }
+    access: FILES,
+    handler: (ctx, input) => fileChannel(ctx, input, AGENT_FILES_DOWNLOAD, 'agent.filesDownload', 'Téléchargement')
 });
 
-/**
- * Upload one chunk of a file. The first chunk (offset 0) is audited as the upload;
- * later chunks just stream the bytes. Completion arrives as a `device.filesOp` push.
- */
-export const agentFilesUploadFeature: FeatureDefinition<
-    typeof agentFilesUpload.command,
-    typeof agentFilesUpload.input,
-    typeof agentFilesUpload.output
+export const agentFilesPutFeature: FeatureDefinition<
+    typeof agentFilesPut.command,
+    typeof agentFilesPut.input,
+    typeof agentFilesPut.output
 > = defineFeature({
-    ...agentFilesUpload,
-    access: { feature: 'devices', extras: ['files'], item: 'deviceId' },
-    handler: async (ctx, input) => {
-        const row = await authorizeReachableDevice(ctx, input.deviceId, { control: true });
-        const ok = ctx.monitor?.requestFilesUpload(row.id, {
-            opId: input.opId,
-            path: input.path,
-            offset: input.offset,
-            data: input.data,
-            done: input.done
-        });
-        if (!ok) throw new FeatureError('conflict', 'Agent hors ligne');
-        if (input.offset === 0) {
-            ctx.audit({
-                action: 'agent.filesUpload',
-                description: `Téléversement sur « ${row.name} » : ${input.path}`,
-                metadata: { deviceId: row.id, ownerId: row.owner_id, path: input.path }
-            });
-        }
-        return { ok: true };
-    }
+    ...agentFilesPut,
+    access: FILES,
+    handler: (ctx, input) => fileChannel(ctx, input, AGENT_FILES_PUT, 'agent.filesUpload', 'Téléversement')
 });

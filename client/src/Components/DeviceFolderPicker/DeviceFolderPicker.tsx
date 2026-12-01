@@ -1,12 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-    DEVICE_FILES_LISTING_EVENT,
-    DEVICE_FILES_OP_EVENT,
-    type DeviceFilesListingPush,
-    type DeviceFilesOpPush,
-    type FileListing
-} from '@deveye/types';
+import { DEVICE_FILES_OP_EVENT, type DeviceFilesOpPush, type FileListing } from '@deveye/types';
 
+import { deviceFiles } from '@/agentChannel/deviceFiles';
 import { errorNote } from '@/api/useResource';
 import { ws } from '@/api/ws';
 import { joinPath } from '@/devicePath';
@@ -33,10 +28,10 @@ interface DeviceFolderPickerProps {
 }
 
 /**
- * Mini-explorateur de dossiers d'un appareil, sur les commandes de l'explorateur
- * de fichiers (`agent.filesList` + push corrélé par opId). Partagé : choisir un
- * dossier sur une machine distante n'appartient ni à CloudSync ni aux
- * Sauvegardes.
+ * Mini-explorateur de dossiers d'un appareil, sur les gestes de l'explorateur
+ * de fichiers : la liste d'un dossier arrive par un canal chiffré vers l'agent
+ * (`deviceFiles.list`). Partagé : choisir un dossier sur une machine distante
+ * n'appartient ni à CloudSync ni aux Sauvegardes.
  */
 export function DeviceFolderPicker({
     open,
@@ -53,34 +48,42 @@ export function DeviceFolderPicker({
     const [error, setError] = useState<ErrorNoteInput | null>(null);
     const [mkdirOpen, setMkdirOpen] = useState(false);
     const [mkdirName, setMkdirName] = useState('');
-    const listOp = useRef('');
+    /** Le dernier dossier demandé fait foi : une liste plus ancienne qui arrive après lui s'ignore. */
+    const listTurn = useRef(0);
     const mutateOp = useRef('');
     /** Chemin du dossier qu'un mkdir en cours vient de créer, ouvert au succès. */
     const mkdirTarget = useRef<string | null>(null);
     /**
-     * Le dossier affiché, en référence : les gestionnaires de push vivent dans
-     * un abonnement monté une fois, lire l'état `listing` y capturerait `null`,
+     * Le dossier affiché, en référence : le gestionnaire de push vit dans un
+     * abonnement monté une fois, lire l'état `listing` y capturerait `null`,
      * et l'ajouter aux dépendances réabonnerait à chaque navigation.
      */
     const pathRef = useRef('/');
 
     const navigate = useCallback(
         (target: string) => {
-            const opId = randomUuid();
-            listOp.current = opId;
+            const turn = ++listTurn.current;
             setLoading(true);
             setError(null);
-            void ws.send('agent.filesList', { deviceId, opId, path: target }).catch((e) => {
-                setLoading(false);
-                setError(errorNote(e, 'Le dossier n’a pas pu être lu.'));
-            });
+            deviceFiles.list(deviceId, target).then(
+                (found) => {
+                    if (turn !== listTurn.current) return;
+                    setLoading(false);
+                    setListing(found);
+                    pathRef.current = found.path;
+                },
+                (e: unknown) => {
+                    if (turn !== listTurn.current) return;
+                    setLoading(false);
+                    setError(errorNote(e, 'Le dossier n’a pas pu être lu.'));
+                }
+            );
         },
         [deviceId]
     );
 
-    // Les réponses de l'agent (`files.listing`) ne sont diffusées qu'aux
-    // abonnés de l'appareil (`hub.publishToSubscribers`) : sans abonnement, le
-    // serveur jette la réponse. Le compte de références n'interrompt pas
+    // Le verdict d'une création de dossier (`device.filesOp`) n'arrive qu'à une
+    // connexion abonnée à l'appareil. Le compte de références n'interrompt pas
     // l'abonnement d'un autre écran ouvert sur la même machine.
     useEffect(() => {
         if (!open) return;
@@ -90,19 +93,6 @@ export function DeviceFolderPicker({
     useEffect(() => {
         if (!open) return;
         const off = ws.onMessage((msg) => {
-            if (msg.command === DEVICE_FILES_LISTING_EVENT && msg.payload.ok) {
-                const d = msg.payload.data as DeviceFilesListingPush;
-                if (d.deviceId !== deviceId || d.opId !== listOp.current) return;
-                setLoading(false);
-                if (d.error || !d.listing) {
-                    setError({ message: d.error ?? 'Dossier illisible', code: 'conflict' });
-                    return;
-                }
-                setError(null);
-                setListing(d.listing);
-                pathRef.current = d.listing.path;
-                return;
-            }
             if (msg.command === DEVICE_FILES_OP_EVENT && msg.payload.ok) {
                 const d = msg.payload.data as DeviceFilesOpPush;
                 if (d.deviceId !== deviceId || d.opId !== mutateOp.current) return;
@@ -114,13 +104,16 @@ export function DeviceFolderPicker({
                 else setError({ message: d.error ?? 'Création impossible', code: 'conflict' });
             }
         });
-        // Navigation lancée après l'écoute, sinon une réponse rapide se perdrait.
         // On repart de la racine : rouvrir sur une autre machine ne doit pas
         // montrer les dossiers de la précédente.
         setListing(null);
         pathRef.current = '/';
         navigate('/');
-        return off;
+        return () => {
+            off();
+            // Une liste encore en route ne s'affichera plus.
+            listTurn.current++;
+        };
     }, [open, deviceId, navigate]);
 
     /** Re-liste le dossier courant (le contenu distant a pu bouger sous nous). */

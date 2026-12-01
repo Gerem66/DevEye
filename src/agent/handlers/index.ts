@@ -4,11 +4,7 @@ export {
     handleFilesArchiveChunk,
     handleFilesArchiveEnd,
     handleFilesArchiveProgress,
-    handleFilesChunk,
-    handleFilesListing,
-    handleFilesMatches,
-    handleFilesOpResult,
-    handleFilesUsage
+    handleFilesOpResult
 } from './files';
 export { handleDockerDone, handleDockerInventoryResult, handleDockerProgress, handleDockerStatsResult } from './docker';
 export { handleLogLines, handleLogSourcesResult } from './logs';

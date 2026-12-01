@@ -97,6 +97,10 @@ export type { DeviceKeyView } from '@/agentChannel/deviceKey';
 // relaie sans pouvoir le lire.
 export { openAgentChannel } from '@/agentChannel/open';
 export type { AgentChannel, AgentChannelRequest } from '@/agentChannel/open';
+// Les fichiers d'une machine par un tel canal : lister, analyser, chercher,
+// télécharger, envoyer.
+export { deviceFiles } from '@/agentChannel/deviceFiles';
+export type { TransferOptions } from '@/agentChannel/deviceFiles';
 export { PathExclusionsEditor } from '@/Components/PathExclusionsEditor';
 export type { PathExclusionFound, PathExclusionItem } from '@/Components/PathExclusionsEditor';
 /**

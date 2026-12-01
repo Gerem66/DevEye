@@ -13,16 +13,16 @@ Deux préfixes de commandes, et c'est la frontière :
   handlers dans `src/features/agent/`, accessibles à tout membre sous le droit
   `devices` et la permission supplémentaire de leur famille :
 
-    | Famille                                                                                         | Accès                                            |
-    | ----------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-    | `agent.subscribe`, `unsubscribe`, `collect`                                                     | `devices` en lecture                             |
-    | `agent.termOpen`                                                                                | permission « Terminal distant »                  |
-    | `agent.filesList`, `filesAnalyze`, `filesSearch`, `filesMutate`, `filesDownload`, `filesUpload` | permission « Explorateur de fichiers »           |
-    | `agent.logSources`, `logQuery`                                                                  | permission « Journaux de l’appareil »            |
-    | `agent.dockerInventory`, `dockerStats`, `dockerAction`                                          | permission « Conteneurs Docker »                 |
-    | `agent.power`, `listPackages`, `upgradePackages`                                                | permission « Commandes et mises à jour système » |
-    | `agent.lifecycle`                                                                               | `devices` en écriture                            |
-    | `agent.setAutostart`, `elevate`, `dropPrivileges`, `update`                                     | administrateur global                            |
+    | Famille                                                                                      | Accès                                            |
+    | -------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+    | `agent.subscribe`, `unsubscribe`, `collect`                                                  | `devices` en lecture                             |
+    | `agent.termOpen`                                                                             | permission « Terminal distant »                  |
+    | `agent.filesList`, `filesAnalyze`, `filesSearch`, `filesMutate`, `filesDownload`, `filesPut` | permission « Explorateur de fichiers »           |
+    | `agent.logSources`, `logQuery`                                                               | permission « Journaux de l’appareil »            |
+    | `agent.dockerInventory`, `dockerStats`, `dockerAction`                                       | permission « Conteneurs Docker »                 |
+    | `agent.power`, `listPackages`, `upgradePackages`                                             | permission « Commandes et mises à jour système » |
+    | `agent.lifecycle`                                                                            | `devices` en écriture                            |
+    | `agent.setAutostart`, `elevate`, `dropPrivileges`, `update`                                  | administrateur global                            |
 
     Avec eux, tout ce qui écrit les tables **hors session** : le hub
     (`src/agent/hub.ts`, état de processus, vivacité des agents), la socket

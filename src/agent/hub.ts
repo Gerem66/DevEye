@@ -4,14 +4,10 @@ import {
     AGENT_COLLECT,
     AGENT_CONFIG,
     AGENT_DESTROY,
-    AGENT_FILES_ANALYZE,
     AGENT_FILES_ARCHIVE,
     AGENT_FILES_ARCHIVE_CANCEL,
     AGENT_FILES_ARCHIVE_CREDIT,
-    AGENT_FILES_DOWNLOAD,
-    AGENT_FILES_LIST,
     AGENT_FILES_MUTATE,
-    AGENT_FILES_SEARCH,
     AGENT_FILES_UPLOAD,
     AGENT_LIFECYCLE,
     AGENT_LOG_QUERY,
@@ -41,11 +37,7 @@ import {
     CLOUD_SYNC_CHUNK_EVENT,
     CLOUD_SYNC_PROGRESS_EVENT,
     CLOUD_SYNC_STATE_EVENT,
-    DEVICE_FILES_CHUNK_EVENT,
-    DEVICE_FILES_LISTING_EVENT,
-    DEVICE_FILES_MATCHES_EVENT,
     DEVICE_FILES_OP_EVENT,
-    DEVICE_FILES_USAGE_EVENT,
     DEVICE_LOG_LINES_EVENT,
     DEVICE_DOCKER_DONE_EVENT,
     DEVICE_DOCKER_INVENTORY_EVENT,
@@ -63,15 +55,11 @@ import {
     PACKAGE_PROGRESS_EVENT,
     PACKAGE_STARTED_EVENT,
     type AgentConfigPayload,
-    type AgentFilesAnalyzePayload,
     type AgentFilesArchiveChunkPayload,
     type AgentFilesArchiveEndPayload,
     type AgentFilesArchivePayload,
     type AgentFilesArchiveProgressPayload,
-    type AgentFilesDownloadPayload,
-    type AgentFilesListPayload,
     type AgentFilesMutatePayload,
-    type AgentFilesSearchPayload,
     type AgentFilesUploadPayload,
     type AgentLifecyclePayload,
     type AgentDockerActionPayload,
@@ -94,11 +82,7 @@ import {
     type CloudSyncChunkPush,
     type CloudSyncProgressPush,
     type CloudSyncStatePush,
-    type DeviceFilesChunkPush,
-    type DeviceFilesListingPush,
-    type DeviceFilesMatchesPush,
     type DeviceFilesOpPush,
-    type DeviceFilesUsagePush,
     type DeviceLogLinesPush,
     type DeviceDockerDonePush,
     type DeviceDockerInventoryPush,
@@ -204,10 +188,6 @@ export const DEVICE_EVENT_AUDIENCES: Readonly<Record<string, DeviceAudience | 'r
     [PACKAGE_DONE_EVENT]: SYSTEM,
     [DEVICE_POWER_EVENT]: SYSTEM,
     [DEVICE_SERVICE_EVENT]: SERVICE_MANAGERS,
-    [DEVICE_FILES_LISTING_EVENT]: 'requester',
-    [DEVICE_FILES_USAGE_EVENT]: 'requester',
-    [DEVICE_FILES_MATCHES_EVENT]: 'requester',
-    [DEVICE_FILES_CHUNK_EVENT]: 'requester',
     [DEVICE_FILES_OP_EVENT]: 'requester',
     [DEVICE_LOG_SOURCES_EVENT]: 'requester',
     [DEVICE_LOG_LINES_EVENT]: 'requester'
@@ -327,7 +307,7 @@ export class MonitorHub {
      * lignes et l'issue que l'agent rapporte la nourrissent puis la soldent.
      */
     private readonly lockTasks = new Map<string, ServiceTask>();
-    /** Les canaux chiffrés qu'un navigateur ouvre vers une machine (un terminal). */
+    /** Les canaux chiffrés qu'un navigateur ouvre vers une machine : un terminal, un ordre de fichier. */
     readonly channels = new AgentChannels(
         (deviceId) => this.agents.get(deviceId),
         (socket, workspaceId, check) => this.gate(socket, workspaceId, check, true)
@@ -913,39 +893,9 @@ export class MonitorHub {
         this.deliver(owner.socket, deviceId, owner.audience, () => frameOf(command, data), true);
     }
 
-    /** Ask a connected agent to list a directory, for `owner`. No-op if offline. */
-    requestFilesList(deviceId: string, payload: AgentFilesListPayload, owner?: WebSocket): boolean {
-        return this.requestOp(deviceId, AGENT_FILES_LIST, payload.opId, payload, owner, FILES);
-    }
-
-    /** Ask a connected agent to analyse a directory's usage, for `owner`. No-op if offline. */
-    requestFilesAnalyze(deviceId: string, payload: AgentFilesAnalyzePayload, owner?: WebSocket): boolean {
-        return this.requestOp(deviceId, AGENT_FILES_ANALYZE, payload.opId, payload, owner, FILES);
-    }
-
-    /** Ask a connected agent to search a directory, for `owner`. No-op if offline. */
-    requestFilesSearch(deviceId: string, payload: AgentFilesSearchPayload, owner?: WebSocket): boolean {
-        return this.requestOp(deviceId, AGENT_FILES_SEARCH, payload.opId, payload, owner, FILES);
-    }
-
     /** Ask a connected agent to mutate the filesystem, for `owner`. No-op if offline. */
     requestFilesMutate(deviceId: string, payload: AgentFilesMutatePayload, owner?: WebSocket): boolean {
         return this.requestOp(deviceId, AGENT_FILES_MUTATE, payload.opId, payload, owner, FILES);
-    }
-
-    /** A directory listing, to the socket that asked for it. */
-    publishFilesListing(payload: DeviceFilesListingPush): void {
-        this.sendToOpOwner(payload.deviceId, payload.opId, DEVICE_FILES_LISTING_EVENT, payload, true);
-    }
-
-    /** A directory usage analysis, to the socket that asked for it. */
-    publishFilesUsage(payload: DeviceFilesUsagePush): void {
-        this.sendToOpOwner(payload.deviceId, payload.opId, DEVICE_FILES_USAGE_EVENT, payload, true);
-    }
-
-    /** File search hits, to the socket that asked for them. */
-    publishFilesMatches(payload: DeviceFilesMatchesPush): void {
-        this.sendToOpOwner(payload.deviceId, payload.opId, DEVICE_FILES_MATCHES_EVENT, payload, true);
     }
 
     /** A filesystem operation's outcome: to the caller awaiting it, and to the socket that ran it. */
@@ -993,19 +943,9 @@ export class MonitorHub {
         return this.agents.get(deviceId)?.bufferedAmount ?? 0;
     }
 
-    /** Ask a connected agent to download a file (streams chunks), for `owner`. No-op if offline. */
-    requestFilesDownload(deviceId: string, payload: AgentFilesDownloadPayload, owner?: WebSocket): boolean {
-        return this.requestOp(deviceId, AGENT_FILES_DOWNLOAD, payload.opId, payload, owner, FILES);
-    }
-
-    /** Send one upload chunk to a connected agent, for `owner`. No-op if offline. */
-    requestFilesUpload(deviceId: string, payload: AgentFilesUploadPayload, owner?: WebSocket): boolean {
-        return this.requestOp(deviceId, AGENT_FILES_UPLOAD, payload.opId, payload, owner, FILES);
-    }
-
-    /** One chunk of a downloaded file, to the socket that asked for it. */
-    publishFilesChunk(payload: DeviceFilesChunkPush): void {
-        this.sendToOpOwner(payload.deviceId, payload.opId, DEVICE_FILES_CHUNK_EVENT, payload, payload.done);
+    /** Send one upload chunk to a connected agent, for a caller of the server's own. No-op if offline. */
+    requestFilesUpload(deviceId: string, payload: AgentFilesUploadPayload): boolean {
+        return this.sendToAgent(deviceId, AGENT_FILES_UPLOAD, payload);
     }
 
     /**
@@ -1690,18 +1630,8 @@ export interface MonitorTransport {
      * parti, et rejetée quand l'agent refuse ou se tait.
      */
     openChannel(request: ChannelRequest): Promise<string>;
-    /** Ask the device's agent to list a directory; false if offline. */
-    requestFilesList(deviceId: string, payload: AgentFilesListPayload): boolean;
-    /** Ask the device's agent to analyse a directory's usage; false if offline. */
-    requestFilesAnalyze(deviceId: string, payload: AgentFilesAnalyzePayload): boolean;
-    /** Ask the device's agent to search a directory; false if offline. */
-    requestFilesSearch(deviceId: string, payload: AgentFilesSearchPayload): boolean;
     /** Ask the device's agent to mutate the filesystem; false if offline. */
     requestFilesMutate(deviceId: string, payload: AgentFilesMutatePayload): boolean;
-    /** Ask the device's agent to download a file; false if offline. */
-    requestFilesDownload(deviceId: string, payload: AgentFilesDownloadPayload): boolean;
-    /** Send one upload chunk to the device's agent; false if offline. */
-    requestFilesUpload(deviceId: string, payload: AgentFilesUploadPayload): boolean;
     /** Subscribe this socket to CloudSync events of the given shares, under the workspace that authorised it. */
     subscribeSync(workspaceId: number, shareIds: number[]): void;
     /** Unsubscribe this socket from CloudSync events of the given shares. */
@@ -1741,12 +1671,7 @@ export function createMonitorTransport(hub: MonitorHub, socket: WebSocket): Moni
         requestLogSources: (deviceId) => hub.requestLogSources(deviceId, socket),
         requestLogQuery: (deviceId, payload) => hub.requestLogQuery(deviceId, payload, socket),
         openChannel: (request) => hub.channels.open(socket, request),
-        requestFilesList: (deviceId, payload) => hub.requestFilesList(deviceId, payload, socket),
-        requestFilesAnalyze: (deviceId, payload) => hub.requestFilesAnalyze(deviceId, payload, socket),
-        requestFilesSearch: (deviceId, payload) => hub.requestFilesSearch(deviceId, payload, socket),
         requestFilesMutate: (deviceId, payload) => hub.requestFilesMutate(deviceId, payload, socket),
-        requestFilesDownload: (deviceId, payload) => hub.requestFilesDownload(deviceId, payload, socket),
-        requestFilesUpload: (deviceId, payload) => hub.requestFilesUpload(deviceId, payload, socket),
         subscribeSync: (workspaceId, shareIds) => hub.subscribeSync(socket, workspaceId, shareIds),
         unsubscribeSync: (shareIds) => hub.unsubscribeSync(socket, shareIds),
         sendSyncChunk: (payload) => hub.sendSyncChunk(socket, payload),

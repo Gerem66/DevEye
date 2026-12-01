@@ -494,7 +494,7 @@ describe('MonitorHub : qui reçoit ce qu’une machine renvoie', () => {
         const events = Object.entries(types)
             .filter(([name]) => /^(DEVICE|PACKAGE|METRICS)_\w+_EVENT$/.test(name))
             .map(([, value]) => value as string);
-        assert.ok(events.length >= 21);
+        assert.ok(events.length >= 17);
         for (const event of events) {
             assert.ok(event in DEVICE_EVENT_AUDIENCES, `${event} n’a pas d’audience`);
         }
@@ -504,29 +504,19 @@ describe('MonitorHub : qui reçoit ce qu’une machine renvoie', () => {
 describe('MonitorHub : la réponse d’une opération va à qui l’a demandée', () => {
     const FILES_HOLDER = held({ extras: new Set(['files', 'logs']) });
 
-    it('une liste, une recherche et un téléchargement ne vont qu’à la socket demandeuse', () => {
+    const mkdir = (opId: string, path = '/srv/www') => ({ opId, op: 'mkdir' as const, path });
+    const done = (opId: string) => ({ deviceId: DEVICE, opId, op: 'mkdir', ok: true });
+
+    it('le verdict d’une opération de fichier ne va qu’à la socket demandeuse, une fois', () => {
         const hub = onlineHub();
         const asker = watching(hub, FILES_HOLDER);
         const other = watching(hub, FILES_HOLDER);
 
-        assert.equal(hub.requestFilesList(DEVICE, { opId: 'l1', path: '/etc' }, asker.socket), true);
-        hub.publishFilesListing({ deviceId: DEVICE, opId: 'l1', listing: null });
-        hub.publishFilesListing({ deviceId: DEVICE, opId: 'l1', listing: null });
+        assert.equal(hub.requestFilesMutate(DEVICE, mkdir('m1'), asker.socket), true);
+        hub.publishFilesOp(done('m1'));
+        hub.publishFilesOp(done('m1'));
 
-        assert.equal(hub.requestFilesSearch(DEVICE, { opId: 's1', path: '/etc' } as never, asker.socket), true);
-        hub.publishFilesMatches({ deviceId: DEVICE, opId: 's1', matches: [], truncated: false });
-
-        assert.equal(hub.requestFilesDownload(DEVICE, { opId: 'g1', path: '/etc/hosts' }, asker.socket), true);
-        hub.publishFilesChunk({ deviceId: DEVICE, opId: 'g1', data: 'YQ==', done: false });
-        hub.publishFilesChunk({ deviceId: DEVICE, opId: 'g1', data: '', done: true });
-        hub.publishFilesChunk({ deviceId: DEVICE, opId: 'g1', data: 'Yg==', done: false });
-
-        assert.deepEqual(asker.got, [
-            'device.filesListing',
-            'device.filesMatches',
-            'device.filesChunk',
-            'device.filesChunk'
-        ]);
+        assert.deepEqual(asker.got, ['device.filesOp']);
         assert.deepEqual(other.got, []);
     });
 
@@ -553,13 +543,11 @@ describe('MonitorHub : la réponse d’une opération va à qui l’a demandée'
         const first = watching(hub, FILES_HOLDER);
         const second = watching(hub, FILES_HOLDER);
 
-        assert.equal(hub.requestFilesDownload(DEVICE, { opId: 'g1', path: '/etc/hosts' }, first.socket), true);
-        assert.equal(hub.requestFilesDownload(DEVICE, { opId: 'g1', path: '/etc/shadow' }, second.socket), false);
-        // Les morceaux d'un même envoi reprennent l'identifiant de leur socket.
-        assert.equal(hub.requestFilesDownload(DEVICE, { opId: 'g1', path: '/etc/hosts' }, first.socket), true);
+        assert.equal(hub.requestFilesMutate(DEVICE, mkdir('m1'), first.socket), true);
+        assert.equal(hub.requestFilesMutate(DEVICE, mkdir('m1', '/etc'), second.socket), false);
 
-        hub.publishFilesChunk({ deviceId: DEVICE, opId: 'g1', data: 'YQ==', done: true });
-        assert.deepEqual(first.got, ['device.filesChunk']);
+        hub.publishFilesOp(done('m1'));
+        assert.deepEqual(first.got, ['device.filesOp']);
         assert.deepEqual(second.got, []);
     });
 
@@ -567,9 +555,9 @@ describe('MonitorHub : la réponse d’une opération va à qui l’a demandée'
         const hub = onlineHub();
         const asker = watching(hub, FILES_HOLDER);
 
-        hub.requestFilesList(DEVICE, { opId: 'l1', path: '/etc' }, asker.socket);
+        hub.requestFilesMutate(DEVICE, mkdir('m1'), asker.socket);
         hub.rememberGrants(asker.socket, WORKSPACE, { devices: held(), cloudSync: false }, accessEpochNow());
-        hub.publishFilesListing({ deviceId: DEVICE, opId: 'l1', listing: null });
+        hub.publishFilesOp(done('m1'));
 
         assert.deepEqual(asker.got, []);
     });
@@ -581,17 +569,17 @@ describe('MonitorHub : la réponse d’une opération va à qui l’a demandée'
         const gone = watching(hub, FILES_HOLDER);
         const next = watching(hub, FILES_HOLDER);
 
-        hub.requestFilesList(DEVICE, { opId: 'l1', path: '/etc' }, gone.socket);
+        hub.requestFilesMutate(DEVICE, mkdir('m1'), gone.socket);
         hub.dropSubscriber(gone.socket);
-        assert.equal(hub.requestFilesList(DEVICE, { opId: 'l1', path: '/srv' }, next.socket), true);
+        assert.equal(hub.requestFilesMutate(DEVICE, mkdir('m1', '/srv'), next.socket), true);
 
         hub.agentOffline(DEVICE, agent.socket);
         hub.agentOnline(DEVICE, agent.socket);
-        hub.publishFilesListing({ deviceId: DEVICE, opId: 'l1', listing: null });
+        hub.publishFilesOp(done('m1'));
 
         assert.deepEqual(gone.got, []);
         assert.deepEqual(
-            next.got.filter((command) => command === 'device.filesListing'),
+            next.got.filter((command) => command === 'device.filesOp'),
             []
         );
     });
@@ -962,18 +950,18 @@ describe('MonitorHub : un instantané périmé se recalcule', () => {
         const lost = watching(hub, FILES_HOLDER);
         const keeping = refresherOf(hub, kept);
         const losing = refresherOf(hub, lost);
-        hub.requestFilesList(DEVICE, { opId: 'l1', path: '/etc' }, kept.socket);
-        hub.requestFilesList(DEVICE, { opId: 'l2', path: '/etc' }, lost.socket);
+        hub.requestFilesMutate(DEVICE, { opId: 'm1', op: 'mkdir', path: '/srv/a' }, kept.socket);
+        hub.requestFilesMutate(DEVICE, { opId: 'm2', op: 'mkdir', path: '/srv/b' }, lost.socket);
 
         invalidateAccess();
-        hub.publishFilesListing({ deviceId: DEVICE, opId: 'l1', listing: null });
-        hub.publishFilesListing({ deviceId: DEVICE, opId: 'l2', listing: null });
+        hub.publishFilesOp({ deviceId: DEVICE, opId: 'm1', op: 'mkdir', ok: true });
+        hub.publishFilesOp({ deviceId: DEVICE, opId: 'm2', op: 'mkdir', ok: true });
         assert.deepEqual(kept.got, []);
         keeping.release(FILES_HOLDER);
         losing.release(held());
         await settle();
 
-        assert.deepEqual(kept.got, ['device.filesListing']);
+        assert.deepEqual(kept.got, ['device.filesOp']);
         assert.deepEqual(lost.got, []);
     });
 });

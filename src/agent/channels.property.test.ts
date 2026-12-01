@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { WebSocket } from '@fastify/websocket';
-import { CHANNEL_WINDOW, terminalMessage } from '@deveye/types';
+import { CHANNEL_WINDOW, streamMessage, terminalMessage } from '@deveye/types';
 import { fromBase64, toBase64 } from '@deveye/types/crypto';
 import fc from 'fast-check';
 
@@ -303,6 +303,23 @@ describe('ce qu’un terminal lit de l’autre bout', () => {
                     });
                 }
             )
+        );
+    });
+
+    it('un transfert lit ses pièces et sa fin, et rien d’autre', () => {
+        fc.assert(
+            fc.property(fc.uint8Array({ maxLength: 64 }), (bytes) => {
+                const message = streamMessage.read(bytes);
+                if (message?.kind === 'piece') assert.deepEqual(streamMessage.piece(message.bytes), bytes);
+                if (message?.kind === 'end') assert.equal(typeof message.end, 'object');
+            })
+        );
+        fc.assert(
+            fc.property(fc.uint8Array({ maxLength: 300 }), fc.option(fc.string({ maxLength: 500 })), (bytes, error) => {
+                assert.deepEqual(streamMessage.read(streamMessage.piece(bytes)), { kind: 'piece', bytes });
+                const end = error === null ? {} : { error };
+                assert.deepEqual(streamMessage.read(streamMessage.end(end)), { kind: 'end', end });
+            })
         );
     });
 

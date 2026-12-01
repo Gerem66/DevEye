@@ -43,6 +43,11 @@ export interface AgentChannelRequest {
     /** L'ordre que la commande d'ouverture fait signer pour la machine, `term.open`. */
     kind: string;
     /**
+     * Ce que la demande dit à la machine sans que le serveur le lise (le
+     * filtre d'une recherche) : scellé dans le message d'ouverture.
+     */
+    payload?: Uint8Array;
+    /**
      * Les champs de la demande qui voyagent en clair, dans l'ordre que leur
      * genre fixe : la poignée de main y est liée, et échoue si le serveur en
      * transmet d'autres à la machine.
@@ -64,8 +69,12 @@ export interface AgentChannelRequest {
 }
 
 export interface AgentChannel {
-    /** Scelle et envoie un message ; attend un crédit s'il n'en reste pas. Rejette une fois le canal fermé. */
-    send(plain: Uint8Array): Promise<void>;
+    /**
+     * Scelle et envoie un message ; attend un crédit s'il n'en reste pas.
+     * `last` : c'est le dernier de ce bout, plus rien ne part ensuite. Rejette
+     * une fois le canal fermé.
+     */
+    send(plain: Uint8Array, last?: boolean): Promise<void>;
     /** Ferme le canal : la machine arrête ce qu'elle faisait pour lui. */
     close(): void;
 }
@@ -93,6 +102,7 @@ export async function openChannelOver(
 ): Promise<AgentChannel> {
     const opening = await openChannel(provider, {
         deviceKey,
+        payload: request.payload,
         prologue: channelPrologue({
             deviceId: request.deviceId,
             channelId,
@@ -192,12 +202,12 @@ export async function openChannelOver(
 
     const open = channel;
     return {
-        send(plain) {
+        send(plain, last = false) {
             const sent = outbound.then(async () => {
                 while (credits === 0 && !over) await new Promise<void>((wake) => waiting.push(wake));
                 if (over) throw new ChannelFailure('La session est fermée.');
                 credits -= 1;
-                const frame = await open.seal(plain);
+                const frame = await open.seal(plain, last);
                 const posted = link.post(CHAN_DATA, {
                     channelId,
                     seq: frame.seq,

@@ -757,26 +757,32 @@ serveur contrôle ce que chaque machine lui a permis**, à ceci près.
   peut ou non lui faire croire). À la demande : journaux (des sources que l'agent
   découvre lui-même : journal système, quatre fichiers de `/var/log`,
   conteneurs ; jamais un chemin libre), fichiers, terminal. Rien de cela n'est
-  persisté. Une liste de dossier, le résultat d'une recherche, les octets d'un
-  fichier et les lignes d'un journal ne sont relayés qu'à la connexion qui les
-  a demandés, et le serveur les voit passer ; un terminal passe scellé (point
-  suivant). L'état de Docker, des paquets et de l'alimentation est partagé
+  persisté. Les lignes d'un journal ne sont relayées qu'à la connexion qui les
+  a demandées, et le serveur les voit passer ; un terminal et les fichiers
+  passent scellés (point suivant). L'état de Docker, des paquets et de
+  l'alimentation est partagé
   entre ceux qui tiennent la permission de l'ordre sur cette machine
   (`DEVICE_EVENT_AUDIENCES`, `src/agent/hub.ts`) : la simple lecture
   d'Appareils ne donne que la télémétrie.
-- **Le terminal, scellé jusqu'à la machine.** Ce qui se tape dans un terminal
-  (un mot de passe `sudo` compris), ce que le shell écrit, un
+- **Le terminal et les fichiers, scellés jusqu'à la machine.** Ce qui se tape
+  dans un terminal (un mot de passe `sudo` compris), ce que le shell écrit, un
   redimensionnement et la fin de la session ne traversent le serveur que
-  chiffrés. Le navigateur ouvre un canal vers la clé de l'appareil
-  (`Noise_NK_25519_AESGCM_SHA256` : `@deveye/types/crypto`,
+  chiffrés. De même pour l'explorateur de fichiers : la liste d'un dossier,
+  son analyse, le filtre et les résultats d'une recherche, les octets d'un
+  fichier téléchargé ou envoyé. Le navigateur ouvre un canal vers la clé de
+  l'appareil (`Noise_NK_25519_AESGCM_SHA256` : `@deveye/types/crypto`,
   `agent/src/channel.rs`). Son message d'ouverture voyage dans l'ordre signé
-  `term.open`, la machine y répond (`chan.accept`), puis tout passe en trames
-  AES-256-GCM numérotées (`chan.data`) que le hub relaie sans les lire
-  (`src/agent/channels.ts`). Une trame perdue, rejouée, intervertie ou
-  modifiée ferme la session, et une session coupée se distingue d'une session
-  finie : la fin du shell est elle-même une trame scellée. La taille et le
-  compte demandés restent en clair, parce que la politique de la machine et
-  le journal d'audit les lisent, mais ils sont liés à la poignée de main :
+  (`term.open`, `files.list`, `files.analyze`, `files.search`,
+  `files.download`, `files.put`), la machine y répond (`chan.accept`), puis
+  tout passe en trames AES-256-GCM numérotées (`chan.data`) que le hub relaie
+  sans les lire (`src/agent/channels.ts`). Une trame perdue, rejouée,
+  intervertie ou modifiée ferme la session, et un flux coupé se distingue
+  d'un flux fini : sa fin est elle-même une trame scellée. Un fichier envoyé
+  s'écrit à côté de sa destination et n'est mis en place qu'une fois reçu en
+  entier : un envoi coupé laisse la destination intacte. La taille et le
+  compte d'un terminal, le chemin d'un ordre de fichier restent en clair,
+  parce que la politique de la machine, la garde du dossier de l'agent et le
+  journal d'audit les lisent, mais ils sont liés à la poignée de main :
   relayé avec d'autres valeurs, l'ordre n'ouvre rien. Chaque bout n'envoie
   que ce que l'autre lui a accordé (crédits), et le hub ferme le canal de qui
   dépasse : ni la machine ni la page ne lui font garder plus d'une fenêtre de
@@ -784,13 +790,17 @@ serveur contrôle ce que chaque machine lui a permis**, à ceci près.
   droit est revérifié à chaque trame, et il meurt avec elle : un onglet fermé
   ferme le shell. Ce que cela ne couvre pas : c'est toujours le serveur qui
   signe l'ordre, donc un serveur compromis ouvre sa propre session dans ce
-  que la politique de la machine permet ; il voit toujours qu'un terminal est
-  ouvert, sur quelle machine, sous quel compte, et le rythme et le volume de
-  ce qui passe ; et sans comparaison de l'empreinte (voir
-  [la clé des appareils](#de-bout-en-bout--la-clé-des-appareils)), une clé
-  substituée fait de lui un relais qui lit. Un agent qui ne connaît pas le
-  canal (sonde `termChannel` absente de son rapport) n'ouvre plus de terminal
-  tant qu'il n'est pas mis à jour.
+  que la politique de la machine permet, et garde deux ordres à lui, en clair,
+  dont les sauvegardes se servent : lire un dossier (`files.archive`) et
+  écrire un fichier (`files.upload`). Il voit toujours qu'un terminal est
+  ouvert ou quel chemin est lu, sur quelle machine, sous quel compte, et le
+  rythme et le volume de ce qui passe ; et sans comparaison de l'empreinte
+  (voir [la clé des appareils](#de-bout-en-bout--la-clé-des-appareils)), une
+  clé substituée fait de lui un relais qui lit. Créer, renommer ou supprimer
+  un fichier ne passe pas par un canal : ces ordres ne portent que des
+  chemins. Un agent qui ne connaît pas le canal (sondes `termChannel` et
+  `filesChannel` absentes de son rapport) n'ouvre plus de terminal ni
+  d'explorateur de fichiers tant qu'il n'est pas mis à jour.
 - **CloudSync** : la racine d'un partage est choisie côté serveur, sous un droit
   qui n'est pas celui du terminal. L'agent refuse un dossier système (`/root` et
   `/var/spool` compris), la racine, son propre dossier, un chemin qu'un lien
@@ -1309,11 +1319,12 @@ Au sens strict, celui où ni la clé ni le clair ne lui parviennent :
   Convertisseur, donc par le serveur. Les signatures gardées sur le compte
   sont à l'étage navigateur : hors de portée du serveur pour un compte chiffré
   par mot de passe, sous une clé qu'il garde sinon.
-- **Ce qui se tape et s'affiche dans un terminal distant**, scellé entre le
-  navigateur et l'agent de la machine (voir [L'agent](#lagent)). La machine,
-  le compte, la taille de la fenêtre, le moment et le volume restent
-  visibles, et la garantie tient à la clé de la machine : elle se compare sur
-  la machine.
+- **Ce qui se tape et s'affiche dans un terminal distant, et ce que
+  l'explorateur de fichiers lit ou écrit sur une machine** (listes,
+  recherches, octets d'un fichier), scellés entre le navigateur et l'agent de
+  la machine (voir [L'agent](#lagent)). La machine, le compte, la taille de
+  la fenêtre, les chemins, le moment et le volume restent visibles, et la
+  garantie tient à la clé de la machine : elle se compare sur la machine.
 - **Le moyen de paiement**, saisi chez le prestataire de paiement.
 - **Le coffre de mots de passe d'un espace personnel, les notes privées, les
   projets confidentiels et les signatures gardées de l'atelier PDF**, quand le

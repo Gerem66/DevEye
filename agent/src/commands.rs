@@ -12,15 +12,16 @@ use tracing::{info, warn};
 
 use base64::Engine as _;
 
-use crate::channels::{Channels, Received, Sealed};
+use crate::channels::{Applied, Channels, Received, Sealed};
 use crate::config::Config;
 use crate::docker::DockerEvent;
+use crate::file_channels::FileChannels;
 use crate::files::FilesEvent;
 use crate::logs::LogEvent;
 use crate::packages::PkgEvent;
 use crate::protocol::ClientMessage;
 use crate::sync::SyncEvent;
-use crate::terminal::{Applied, TermEvent, TermManager};
+use crate::terminal::{TermEvent, TermManager};
 use crate::tunnel::TunnelEvent;
 
 /// Self-destruct on the server's request. On success the agent wipes its local
@@ -539,14 +540,93 @@ pub(crate) async fn send_term_event<S>(
     }
 }
 
-/// Apply what a frame from the browser held to the terminal behind its
-/// channel. A frame that did not open, a message a terminal does not know and
-/// the browser's last frame all end the channel, and the shell with it.
+/// The answer to an order that opens a channel: the handshake's second
+/// message, or why nothing was opened.
+pub(crate) async fn answer_channel_order<S>(
+    sink: &mut S,
+    device_id: &str,
+    channel_id: String,
+    opened: Result<String, String>,
+) where
+    S: SinkExt<Message> + Unpin,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    let device_id = device_id.to_string();
+    let reply = match opened {
+        Ok(answer) => ClientMessage::ChanAccept {
+            device_id,
+            channel_id,
+            answer,
+        },
+        Err(error) => ClientMessage::ChanClosed {
+            device_id,
+            channel_id,
+            error: Some(error),
+        },
+    };
+    send_channel_frame(sink, reply).await;
+}
+
+/// Seal what a file order streams for its browser, and send it. The end of
+/// the stream is the channel's last frame: it closes the channel behind it.
+pub(crate) async fn send_file_channel_event<S>(
+    sink: &mut S,
+    device_id: &str,
+    channels: &mut Channels,
+    files: &mut FileChannels,
+    ev: FilesEvent,
+) where
+    S: SinkExt<Message> + Unpin,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    let device_id = device_id.to_string();
+    match ev {
+        FilesEvent::Piece { channel_id, data } => {
+            let message = crate::file_channels::piece_message(&data);
+            if let Some(frame) = channels.seal(&channel_id, &message, false) {
+                send_channel_frame(sink, channel_data(device_id, channel_id, frame)).await;
+            }
+        }
+        FilesEvent::Wrote { channel_id } => {
+            if let Some(credits) = channels.consumed(&channel_id) {
+                let credit = ClientMessage::ChanCredit {
+                    device_id,
+                    channel_id,
+                    credits,
+                };
+                send_channel_frame(sink, credit).await;
+            }
+        }
+        FilesEvent::End { channel_id, error } => {
+            let message = crate::file_channels::end_message(error.as_deref());
+            if let Some(frame) = channels.seal(&channel_id, &message, true) {
+                let data = channel_data(device_id.clone(), channel_id.clone(), frame);
+                send_channel_frame(sink, data).await;
+            }
+            files.close(&channel_id);
+            if channels.close(&channel_id) {
+                let closed = ClientMessage::ChanClosed {
+                    device_id,
+                    channel_id,
+                    error: None,
+                };
+                send_channel_frame(sink, closed).await;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Apply what a frame from the browser held to whatever sits behind its
+/// channel: a terminal (what was typed, a resize) or an upload (its pieces).
+/// A frame that did not open and a message the channel does not expect end
+/// it; so does the browser's last frame on a terminal, which closes its shell.
 pub(crate) async fn apply_channel_frame<S>(
     sink: &mut S,
     device_id: &str,
     channels: &mut Channels,
     terminals: &mut TermManager,
+    files: &mut FileChannels,
     channel_id: String,
     opened: Result<Received, &'static str>,
 ) where
@@ -556,27 +636,41 @@ pub(crate) async fn apply_channel_frame<S>(
     let device_id = device_id.to_string();
     let error = match opened {
         Err(reason) => Some(reason.to_string()),
-        Ok(received) => match terminals.apply(&channel_id, &received.plain) {
-            Applied::Unknown => Some("Message de session inconnu de cet agent.".to_string()),
-            applied => {
-                if applied == Applied::Done {
-                    if let Some(credits) = channels.consumed(&channel_id) {
-                        let credit = ClientMessage::ChanCredit {
-                            device_id: device_id.clone(),
-                            channel_id: channel_id.clone(),
-                            credits,
-                        };
-                        send_channel_frame(sink, credit).await;
+        Ok(received) => {
+            let (applied, closes) = if files.has(&channel_id) {
+                // An upload's last frame is the end of its stream: the verdict
+                // of the write still has to travel back.
+                let applied = files.apply(&channel_id, &received.plain, received.ended);
+                (applied, false)
+            } else {
+                (
+                    terminals.apply(&channel_id, &received.plain),
+                    received.ended,
+                )
+            };
+            match applied {
+                Applied::Unknown => Some("Message de session inconnu de cet agent.".to_string()),
+                applied => {
+                    if applied == Applied::Done {
+                        if let Some(credits) = channels.consumed(&channel_id) {
+                            let credit = ClientMessage::ChanCredit {
+                                device_id: device_id.clone(),
+                                channel_id: channel_id.clone(),
+                                credits,
+                            };
+                            send_channel_frame(sink, credit).await;
+                        }
                     }
+                    if !closes {
+                        return;
+                    }
+                    None
                 }
-                if !received.ended {
-                    return;
-                }
-                None
             }
-        },
+        }
     };
     terminals.close(&channel_id);
+    files.close(&channel_id);
     channels.close(&channel_id);
     let closed = ClientMessage::ChanClosed {
         device_id,
@@ -632,38 +726,6 @@ where
     S::Error: std::error::Error + Send + Sync + 'static,
 {
     let msg = match ev {
-        FilesEvent::Listing {
-            op_id,
-            listing,
-            error,
-        } => ClientMessage::FilesListing {
-            device_id: device_id.to_string(),
-            op_id,
-            listing,
-            error,
-        },
-        FilesEvent::Usage {
-            op_id,
-            entries,
-            error,
-        } => ClientMessage::FilesUsage {
-            device_id: device_id.to_string(),
-            op_id,
-            entries,
-            error,
-        },
-        FilesEvent::Matches {
-            op_id,
-            matches,
-            truncated,
-            error,
-        } => ClientMessage::FilesMatches {
-            device_id: device_id.to_string(),
-            op_id,
-            matches,
-            truncated,
-            error,
-        },
         FilesEvent::Op {
             op_id,
             op,
@@ -676,18 +738,8 @@ where
             ok,
             error,
         },
-        FilesEvent::Chunk {
-            op_id,
-            data,
-            done,
-            error,
-        } => ClientMessage::FilesChunk {
-            device_id: device_id.to_string(),
-            op_id,
-            data: base64::engine::general_purpose::STANDARD.encode(&data),
-            done,
-            error,
-        },
+        // What a file order streams goes out sealed: `send_file_channel_event`.
+        FilesEvent::Piece { .. } | FilesEvent::End { .. } | FilesEvent::Wrote { .. } => return,
         FilesEvent::ArchiveChunk { op_id, seq, data } => ClientMessage::FilesArchiveChunk {
             device_id: device_id.to_string(),
             op_id,
@@ -877,7 +929,8 @@ pub(crate) async fn refuse_order<S>(
             )
             .await;
         }
-        "term.open" => {
+        "term.open" | "files.list" | "files.analyze" | "files.search" | "files.download"
+        | "files.put" => {
             let closed = ClientMessage::ChanClosed {
                 device_id: device_id.to_string(),
                 channel_id: text("channelId"),
@@ -903,36 +956,11 @@ pub(crate) async fn refuse_order<S>(
             )
             .await;
         }
-        "files.list" | "files.analyze" | "files.search" | "files.download" | "files.archive" => {
-            let op_id = text("opId");
-            let event = match command {
-                "files.list" => crate::files::FilesEvent::Listing {
-                    op_id,
-                    listing: None,
-                    error,
-                },
-                "files.analyze" => crate::files::FilesEvent::Usage {
-                    op_id,
-                    entries: Vec::new(),
-                    error,
-                },
-                "files.search" => crate::files::FilesEvent::Matches {
-                    op_id,
-                    matches: Vec::new(),
-                    truncated: false,
-                    error,
-                },
-                "files.download" => crate::files::FilesEvent::Chunk {
-                    op_id,
-                    data: Vec::new(),
-                    done: true,
-                    error,
-                },
-                _ => crate::files::FilesEvent::ArchiveEnd {
-                    op_id,
-                    stats: Default::default(),
-                    error,
-                },
+        "files.archive" => {
+            let event = crate::files::FilesEvent::ArchiveEnd {
+                op_id: text("opId"),
+                stats: Default::default(),
+                error,
             };
             send_files_event(sink, device_id, event).await;
         }

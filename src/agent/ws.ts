@@ -11,11 +11,7 @@ import {
     AGENT_TUNNEL_DATA,
     AGENT_TUNNEL_OPENED,
     AGENT_FILES_ARCHIVE_PROGRESS,
-    AGENT_FILES_CHUNK,
-    AGENT_FILES_LISTING,
-    AGENT_FILES_MATCHES,
     AGENT_FILES_OP_RESULT,
-    AGENT_FILES_USAGE,
     AGENT_HELLO,
     AGENT_LOG_LINES,
     AGENT_DOCKER_DONE,
@@ -67,11 +63,7 @@ import {
     handleFilesArchiveChunk,
     handleFilesArchiveEnd,
     handleFilesArchiveProgress,
-    handleFilesChunk,
-    handleFilesListing,
-    handleFilesMatches,
     handleFilesOpResult,
-    handleFilesUsage,
     handleLogLines,
     handleDockerDone,
     handleDockerInventoryResult,
@@ -184,16 +176,8 @@ function dispatch(session: AgentSession, msg: AgentClientMessage): void | Promis
             return handleChanCredit(session, msg.payload);
         case CHAN_CLOSED:
             return handleChanClosed(session, msg.payload);
-        case AGENT_FILES_LISTING:
-            return handleFilesListing(session, msg.payload);
-        case AGENT_FILES_USAGE:
-            return handleFilesUsage(session, msg.payload);
-        case AGENT_FILES_MATCHES:
-            return handleFilesMatches(session, msg.payload);
         case AGENT_FILES_OP_RESULT:
             return handleFilesOpResult(session, msg.payload);
-        case AGENT_FILES_CHUNK:
-            return handleFilesChunk(session, msg.payload);
         case AGENT_FILES_ARCHIVE_CHUNK:
             return handleFilesArchiveChunk(session, msg.payload);
         case AGENT_FILES_ARCHIVE_PROGRESS:

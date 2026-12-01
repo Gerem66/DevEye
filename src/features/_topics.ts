@@ -154,7 +154,7 @@ const NON_MUTATING = new Set([
     'agent.lifecycle',
     'agent.termOpen',
     'agent.filesMutate',
-    'agent.filesUpload',
+    'agent.filesPut',
     'agent.filesDownload',
     'agent.filesSearch',
     'agent.filesAnalyze',

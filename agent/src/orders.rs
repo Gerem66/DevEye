@@ -215,7 +215,7 @@ fn admit_with(
     }
     if matches!(
         env.command.as_str(),
-        "files.mutate" | "files.upload" | "files.download" | "files.archive"
+        "files.mutate" | "files.upload" | "files.download" | "files.archive" | "files.put"
     ) {
         let own = ["path", "dest"]
             .iter()
@@ -438,7 +438,10 @@ mod tests {
                 "term.open",
                 r#"{"channelId":"s","opening":"AA==","cols":80,"rows":24}"#,
             ),
-            ("files.list", r#"{"opId":"o","path":"/srv"}"#),
+            (
+                "files.list",
+                r#"{"channelId":"o","path":"/srv","opening":"AA=="}"#,
+            ),
             (
                 "files.mutate",
                 r#"{"opId":"o","op":"delete","path":"/srv/x"}"#,
@@ -596,7 +599,11 @@ mod tests {
         for (command, payload) in [
             (
                 "files.download",
-                format!(r#"{{"opId":"o","path":"{dir}/agent.toml"}}"#),
+                format!(r#"{{"channelId":"o","path":"{dir}/agent.toml","opening":"AA=="}}"#),
+            ),
+            (
+                "files.put",
+                format!(r#"{{"channelId":"o","path":"{dir}/agent.toml","opening":"AA=="}}"#),
             ),
             (
                 "files.archive",
@@ -608,13 +615,17 @@ mod tests {
                 "files.mutate",
                 format!(r#"{{"opId":"o","op":"rename","path":"{parent}","dest":"/tmp/x"}}"#),
             ),
-            ("files.list", format!(r#"{{"opId":"o","path":"{dir}"}}"#)),
-            ("files.analyze", format!(r#"{{"opId":"o","path":"{dir}"}}"#)),
+            (
+                "files.list",
+                format!(r#"{{"channelId":"o","path":"{dir}","opening":"AA=="}}"#),
+            ),
+            (
+                "files.analyze",
+                format!(r#"{{"channelId":"o","path":"{dir}","opening":"AA=="}}"#),
+            ),
             (
                 "files.search",
-                format!(
-                    r#"{{"opId":"o","path":"{dir}","filter":{{"field":"content","query":"token"}}}}"#
-                ),
+                format!(r#"{{"channelId":"o","path":"{dir}","opening":"AA=="}}"#),
             ),
         ] {
             let order = frame(command, &payload, &format!("n-{command}"), NOW);

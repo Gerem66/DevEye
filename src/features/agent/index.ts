@@ -4,8 +4,8 @@ import {
     agentFilesDownloadFeature,
     agentFilesListFeature,
     agentFilesMutateFeature,
-    agentFilesSearchFeature,
-    agentFilesUploadFeature
+    agentFilesPutFeature,
+    agentFilesSearchFeature
 } from './files';
 import { agentDeviceKeyFeature } from './deviceKey';
 import { agentLifecycleFeature } from './lifecycle';
@@ -48,5 +48,5 @@ export const agentFeatures: FeatureDefinition<string, any, any>[] = [
     agentFilesSearchFeature,
     agentFilesMutateFeature,
     agentFilesDownloadFeature,
-    agentFilesUploadFeature
+    agentFilesPutFeature
 ];

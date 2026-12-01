@@ -29,35 +29,22 @@ const CONTENT_MAX_BYTES: u64 = 4_000_000;
 
 /// Results a file task streams back to the session loop (which stamps the device id).
 pub enum FilesEvent {
-    Listing {
-        op_id: String,
-        listing: Option<FileListing>,
-        error: Option<String>,
-    },
-    Usage {
-        op_id: String,
-        entries: Vec<FileUsageEntry>,
-        error: Option<String>,
-    },
-    Matches {
-        op_id: String,
-        matches: Vec<FileMatch>,
-        truncated: bool,
-        error: Option<String>,
-    },
     Op {
         op_id: String,
         op: String,
         ok: bool,
         error: Option<String>,
     },
-    /// One chunk of a downloaded file (the last carries `done`).
-    Chunk {
-        op_id: String,
-        data: Vec<u8>,
-        done: bool,
+    /// One piece of what a file order streams to its browser (a listing, a
+    /// file): a credit of its channel was taken for it.
+    Piece { channel_id: String, data: Vec<u8> },
+    /// The end of what a file order streams: its channel's last frame.
+    End {
+        channel_id: String,
         error: Option<String>,
     },
+    /// One piece of an upload reached the disk.
+    Wrote { channel_id: String },
     /// One piece of a folder archive, sent under one credit.
     ArchiveChunk {
         op_id: String,
@@ -77,8 +64,6 @@ pub enum FilesEvent {
     },
 }
 
-/// Bytes per download chunk (base64 keeps each frame well under the wire cap).
-const DOWNLOAD_CHUNK: usize = 256 * 1024;
 /// Entries a folder archive may walk before giving up (mirrors the analysis budget:
 /// a mistaken « télécharger / » must fail fast rather than crawl the whole disk).
 const ARCHIVE_MAX_ENTRIES: u64 = 200_000;
@@ -484,59 +469,9 @@ pub fn upload_chunk(path: &str, offset: u64, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// `Write` sink that cuts what it is given into `DOWNLOAD_CHUNK` frames and pushes
-/// them on the files channel. Used to stream an archive that is never materialised
-/// anywhere: back-pressure comes from the bounded channel, which blocks the writer
-/// (and with it the whole walk) instead of letting the archive pile up in memory.
-struct ChunkSink {
-    op_id: String,
-    tx: Sender<FilesEvent>,
-    buf: Vec<u8>,
-}
-
-impl ChunkSink {
-    fn emit(&mut self, data: Vec<u8>) -> std::io::Result<()> {
-        self.tx
-            .blocking_send(FilesEvent::Chunk {
-                op_id: self.op_id.clone(),
-                data,
-                done: false,
-                error: None,
-            })
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "session fermée"))
-    }
-
-    /// Push whatever is left, however short — called once the archive is complete.
-    fn emit_tail(&mut self) -> std::io::Result<()> {
-        if self.buf.is_empty() {
-            return Ok(());
-        }
-        let tail = std::mem::take(&mut self.buf);
-        self.emit(tail)
-    }
-}
-
-impl std::io::Write for ChunkSink {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.buf.extend_from_slice(data);
-        while self.buf.len() >= DOWNLOAD_CHUNK {
-            let rest = self.buf.split_off(DOWNLOAD_CHUNK);
-            let frame = std::mem::replace(&mut self.buf, rest);
-            self.emit(frame)?;
-        }
-        Ok(data.len())
-    }
-
-    /// Frames are cut by size, not by flush: an early flush would emit a short one
-    /// for nothing. The tail goes out through {@link ChunkSink::emit_tail}.
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// Write `root` into `sink` as a gzipped tar, bounded for a browser that
 /// rebuilds the whole stream in memory before saving it.
-fn archive_dir(root: &Path, sink: &mut ChunkSink) -> Result<()> {
+pub(crate) fn archive_dir<W: std::io::Write>(root: &Path, sink: W) -> Result<W> {
     use flate2::write::GzEncoder;
     use flate2::Compression;
 
@@ -554,14 +489,13 @@ fn archive_dir(root: &Path, sink: &mut ChunkSink) -> Result<()> {
     let mut stats = ArchiveStats::default();
     write_tree(root, &opts, &mut builder, &mut stats, &mut |_| Ok(()))?;
 
-    // `into_inner` writes the tar trailer, `finish` the gzip one; then whatever is
-    // left in the sink is short by definition and goes out as the last frame.
+    // `into_inner` writes the tar trailer, `finish` the gzip one; what is left
+    // in the sink is the caller's to send.
     let sink = builder
         .into_inner()
         .context("écriture de l'archive")?
         .finish()
         .context("compression de l'archive")?;
-    sink.emit_tail().context("envoi de l'archive")?;
     if stats.skipped > 0 {
         tracing::warn!(
             skipped = stats.skipped,
@@ -569,152 +503,7 @@ fn archive_dir(root: &Path, sink: &mut ChunkSink) -> Result<()> {
             "archive de dossier : éléments illisibles ignorés"
         );
     }
-    Ok(())
-}
-
-/// Stream a path back to the server in chunks on a dedicated OS thread (blocking
-/// reads, back-pressured by the bounded channel). A file is streamed as-is; a
-/// **directory** is streamed as a `.tar.gz` built on the fly (nothing is written to
-/// the device's disk). The final frame carries `done`, or an `error` if the path
-/// couldn't be read.
-pub fn spawn_download(op_id: String, path: String, tx: Sender<FilesEvent>) {
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let fail = |tx: &Sender<FilesEvent>, e: String| {
-            let _ = tx.blocking_send(FilesEvent::Chunk {
-                op_id: op_id.clone(),
-                data: vec![],
-                done: true,
-                error: Some(e),
-            });
-        };
-        let meta = match std::fs::metadata(&path) {
-            Ok(m) => m,
-            Err(e) => return fail(&tx, e.to_string()),
-        };
-        if meta.is_dir() {
-            let mut sink = ChunkSink {
-                op_id: op_id.clone(),
-                tx: tx.clone(),
-                buf: Vec::with_capacity(DOWNLOAD_CHUNK),
-            };
-            return match archive_dir(Path::new(&path), &mut sink) {
-                Ok(()) => {
-                    let _ = tx.blocking_send(FilesEvent::Chunk {
-                        op_id: op_id.clone(),
-                        data: vec![],
-                        done: true,
-                        error: None,
-                    });
-                }
-                Err(e) => fail(&tx, e.to_string()),
-            };
-        }
-        let mut file = match std::fs::File::open(&path) {
-            Ok(f) => f,
-            Err(e) => return fail(&tx, e.to_string()),
-        };
-        let mut buf = vec![0u8; DOWNLOAD_CHUNK];
-        loop {
-            match file.read(&mut buf) {
-                Ok(0) => {
-                    let _ = tx.blocking_send(FilesEvent::Chunk {
-                        op_id: op_id.clone(),
-                        data: vec![],
-                        done: true,
-                        error: None,
-                    });
-                    break;
-                }
-                Ok(n) => {
-                    let ev = FilesEvent::Chunk {
-                        op_id: op_id.clone(),
-                        data: buf[..n].to_vec(),
-                        done: false,
-                        error: None,
-                    };
-                    if tx.blocking_send(ev).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => return fail(&tx, e.to_string()),
-            }
-        }
-    });
-}
-
-pub async fn list_task(op_id: String, path: String, tx: Sender<FilesEvent>) {
-    let res = tokio::task::spawn_blocking(move || list(&path)).await;
-    let ev = match res {
-        Ok(Ok(listing)) => FilesEvent::Listing {
-            op_id,
-            listing: Some(listing),
-            error: None,
-        },
-        Ok(Err(e)) => FilesEvent::Listing {
-            op_id,
-            listing: None,
-            error: Some(e.to_string()),
-        },
-        Err(e) => FilesEvent::Listing {
-            op_id,
-            listing: None,
-            error: Some(e.to_string()),
-        },
-    };
-    let _ = tx.send(ev).await;
-}
-
-pub async fn analyze_task(op_id: String, path: String, tx: Sender<FilesEvent>) {
-    let res = tokio::task::spawn_blocking(move || analyze(&path)).await;
-    let ev = match res {
-        Ok(Ok(entries)) => FilesEvent::Usage {
-            op_id,
-            entries,
-            error: None,
-        },
-        Ok(Err(e)) => FilesEvent::Usage {
-            op_id,
-            entries: vec![],
-            error: Some(e.to_string()),
-        },
-        Err(e) => FilesEvent::Usage {
-            op_id,
-            entries: vec![],
-            error: Some(e.to_string()),
-        },
-    };
-    let _ = tx.send(ev).await;
-}
-
-pub async fn search_task(
-    op_id: String,
-    path: String,
-    filter: FileSearchFilter,
-    tx: Sender<FilesEvent>,
-) {
-    let res = tokio::task::spawn_blocking(move || search(&path, &filter)).await;
-    let ev = match res {
-        Ok(Ok((matches, truncated))) => FilesEvent::Matches {
-            op_id,
-            matches,
-            truncated,
-            error: None,
-        },
-        Ok(Err(e)) => FilesEvent::Matches {
-            op_id,
-            matches: vec![],
-            truncated: false,
-            error: Some(e.to_string()),
-        },
-        Err(e) => FilesEvent::Matches {
-            op_id,
-            matches: vec![],
-            truncated: false,
-            error: Some(e.to_string()),
-        },
-    };
-    let _ = tx.send(ev).await;
+    Ok(sink)
 }
 
 pub async fn mutate_task(
@@ -820,8 +609,8 @@ mod tests {
         assert!(!m.is_match("readme.md"));
     }
 
-    /// Build a small tree, archive it into the channel, reassemble the frames
-    /// and read the result back as a real `.tar.gz`.
+    /// Build a small tree, archive it and read the result back as a real
+    /// `.tar.gz`.
     #[test]
     fn archive_dir_streams_a_readable_targz() {
         use std::io::Read;
@@ -832,23 +621,7 @@ mod tests {
         std::fs::write(root.join("top.txt"), b"dessus").unwrap();
         std::fs::write(root.join("nested/deep.txt"), b"dedans").unwrap();
 
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        let walked = root.clone();
-        let writer = std::thread::spawn(move || {
-            let mut sink = ChunkSink {
-                op_id: "op".to_string(),
-                tx,
-                buf: Vec::new(),
-            };
-            archive_dir(&walked, &mut sink)
-        });
-
-        let mut bytes = Vec::new();
-        while let Some(FilesEvent::Chunk { data, error, .. }) = rx.blocking_recv() {
-            assert!(error.is_none(), "chunk en erreur : {error:?}");
-            bytes.extend_from_slice(&data);
-        }
-        writer.join().unwrap().unwrap();
+        let bytes = archive_dir(&root, Vec::new()).unwrap();
         let _ = std::fs::remove_dir_all(&root);
 
         let mut gz = flate2::read::GzDecoder::new(&bytes[..]);
