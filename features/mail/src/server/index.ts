@@ -27,7 +27,7 @@ import { mailExternalServices } from './externalServices';
  *
  * `migrationsDir` : les quatre tables historiques datent du socle et sont dans
  * l'allowlist de `deveye-feature.json` ; la séquence du module ne porte que les
- * siennes, au préfixe `ft_mail_` (le cache des corps).
+ * siennes, au préfixe `ft_mail_` (le cache des corps, les règles de tri).
  */
 export const serverEntry: FeatureServer<MailRepo> = {
     env: MAIL_ENV,

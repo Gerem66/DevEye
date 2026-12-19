@@ -149,6 +149,12 @@
     transform: translateY(-50%);
 }
 
+/* « Créer une règle » : à sa largeur, le champ prend le reste. */
+.searchRule {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
 /* Le choix d'un dossier, et sous lui le nom du nouveau quand c'est lui qu'on choisit. */
 .folderSelect {
     display: flex;
@@ -193,7 +199,7 @@
     outline: 1px solid var(--input-focus);
 }
 
-.searchChip .icon {
+.searchChip :global(.icon) {
     width: 12px;
     height: 12px;
 }
@@ -263,6 +269,120 @@
 .searchHelpNote {
     font-size: 0.8rem;
     color: var(--text-muted);
+}
+
+/* Le formulaire d'une règle : la recherche et sa barre, le dossier, puis la
+   phrase de ce qui va se passer. */
+.ruleForm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+}
+
+/* `flex-start` : le reproche qui s'écrit sous le champ ne décentre pas le bouton d'aide. */
+.ruleQueryRow {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-xs);
+}
+
+.ruleQuery {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* Centré sur le champ, plus haut que lui de huit pixels. */
+.ruleQueryRow > .iconBtn {
+    margin-top: 4px;
+}
+
+.ruleEffect {
+    margin: var(--space-xs) 0 0 0;
+    padding: var(--space-sm) var(--space-md);
+    border-left: 2px solid var(--accent);
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+
+/* La liste des règles d'une boîte, un bloc par dossier d'arrivée. */
+.rules {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+}
+
+.ruleAdd {
+    align-self: flex-start;
+}
+
+.ruleGroup {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+}
+
+.ruleGroupTitle {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.ruleList {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ruleRow {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    width: 100%;
+    padding: var(--space-sm);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition:
+        color var(--transition-fast),
+        background var(--transition-fast);
+}
+
+.ruleRow:hover {
+    background: var(--surface-subtle);
+    color: var(--text-primary);
+}
+
+.ruleRow:focus-visible {
+    outline: 1px solid var(--input-focus);
+}
+
+.ruleRow > :global(.icon) {
+    width: 12px;
+    color: var(--text-muted);
+}
+
+/* La recherche telle qu'elle s'écrit : à chasse fixe, coupée plutôt que repliée. */
+.ruleRowQuery {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .searchStatus {
@@ -1771,6 +1891,11 @@
     .iconBtn.mobileBack {
         display: inline-flex;
     }
+
+    /* L'icône seule : le champ de recherche garde sa place. */
+    .searchRuleLabel {
+        display: none;
+    }
 }
 
 /* Sous les cartes de protection, à la création : lever l'inquiétude d'un choix
@@ -1873,8 +1998,16 @@ button.folderToggle:hover {
 .folderMenu[aria-expanded='true'] {
     opacity: 1;
 }
-.folderAdd {
-    align-self: flex-start;
+/* Sous l'arbre : un dossier de plus, et les règles de la boîte. */
+.folderFooter {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-xs);
+}
+/* Des règles rangent dans ce dossier. */
+.folderRuleMark {
+    width: 12px;
+    color: var(--text-muted);
 }
 
 /* La sélection en masse : une case par ligne, qui ne se montre qu'au survol

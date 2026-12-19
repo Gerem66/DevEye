@@ -10,8 +10,8 @@ import { createRepo, type MailRepo } from './repo';
 import { mailTree } from './copy';
 
 /**
- * Le changement d'espace d'un compte : ses identifiants, ses dossiers et les
- * enveloppes déjà relevées. Un compte au palier de session est refusé en amont par
+ * Le changement d'espace d'un compte : ses identifiants, ses dossiers, ses
+ * règles de tri et les enveloppes déjà relevées. Un compte au palier de session est refusé en amont par
  * `shareable`, son contenu étant chiffré par le mot de passe de son
  * propriétaire ; seul un compte ouvert voyage, et tout son arbre suit l'étage
  * ouvert de son nouvel espace.

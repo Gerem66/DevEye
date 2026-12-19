@@ -7,6 +7,7 @@ import type {
     MailFolderSpecialUse,
     MailMessageCursor,
     MailMessageRow,
+    MailRuleRow,
     MailSecurityTier,
     MailSettingsRow
 } from '../contracts/domain';
@@ -23,6 +24,7 @@ export interface MailRepo {
     folders: MailFoldersRepo;
     messages: MailMessagesRepo;
     bodies: MailBodiesRepo;
+    rules: MailRulesRepo;
     settings: MailSettingsRepo;
 }
 
@@ -229,6 +231,26 @@ export interface MailBodiesRepo {
     /** Les corps du compte relevés avant `before` (secondes epoch). */
     deleteOlderThan(accountId: number, before: number): Promise<number>;
     deleteByAccount(accountId: number): Promise<void>;
+}
+
+export interface MailRuleInput {
+    folderId: number;
+    /** Encrypted per the account's tier. */
+    queryEnc: string;
+    markRead: boolean;
+}
+
+export interface MailRulesRepo {
+    /** Dans l'ordre de création, celui où les règles s'essaient sur un message. */
+    listByAccount(accountId: number): Promise<MailRuleRow[]>;
+    findById(id: number): Promise<MailRuleRow | null>;
+    create(accountId: number, input: MailRuleInput): Promise<MailRuleRow>;
+    update(accountId: number, id: number, input: MailRuleInput & { enabled: boolean }): Promise<MailRuleRow | null>;
+    delete(accountId: number, id: number): Promise<boolean>;
+    /** Les règles qui rangeaient dans un dossier qu'on supprime. Rend le nombre retiré. */
+    deleteByFolder(accountId: number, folderId: number): Promise<number>;
+    /** Re-key a rule's encrypted search, for a tier switch. */
+    updateQueryEnc(accountId: number, id: number, queryEnc: string): Promise<void>;
 }
 
 export interface MailSettingsRepo {
@@ -738,6 +760,63 @@ function bodiesRepo(q: SdkQueryable): MailBodiesRepo {
     };
 }
 
+function rulesRepo(q: SdkQueryable): MailRulesRepo {
+    async function reload(accountId: number, id: number): Promise<MailRuleRow | null> {
+        const rows = await q.query<MailRuleRow>('SELECT * FROM ft_mail_rules WHERE id = ? AND account_id = ?', [
+            id,
+            accountId
+        ]);
+        return rows[0] ?? null;
+    }
+
+    return {
+        async listByAccount(accountId) {
+            return q.query<MailRuleRow>('SELECT * FROM ft_mail_rules WHERE account_id = ? ORDER BY id ASC', [
+                accountId
+            ]);
+        },
+        async findById(id) {
+            const rows = await q.query<MailRuleRow>('SELECT * FROM ft_mail_rules WHERE id = ?', [id]);
+            return rows[0] ?? null;
+        },
+        async create(accountId, { folderId, queryEnc, markRead }) {
+            const res = await q.execute(
+                'INSERT INTO ft_mail_rules (account_id, folder_id, query_enc, mark_read) VALUES (?, ?, ?, ?)',
+                [accountId, folderId, queryEnc, markRead ? 1 : 0]
+            );
+            const row = await reload(accountId, res.insertId);
+            if (!row) throw new Error('Failed to persist mail rule');
+            return row;
+        },
+        async update(accountId, id, { folderId, queryEnc, markRead, enabled }) {
+            await q.execute(
+                `UPDATE ft_mail_rules SET folder_id = ?, query_enc = ?, mark_read = ?, enabled = ?
+                 WHERE id = ? AND account_id = ?`,
+                [folderId, queryEnc, markRead ? 1 : 0, enabled ? 1 : 0, id, accountId]
+            );
+            return reload(accountId, id);
+        },
+        async delete(accountId, id) {
+            const res = await q.execute('DELETE FROM ft_mail_rules WHERE id = ? AND account_id = ?', [id, accountId]);
+            return res.affectedRows > 0;
+        },
+        async deleteByFolder(accountId, folderId) {
+            const res = await q.execute('DELETE FROM ft_mail_rules WHERE account_id = ? AND folder_id = ?', [
+                accountId,
+                folderId
+            ]);
+            return res.affectedRows;
+        },
+        async updateQueryEnc(accountId, id, queryEnc) {
+            await q.execute('UPDATE ft_mail_rules SET query_enc = ? WHERE id = ? AND account_id = ?', [
+                queryEnc,
+                id,
+                accountId
+            ]);
+        }
+    };
+}
+
 function settingsRepo(q: SdkQueryable): MailSettingsRepo {
     return {
         async get(workspaceId) {
@@ -775,6 +854,7 @@ export function createRepo(q: SdkQueryable): MailRepo {
         folders: foldersRepo(q),
         messages: messagesRepo(q),
         bodies: bodiesRepo(q),
+        rules: rulesRepo(q),
         settings: settingsRepo(q)
     };
 }

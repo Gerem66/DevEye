@@ -16,6 +16,7 @@ import {
     mailMessageSummarySchema,
     mailOAuthProviderSchema,
     mailProxySchema,
+    mailRuleSchema,
     mailSecurityTierSchema,
     mailSettingsSchema
 } from './domain';
@@ -23,6 +24,7 @@ import {
 const accountId = z.number().int().positive();
 const folderId = z.number().int().positive();
 const messageId = z.number().int().positive();
+const ruleId = z.number().int().positive();
 
 export const mailAccountList = {
     command: 'mail.accountList' as const,
@@ -401,6 +403,51 @@ export const mailMessageDelete = {
     output: z.object({ id: messageId })
 };
 
+export const mailRuleList = {
+    command: 'mail.ruleList' as const,
+    input: z.object({ accountId }),
+    output: z.object({ rules: z.array(mailRuleSchema) })
+};
+
+const ruleQuery = z.string().trim().min(1).max(MAIL_SEARCH_QUERY_MAX_LENGTH);
+
+/**
+ * Une règle de plus sur la boîte, cent au plus. `query` s'écrit comme une
+ * recherche et doit se lire sans reproche ; `folderId` est un dossier de la
+ * boîte autre que sa boîte de réception. Elle ne range que ce qui arrive
+ * ensuite : `mail.ruleApply` range ce qui est déjà là.
+ */
+export const mailRuleCreate = {
+    command: 'mail.ruleCreate' as const,
+    input: z.object({ accountId, folderId, query: ruleQuery, markRead: z.boolean() }),
+    output: z.object({ rule: mailRuleSchema })
+};
+
+/** Remplace la règle en entier ; lui donner un dossier relève celle qui n'en avait plus. */
+export const mailRuleUpdate = {
+    command: 'mail.ruleUpdate' as const,
+    input: z.object({ ruleId, folderId, query: ruleQuery, markRead: z.boolean(), enabled: z.boolean() }),
+    output: z.object({ rule: mailRuleSchema })
+};
+
+export const mailRuleDelete = {
+    command: 'mail.ruleDelete' as const,
+    input: z.object({ ruleId }),
+    output: z.object({ id: ruleId })
+};
+
+/**
+ * Range tout de suite, dans le dossier de la règle, tous les messages de
+ * `folderId` qui lui correspondent, jamais relevés compris : le serveur de
+ * mail cherche, par lots sur une seule connexion. Active ou non, la règle
+ * s'applique. `count` est le nombre de messages partis.
+ */
+export const mailRuleApply = {
+    command: 'mail.ruleApply' as const,
+    input: z.object({ ruleId, folderId }),
+    output: z.object({ count: z.number().int().nonnegative() })
+};
+
 /** Returns a short-lived ticketed download URL, rather than chunking bytes over WS. */
 export const mailAttachmentDownload = {
     command: 'mail.attachmentDownload' as const,
@@ -497,6 +544,11 @@ export const mailCommands = [
     mailMessageMove,
     mailMessageMoveMany,
     mailMessageDelete,
+    mailRuleList,
+    mailRuleCreate,
+    mailRuleUpdate,
+    mailRuleDelete,
+    mailRuleApply,
     mailAttachmentDownload,
     mailAttachmentScan,
     mailSend,

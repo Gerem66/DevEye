@@ -18,6 +18,13 @@ export const mailAccountExport: FeatureAccountExport<MailRepo> = {
             key: ['workspace_id'],
             json: ['trusted_image_domains']
         },
+        ft_mail_rules: {
+            file: 'regles.json',
+            where: 'account_id IN (SELECT id FROM mail_accounts WHERE workspace_id = ?)',
+            key: ['id'],
+            sealed: ['query_enc'],
+            dates: { created: 's' }
+        },
         mail_folders: {
             skip: 'Les dossiers des boîtes restent sur leur serveur de messagerie, d’où la relève les relit.'
         },

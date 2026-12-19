@@ -36,6 +36,7 @@ export type ResourceKey =
     | 'mail.folderList'
     /** La tête de liste du dossier ouvert : fusionnée, jamais rechargée en entier. */
     | 'mail.messageList'
+    | 'mail.ruleList'
     | 'uptime.count'
     | 'uptime.list'
     | 'uptime.pageList'

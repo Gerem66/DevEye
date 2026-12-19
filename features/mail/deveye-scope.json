@@ -16,7 +16,7 @@
     },
     "src/server/repo.ts#findById": {
       "kind": "lookup",
-      "reason": "Le dossier ou le message lu par son identifiant ne sert qu'une fois son compte relu visible de l'espace de l'appelant (findVisible) ; le contrôle d'accès n'en tire que l'identifiant du compte."
+      "reason": "Le dossier, le message ou la règle lu par son identifiant ne sert qu'une fois son compte relu visible de l'espace de l'appelant (findVisible) ; le contrôle d'accès n'en tire que l'identifiant du compte."
     },
     "src/server/repo.ts#findByIdUnscoped": {
       "kind": "service",

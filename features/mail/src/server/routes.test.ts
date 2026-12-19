@@ -230,6 +230,15 @@ function fakeRepo(accountRows: MailAccountRow[], projections: Record<number, num
             deleteOlderThan: unused,
             deleteByAccount: unused
         },
+        rules: {
+            listByAccount: unused,
+            findById: unused,
+            create: unused,
+            update: unused,
+            delete: unused,
+            deleteByFolder: unused,
+            updateQueryEnc: unused
+        },
         settings: { get: unused, set: unused }
     };
 }

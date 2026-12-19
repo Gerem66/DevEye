@@ -4,7 +4,8 @@ import * as mailClient from './client';
 import { MAIL_SYNC_PROGRESS_EVENT, type MailSyncProgress } from '../contracts/domain';
 import { env } from './env';
 import type { MailRepo } from './repo';
-import { prefetchFolderBodies, purgeStaleBodies, syncAccountFolders, syncOneFolder, type SyncClient } from './sync';
+import { syncAndFile } from './filing';
+import { prefetchFolderBodies, purgeStaleBodies, syncAccountFolders, type SyncClient } from './sync';
 import {
     accountWatchers,
     beginAccountSync,
@@ -23,8 +24,10 @@ import { classifyMailError, decryptCredentials, isOwnerSideMailError, persistRef
  * during an unlocked WS session.
  *
  * Chaque passage fait deux choses : rapatrier les messages arrivés, et
- * réconcilier la fenêtre récente déjà en cache (voir {@link syncOneFolder}),
- * sans quoi une boîte lue depuis un autre client dérive sans fin.
+ * réconcilier la fenêtre récente déjà en cache (`syncOneFolder`), sans quoi
+ * une boîte lue depuis un autre client dérive sans fin. Les règles de tri
+ * passent ensuite sur ce qui vient d'arriver en boîte de réception
+ * ({@link syncAndFile}).
  *
  * La relève tourne au domicile du compte, et une seule fois : `listSyncDue` lit
  * les comptes, pas ce qu'on voit d'eux. La diffusion, elle, traverse la
@@ -182,10 +185,17 @@ export class MailSync {
                         try {
                             for (const folder of folders) {
                                 const outcome = await withDeadline(
-                                    syncOneFolder(session, this.deps.repo, cipher, folder, (done, estimatedTotal) => {
-                                        reportFolderProgress(accountId, done / estimatedTotal);
-                                        publish(false);
-                                    }),
+                                    syncAndFile(
+                                        session,
+                                        this.deps.repo,
+                                        cipher,
+                                        this.deps.logger,
+                                        folder,
+                                        (done, estimatedTotal) => {
+                                            reportFolderProgress(accountId, done / estimatedTotal);
+                                            publish(false);
+                                        }
+                                    ),
                                     deadline,
                                     `Relève interrompue : le dossier « ${folder.imap_path} » n'a pas répondu à temps`
                                 );

@@ -7,11 +7,13 @@ import styles from './style.module.css';
 import type { MailFolder } from '../contracts/domain';
 
 /** Ce que le menu ⋯ d'un dossier propose ; l'hôte fait le geste. */
-export type FolderAction = 'markAllRead' | 'addChild' | 'rename' | 'delete';
+export type FolderAction = 'markAllRead' | 'addChild' | 'rules' | 'rename' | 'delete';
 
 interface FolderTreeProps {
     folders: MailFolder[];
     selectedId: number | null;
+    /** Combien de règles rangent dans chaque dossier. */
+    ruleCounts: ReadonlyMap<number, number>;
     onSelect: (folder: MailFolder) => void;
     onAction: (folder: MailFolder, action: FolderAction) => void;
     /** L'ordre complet des dossiers après un déplacement entre frères. */
@@ -42,12 +44,18 @@ const ROOT = 'root';
  */
 function menuItems(
     folder: MailFolder,
+    ruleCount: number,
     onAction: FolderTreeProps['onAction'],
     onNest: FolderTreeProps['onNest']
 ): ActionMenuItem[] {
+    // Les règles trient la boîte de réception : son menu les montre toutes,
+    // celui d'un autre dossier celles qui rangent chez lui.
+    const rulesLabel =
+        folder.specialUse === 'inbox' ? 'Règles de tri' : ruleCount > 0 ? `Règles (${ruleCount})` : 'Règles';
     const items: ActionMenuItem[] = [
         { label: 'Tout marquer comme lu', icon: 'eye-open', onSelect: () => onAction(folder, 'markAllRead') },
-        { label: 'Nouveau sous-dossier', icon: 'folder', onSelect: () => onAction(folder, 'addChild') }
+        { label: 'Nouveau sous-dossier', icon: 'folder', onSelect: () => onAction(folder, 'addChild') },
+        { label: rulesLabel, icon: 'branch', onSelect: () => onAction(folder, 'rules') }
     ];
     if (folder.specialUse === 'other') {
         if (folder.parentId !== null) {
@@ -71,6 +79,7 @@ function menuItems(
 export function FolderTree({
     folders,
     selectedId,
+    ruleCounts,
     onSelect,
     onAction,
     onReorder,
@@ -118,6 +127,8 @@ export function FolderTree({
     /** `group` nomme le groupe de frères par son premier dossier : c'est ce que vise la barre. */
     function renderNode({ folder, children }: FolderNode, depth: number, group: number) {
         const open = !collapsed.has(folder.id);
+        const ruleCount = ruleCounts.get(folder.id) ?? 0;
+        const ruleNote = ruleCount > 1 ? `${ruleCount} règles rangent ici` : 'Une règle range ici';
         return (
             <div key={folder.id} className={styles.folderNode} data-folder-node data-siblings={group}>
                 <div
@@ -155,6 +166,14 @@ export function FolderTree({
                     >
                         <span className={`icon icon-${SPECIAL_ICONS[folder.specialUse] ?? 'folder'}`} />
                         <span className={styles.folderName}>{folder.name}</span>
+                        {ruleCount > 0 && (
+                            <span
+                                className={`icon icon-branch ${styles.folderRuleMark}`}
+                                role='img'
+                                title={ruleNote}
+                                aria-label={ruleNote}
+                            />
+                        )}
                         {folder.unreadCount > 0 && (
                             <CountBadge
                                 count={folder.unreadCount}
@@ -165,7 +184,7 @@ export function FolderTree({
                     <ActionMenu
                         className={styles.folderMenu}
                         label={`Actions sur « ${folder.name} »`}
-                        items={menuItems(folder, onAction, onNest)}
+                        items={menuItems(folder, ruleCount, onAction, onNest)}
                     />
                 </div>
                 {children.length > 0 && open && (

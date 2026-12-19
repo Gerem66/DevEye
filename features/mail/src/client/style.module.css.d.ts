@@ -45,9 +45,9 @@ declare const styles: {
     readonly feature: string;
     readonly fieldHint: string;
     readonly fillRow: string;
-    readonly folderAdd: string;
     readonly folderChildren: string;
     readonly folderDropBar: string;
+    readonly folderFooter: string;
     readonly folderGrip: string;
     readonly folderItem: string;
     readonly folderItemDragging: string;
@@ -57,6 +57,7 @@ declare const styles: {
     readonly folderRootDrop: string;
     readonly folderRow: string;
     readonly folderRowSelected: string;
+    readonly folderRuleMark: string;
     readonly folderScroll: string;
     readonly folderSelect: string;
     readonly folderToggle: string;
@@ -65,7 +66,6 @@ declare const styles: {
     readonly formRow: string;
     readonly headline: string;
     readonly hostRow: string;
-    readonly icon: string;
     readonly iconBtn: string;
     readonly imageBanner: string;
     readonly imageBannerActions: string;
@@ -131,6 +131,17 @@ declare const styles: {
     readonly providerCardCheck: string;
     readonly providerCardTitle: string;
     readonly root: string;
+    readonly ruleAdd: string;
+    readonly ruleEffect: string;
+    readonly ruleForm: string;
+    readonly ruleGroup: string;
+    readonly ruleGroupTitle: string;
+    readonly ruleList: string;
+    readonly ruleQuery: string;
+    readonly ruleQueryRow: string;
+    readonly ruleRow: string;
+    readonly ruleRowQuery: string;
+    readonly rules: string;
     readonly searchBar: string;
     readonly searchChip: string;
     readonly searchChipOn: string;
@@ -140,6 +151,8 @@ declare const styles: {
     readonly searchHelpTable: string;
     readonly searchIssue: string;
     readonly searchRow: string;
+    readonly searchRule: string;
+    readonly searchRuleLabel: string;
     readonly searchStatus: string;
     readonly searchToolbar: string;
     readonly searchToolbarSep: string;

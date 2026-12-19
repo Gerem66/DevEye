@@ -64,6 +64,9 @@ function fakeServer(paths: string[]): { session: MailSession; paths: () => strin
             return repath(imapPath, parentPath === null ? name : `${parentPath}${DELIMITER}${name}`);
         },
         moveMessages: unused,
+        searchUids: unused,
+        fetchEnvelopes: unused,
+        markSeen: unused,
         deleteFolder: unused
     };
     return { session, paths: () => remote.map((folder) => folder.imapPath) };

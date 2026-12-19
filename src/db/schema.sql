@@ -1275,6 +1275,21 @@ CREATE TABLE `ft_mail_bodies` (
   CONSTRAINT `fk_ft_mail_bodies_message` FOREIGN KEY (`message_id`) REFERENCES `mail_messages` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE `ft_mail_rules` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `account_id` int NOT NULL,
+  `folder_id` int DEFAULT NULL,
+  `query_enc` text COLLATE utf8mb4_general_ci NOT NULL,
+  `mark_read` tinyint NOT NULL DEFAULT '0',
+  `enabled` tinyint NOT NULL DEFAULT '1',
+  `created` bigint NOT NULL DEFAULT (unix_timestamp()),
+  PRIMARY KEY (`id`),
+  KEY `idx_ft_mail_rules_account` (`account_id`),
+  KEY `idx_ft_mail_rules_folder` (`folder_id`),
+  CONSTRAINT `fk_ft_mail_rules_account` FOREIGN KEY (`account_id`) REFERENCES `mail_accounts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_ft_mail_rules_folder` FOREIGN KEY (`folder_id`) REFERENCES `mail_folders` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE `ft_mailserver_blobs` (
   `id` bigint NOT NULL AUTO_INCREMENT,
   `mailbox_id` int NOT NULL,

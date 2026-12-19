@@ -24,15 +24,22 @@ import {
     mailOAuthFinish,
     mailOAuthProviders,
     mailOAuthStart,
+    mailRuleApply,
+    mailRuleCreate,
+    mailRuleDelete,
+    mailRuleList,
+    mailRuleUpdate,
     mailSend,
     mailSetSettings
 } from '../contracts/commands';
-import type {
-    MailAccountDraft,
-    MailAccountRow,
-    MailFolderRow,
-    MailMessageRow,
-    MailSettingsRow
+import {
+    MAIL_RULES_MAX_PER_ACCOUNT,
+    type MailAccountDraft,
+    type MailAccountRow,
+    type MailFolderRow,
+    type MailMessageRow,
+    type MailRuleRow,
+    type MailSettingsRow
 } from '../contracts/domain';
 import { FeatureError, type SdkCipher, type SdkFeatureContext } from '@deveye/types/sdk/server';
 import { createTestContext, type TestContext } from '@deveye/types/sdk/testing';
@@ -77,6 +84,7 @@ interface FakeRepo extends MailRepo {
     accountRows: MailAccountRow[];
     folderRows: MailFolderRow[];
     messageRows: MailMessageRow[];
+    ruleRows: MailRuleRow[];
 }
 
 async function unused(): Promise<never> {
@@ -122,6 +130,7 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
     const accountRows: MailAccountRow[] = [];
     const folderRows: MailFolderRow[] = [];
     const messageRows: MailMessageRow[] = [];
+    const ruleRows: MailRuleRow[] = [];
     let settings: MailSettingsRow | null = null;
     const projected = (a: MailAccountRow, ws: number) =>
         a.security_tier === 'open' && (projections[a.id] ?? []).includes(ws);
@@ -133,6 +142,7 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
         accountRows,
         folderRows,
         messageRows,
+        ruleRows,
         accounts: {
             countInWorkspaces: async (ids: readonly number[]) => ids.length - ids.length,
             listStock: unused,
@@ -254,6 +264,49 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
             deleteOlderThan: unused,
             // Un changement de palier jette le cache des corps : rien à vérifier ici.
             deleteByAccount: async () => undefined
+        },
+        rules: {
+            listByAccount: async (accountId) =>
+                ruleRows.filter((r) => r.account_id === accountId).map((r) => ({ ...r })),
+            findById: async (id) => {
+                const found = ruleRows.find((r) => r.id === id);
+                return found ? { ...found } : null;
+            },
+            async create(accountId, input) {
+                const created: MailRuleRow = {
+                    id: ++seq,
+                    account_id: accountId,
+                    folder_id: input.folderId,
+                    query_enc: input.queryEnc,
+                    mark_read: input.markRead ? 1 : 0,
+                    enabled: 1,
+                    created: 1
+                };
+                ruleRows.push(created);
+                return { ...created };
+            },
+            async update(accountId, id, input) {
+                const target = ruleRows.find((r) => r.id === id && r.account_id === accountId);
+                if (!target) return null;
+                Object.assign(target, {
+                    folder_id: input.folderId,
+                    query_enc: input.queryEnc,
+                    mark_read: input.markRead ? 1 : 0,
+                    enabled: input.enabled ? 1 : 0
+                });
+                return { ...target };
+            },
+            async delete(accountId, id) {
+                const index = ruleRows.findIndex((r) => r.id === id && r.account_id === accountId);
+                if (index === -1) return false;
+                ruleRows.splice(index, 1);
+                return true;
+            },
+            deleteByFolder: unused,
+            async updateQueryEnc(accountId, id, queryEnc) {
+                const target = ruleRows.find((r) => r.id === id && r.account_id === accountId);
+                if (target) target.query_enc = queryEnc;
+            }
         },
         settings: {
             get: async () => settings,
@@ -771,6 +824,133 @@ describe('mail.messageMoveMany', () => {
             move(mailbox(), { folderId: 10, messageIds: [30], toFolderId: 11 }),
             failsWith('quota_exceeded')
         );
+    });
+});
+
+describe('les règles de tri', () => {
+    /**
+     * La boîte 8 a une boîte de réception (10) et un dossier « Clients » (11) ;
+     * la boîte 9 est celle d'à côté. Toutes deux sont en pause : la moindre
+     * connexion serait refusée.
+     */
+    function mailbox(): TestContext<FakeRepo> {
+        const repo = fakeRepo();
+        repo.accountRows.push(row({ id: 8, workspace_id: 1 }), row({ id: 9, workspace_id: 1 }));
+        repo.folderRows.push(
+            folderRow(10, 8),
+            { ...folderRow(11, 8), imap_path: 'Clients', special_use: 'other' },
+            { ...folderRow(20, 9), imap_path: 'Ailleurs', special_use: 'other' }
+        );
+        return tagging(createTestContext({ repo, pausedItems: { accounts: ['8', '9'] } }));
+    }
+    const create = handlerFor(mailRuleCreate);
+    const draft = { accountId: 8, folderId: 11, query: 'de:dupont -objet:pub', markRead: true };
+
+    it('s’écrit sous le codec de la boîte, se relit, se modifie et se supprime', async () => {
+        const ctx = mailbox();
+        const { rule } = await create(ctx, draft);
+        assert.deepEqual(
+            { ...rule, id: 0 },
+            {
+                id: 0,
+                accountId: 8,
+                folderId: 11,
+                query: 'de:dupont -objet:pub',
+                markRead: true,
+                enabled: true,
+                created: 1
+            }
+        );
+        assert.equal(ctx.repo.ruleRows[0].query_enc, 'server:de:dupont -objet:pub');
+
+        const updated = await handlerFor(mailRuleUpdate)(ctx, {
+            ruleId: rule.id,
+            folderId: 11,
+            query: 'objet:facture',
+            markRead: false,
+            enabled: false
+        });
+        assert.deepEqual(
+            [updated.rule.query, updated.rule.markRead, updated.rule.enabled],
+            ['objet:facture', false, false]
+        );
+        const listed = await handlerFor(mailRuleList)(ctx, { accountId: 8 });
+        assert.deepEqual(
+            listed.rules.map((r) => r.query),
+            ['objet:facture']
+        );
+
+        assert.deepEqual(await handlerFor(mailRuleDelete)(ctx, { ruleId: rule.id }), { id: rule.id });
+        assert.deepEqual(await handlerFor(mailRuleList)(ctx, { accountId: 8 }), { rules: [] });
+    });
+
+    it('refuse une recherche illisible ou sans critère, avec la phrase de l’analyseur', async () => {
+        const ctx = mailbox();
+        await assert.rejects(
+            create(ctx, { ...draft, query: 'avant:hier' }),
+            (e: unknown) => e instanceof FeatureError && e.code === 'validation' && /Date illisible/.test(e.message)
+        );
+        await assert.rejects(create(ctx, { ...draft, query: 'de:' }), /au moins un critère/);
+        assert.equal(ctx.repo.ruleRows.length, 0);
+    });
+
+    it('ne range ni dans la boîte de réception ni dans le dossier d’une autre boîte', async () => {
+        const ctx = mailbox();
+        await assert.rejects(create(ctx, { ...draft, folderId: 10 }), /hors de la boîte de réception/);
+        await assert.rejects(create(ctx, { ...draft, folderId: 20 }), failsWith('not_found'));
+        const { rule } = await create(ctx, draft);
+        await assert.rejects(
+            handlerFor(mailRuleUpdate)(ctx, { ruleId: rule.id, ...draft, folderId: 20, enabled: true }),
+            failsWith('not_found')
+        );
+    });
+
+    it('plafonne le nombre de règles d’une boîte', async () => {
+        const ctx = mailbox();
+        for (let i = 0; i < MAIL_RULES_MAX_PER_ACCOUNT; i++) await create(ctx, draft);
+        await assert.rejects(create(ctx, draft), /déjà 100 règles/);
+        // Le plafond est par boîte : celle d'à côté n'en a aucune.
+        await create(ctx, { ...draft, accountId: 9, folderId: 20 });
+    });
+
+    it('suit le palier de sa boîte', async () => {
+        const repo = fakeRepo();
+        repo.messages.listAllByFolder = async () => [];
+        const ctx = tagging(createTestContext({ repo, kind: 'personal' }));
+        const { account } = await handlerFor(mailAccountAdd)(ctx, { draft: DRAFT });
+        repo.folderRows.push({ ...folderRow(11, account.id), imap_path: 'Clients', special_use: 'other' });
+        await create(ctx, { ...draft, accountId: account.id });
+        await handlerFor(mailAccountSetProfile)(ctx, {
+            id: account.id,
+            displayName: 'Perso',
+            securityTier: 'guarded',
+            syncIntervalMinutes: 10
+        });
+        assert.equal(repo.ruleRows[0].query_enc, 'session:de:dupont -objet:pub');
+    });
+
+    describe('mail.ruleApply', () => {
+        const apply = handlerFor(mailRuleApply);
+
+        it('refuse une règle sans dossier, et un dossier d’une autre boîte', async () => {
+            const ctx = mailbox();
+            const { rule } = await create(ctx, draft);
+            await assert.rejects(apply(ctx, { ruleId: rule.id, folderId: 20 }), failsWith('not_found'));
+            ctx.repo.ruleRows[0].folder_id = null;
+            await assert.rejects(apply(ctx, { ruleId: rule.id, folderId: 10 }), /n’a plus de dossier/);
+        });
+
+        it('ne touche pas le serveur de mail quand le dossier est celui de la règle', async () => {
+            const ctx = mailbox();
+            const { rule } = await create(ctx, draft);
+            assert.deepEqual(await apply(ctx, { ruleId: rule.id, folderId: 11 }), { count: 0 });
+        });
+
+        it('un vrai rangement passe par le serveur de mail', async () => {
+            const ctx = mailbox();
+            const { rule } = await create(ctx, draft);
+            await assert.rejects(apply(ctx, { ruleId: rule.id, folderId: 10 }), failsWith('quota_exceeded'));
+        });
     });
 });
 

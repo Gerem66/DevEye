@@ -272,6 +272,16 @@ function fakeRepo(accountRows: MailAccountRow[], projections: Record<number, num
             deleteOlderThan: async () => 0,
             deleteByAccount: unused
         },
+        rules: {
+            // Aucune règle : la relève ne range rien.
+            listByAccount: async () => [],
+            findById: unused,
+            create: unused,
+            update: unused,
+            delete: unused,
+            deleteByFolder: unused,
+            updateQueryEnc: unused
+        },
         settings: { get: unused, set: unused }
     };
     return repo;
@@ -322,6 +332,9 @@ function fakeClient(arrivals: RemoteEnvelope[]): SyncClient & { calls: string[] 
         renameFolder: unused,
         moveFolder: unused,
         moveMessages: unused,
+        searchUids: unused,
+        fetchEnvelopes: unused,
+        markSeen: unused,
         deleteFolder: unused
     };
     // Une passe entière tient sur la même session : c'est ce que la relève fait.
@@ -547,6 +560,9 @@ describe('la relève de fond', () => {
                     renameFolder: unused,
                     moveFolder: unused,
                     moveMessages: unused,
+                    searchUids: unused,
+                    fetchEnvelopes: unused,
+                    markSeen: unused,
                     deleteFolder: unused
                 })
         };

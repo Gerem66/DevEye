@@ -9,6 +9,12 @@ import { foldForSearch, queryDayStart, type MailQuery, type MailQueryText } from
  * copie : il ne sait donc pas tout dire, et ce module dit ce qu'il sait.
  */
 
+/** Ce qu'une enveloppe dit d'un message, en cache ou tout juste relevée. */
+export type EnvelopeFacts = Pick<
+    MailMessageSummary,
+    'subject' | 'from' | 'to' | 'date' | 'flags' | 'hasAttachments' | 'snippet'
+>;
+
 /** Les champs dont l'enveloppe en cache tient tout : ce qu'elle en dit est le dernier mot. */
 function isEnvelopeField(text: MailQueryText): boolean {
     return text.field === 'from' || text.field === 'subject';
@@ -29,7 +35,7 @@ export function isEnvelopeExact(query: MailQuery): boolean {
  * pourrait être dans le corps, un destinataire exclu qui pourrait être en
  * copie) répond non, et la jambe distante de la recherche rattrape.
  */
-export function matchesLocally(query: MailQuery, message: MailMessageSummary): boolean {
+export function matchesLocally(query: MailQuery, message: EnvelopeFacts): boolean {
     if (query.seen !== null && message.flags.seen !== query.seen) return false;
     if (query.flagged !== null && message.flags.flagged !== query.flagged) return false;
     if (query.hasAttachment !== null && message.hasAttachments !== query.hasAttachment) return false;
@@ -77,19 +83,21 @@ function textKey(text: MailQueryText): SearchObject {
  * La recherche en clés IMAP : une par critère de texte, à croiser. IMAP joint
  * par ET les clés d'une recherche et un critère « partout » est un OU entre
  * champs, donc plusieurs ne tiennent pas dans une seule. L'état et les dates
- * accompagnent chacune ; `uids` borne aux messages désignés (une règle sur des
- * arrivées). `avec:pj` n'a pas de clé IMAP : il se filtre sur les enveloppes.
+ * accompagnent chacune. `within` borne à une plage d'UID (les arrivées d'une
+ * relève, pour une règle) : une plage et non une liste, qui ferait une commande
+ * aussi longue que la relève est grosse. `avec:pj` n'a pas de clé IMAP : il se
+ * filtre sur les enveloppes.
  *
  * Les dates visent l'en-tête `Date` (`SENTSINCE`, `SENTBEFORE`), celle que le
  * cache garde et que la liste affiche.
  */
-export function toImapSearches(query: MailQuery, uids?: readonly number[]): SearchObject[] {
+export function toImapSearches(query: MailQuery, within?: { fromUid: number; toUid: number }): SearchObject[] {
     const base: SearchObject = {};
     if (query.seen !== null) base.seen = query.seen;
     if (query.flagged !== null) base.flagged = query.flagged;
     if (query.after !== null) base.sentSince = new Date(queryDayStart(query.after) * 1000);
     if (query.before !== null) base.sentBefore = new Date(queryDayStart(query.before) * 1000);
-    if (uids) base.uid = uids.join(',');
+    if (within) base.uid = `${within.fromUid}:${within.toUid}`;
     if (query.texts.length === 0) return [Object.keys(base).length === 0 ? { all: true } : base];
     return query.texts.map((text) => ({ ...base, ...(text.negated ? { not: textKey(text) } : textKey(text)) }));
 }

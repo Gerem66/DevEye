@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Button,
     ErrorNote,
@@ -10,6 +10,7 @@ import {
     OpenPopup,
     PlanPausedNotice,
     Reveal,
+    runTask,
     TextInput,
     useLiveItemTarget,
     useLiveSegment,
@@ -35,7 +36,11 @@ import MoveToFolderPopup, {
     type MoveToFolderInput,
     type MoveToFolderResult
 } from './MoveToFolderPopup';
+import RulePopup, { RULE_POPUP, type RulePopupInput, type RulePopupResult } from './RulePopup';
+import RulesPopup from './RulesPopup';
 import SearchToolbar from './SearchToolbar';
+import { useQueryCaret } from './queryCaret';
+import { ruleCounts } from './rules';
 import { openSearchHelp } from './searchHelp';
 import { describeAccountStatus } from './accountStatus';
 import { canReconnect, providerLabel, reconnectAccount } from './oauthWindow';
@@ -49,8 +54,16 @@ import {
     mailSyncProgressSchema
 } from '../contracts/domain';
 import { parseMailQuery } from '../contracts/query';
+import { manifest } from '../manifest';
 
-import type { MailAccount, MailFolder, MailMessage, MailMessageCursor, MailMessageSummary } from '../contracts/domain';
+import type {
+    MailAccount,
+    MailFolder,
+    MailMessage,
+    MailMessageCursor,
+    MailMessageSummary,
+    MailRule
+} from '../contracts/domain';
 
 /**
  * Partagée avec le serveur, qui réconcilie exactement cette fenêtre à chaque
@@ -128,6 +141,11 @@ export default function Mail(_props: FeatureViewProps) {
 
     const [folders, setFolders] = useState<MailFolder[]>([]);
     const [foldersLoading, setFoldersLoading] = useState(false);
+    /** Les règles de tri de la boîte ouverte. */
+    const [rules, setRules] = useState<MailRule[]>([]);
+    const [rulesOpen, setRulesOpen] = useState(false);
+    /** Ce que la liste des règles montre : ce qui range dans ce dossier, ou toute la boîte (`null`). */
+    const [rulesFolderId, setRulesFolderId] = useState<number | null>(null);
     const [selectedFolderId, setSelectedFolderId] = useState<number | null>(null);
     const selectedFolderIdRef = useRef<number | null>(null);
     selectedFolderIdRef.current = selectedFolderId;
@@ -176,9 +194,9 @@ export default function Mail(_props: FeatureViewProps) {
     /** Ce que la recherche dit, dans la syntaxe de `query.ts` : ses critères, et ce qui n'a pas été compris. */
     const parsedSearch = useMemo(() => parseMailQuery(search), [search]);
     const searchIssue = parsedSearch.issues[0]?.message ?? null;
-    const searchBarRef = useRef<HTMLDivElement | null>(null);
-    /** Où poser le curseur une fois le champ récrit par la barre de filtres. */
-    const pendingCaretRef = useRef<number | null>(null);
+    const searchCaret = useQueryCaret(search);
+    /** Relance la recherche en cours, quand ce qu'elle a trouvé vient de bouger sous elle. */
+    const [searchRun, setSearchRun] = useState(0);
     /** `null` while not searching, distinct from `[]`, which means "searched, found nothing". */
     const [searchResults, setSearchResults] = useState<MailMessageSummary[] | null>(null);
     const [searching, setSearching] = useState(false);
@@ -327,32 +345,53 @@ export default function Mail(_props: FeatureViewProps) {
         setSelectedFolderId(id);
     }, [folderTarget, folders]);
 
-    const loadFolders = useCallback(async (accountId: number) => {
-        setFoldersLoading(true);
+    /**
+     * Les règles de la boîte ouverte, relues sans bruit comme l'arborescence :
+     * une boîte encore verrouillée les rend à l'ouverture de leur liste.
+     */
+    const refreshRules = useCallback(async () => {
+        const accountId = selectedAccountIdRef.current;
+        if (accountId === null) return;
         try {
-            const res = await withSecrecy(() => api.send('mail.folderList', { accountId }));
-            setFolders(res.folders);
-            setError(null);
-            // Land on the inbox by default.
-            const inbox = res.folders.find((f) => f.specialUse === 'inbox') ?? res.folders[0] ?? null;
-            setSelectedFolderId(inbox?.id ?? null);
-        } catch (e) {
-            setFolders([]);
-            setSelectedFolderId(null);
-            setError(errorNote(e, 'Chargement des dossiers impossible.'));
-            // Le serveur vient d'inscrire l'échec sur le compte : relire la
-            // liste fait apparaître la pastille et le bandeau sans que
-            // l'utilisateur ait à redemander quoi que ce soit.
-            invalidate('mail.accountList');
-        } finally {
-            setFoldersLoading(false);
+            const res = await api.send('mail.ruleList', { accountId });
+            if (selectedAccountIdRef.current === accountId) setRules(res.rules);
+        } catch {
+            // Les règles affichées restent : leur liste relit à son ouverture.
         }
     }, []);
+
+    const loadFolders = useCallback(
+        async (accountId: number) => {
+            setFoldersLoading(true);
+            try {
+                const res = await withSecrecy(() => api.send('mail.folderList', { accountId }));
+                setFolders(res.folders);
+                setError(null);
+                void refreshRules();
+                // Land on the inbox by default.
+                const inbox = res.folders.find((f) => f.specialUse === 'inbox') ?? res.folders[0] ?? null;
+                setSelectedFolderId(inbox?.id ?? null);
+            } catch (e) {
+                setFolders([]);
+                setSelectedFolderId(null);
+                setError(errorNote(e, 'Chargement des dossiers impossible.'));
+                // Le serveur vient d'inscrire l'échec sur le compte : relire la
+                // liste fait apparaître la pastille et le bandeau sans que
+                // l'utilisateur ait à redemander quoi que ce soit.
+                invalidate('mail.accountList');
+            } finally {
+                setFoldersLoading(false);
+            }
+        },
+        [refreshRules]
+    );
 
     useEffect(() => {
         setMessages([]);
         closeMessage();
         setSelectedFolderId(null);
+        setRules([]);
+        setRulesOpen(false);
         if (selectedAccountId !== null) void loadFolders(selectedAccountId);
         else setFolders([]);
     }, [selectedAccountId, loadFolders]);
@@ -495,6 +534,7 @@ export default function Mail(_props: FeatureViewProps) {
     // ses compteurs jusqu'au changement de dossier.
     useEffect(() => onResourceChange('mail.folderList', () => void refreshFolders()), [refreshFolders]);
     useEffect(() => onResourceChange('mail.messageList', () => void refreshMessageHead()), [refreshMessageHead]);
+    useEffect(() => onResourceChange('mail.ruleList', () => void refreshRules()), [refreshRules]);
 
     // Les `live.changed` émis pendant une coupure de socket ne sont annoncés à
     // personne : une relecture au retour, donc, sans quoi une veille de la machine
@@ -506,8 +546,9 @@ export default function Mail(_props: FeatureViewProps) {
                 void reloadAccounts();
                 void refreshFolders();
                 void refreshMessageHead();
+                void refreshRules();
             }),
-        [reloadAccounts, refreshFolders, refreshMessageHead]
+        [reloadAccounts, refreshFolders, refreshMessageHead, refreshRules]
     );
 
     /**
@@ -571,7 +612,7 @@ export default function Mail(_props: FeatureViewProps) {
             cancelled = true;
             clearTimeout(timer);
         };
-    }, [search, selectedFolderId]);
+    }, [search, selectedFolderId, searchRun]);
 
     /**
      * Relève douce du dossier ouvert, à la demande : côté serveur la même passe
@@ -815,14 +856,22 @@ export default function Mail(_props: FeatureViewProps) {
     }
 
     async function deleteFolder(folder: MailFolder): Promise<void> {
+        const filing = rules.filter((rule) => rule.folderId === folder.id).length;
+        const rulesNote =
+            filing === 0
+                ? ''
+                : filing === 1
+                  ? ' La règle qui range ici part avec lui.'
+                  : ` Les ${filing} règles qui rangent ici partent avec lui.`;
         const confirmed = await OpenPopup<boolean>(MAIL_CONFIRM_POPUP, {
             title: 'Supprimer ce dossier ?',
-            message: `« ${folder.name} » sera supprimé sur le serveur de mail. Selon le serveur, ses messages partent avec lui ou perdent seulement ce libellé.`,
+            message: `« ${folder.name} » sera supprimé sur le serveur de mail. Selon le serveur, ses messages partent avec lui ou perdent seulement ce libellé.${rulesNote}`,
             confirmLabel: 'Supprimer'
         });
         if (!confirmed) return;
         try {
             await withSecrecy(() => api.send('mail.folderDelete', { folderId: folder.id }));
+            setRules((prev) => prev.filter((rule) => rule.folderId !== folder.id));
             await refreshFolders();
         } catch (e) {
             setError(errorNote(e, 'Suppression du dossier impossible.'));
@@ -866,6 +915,120 @@ export default function Mail(_props: FeatureViewProps) {
         );
     }
 
+    /** Range tout de suite ce qui correspond à `rule` dans `from` : une opération, qui se réduit. */
+    async function applyRule(rule: MailRule, from: MailFolder): Promise<void> {
+        if (rule.folderId === null || rule.folderId === from.id) return;
+        const failed = 'Les messages n’ont pas pu être rangés.';
+        try {
+            await runTask<{ count: number }>(
+                {
+                    feature: manifest.id,
+                    itemId: rule.accountId,
+                    key: 'ruleApply',
+                    title: 'Rangement des messages',
+                    subject: from.name,
+                    done: ({ count }) =>
+                        count === 0
+                            ? 'Aucun message à ranger.'
+                            : `${count} message${count > 1 ? 's rangés' : ' rangé'}.`,
+                    failed: (e) => errorNote(e, failed)
+                },
+                (task) =>
+                    withSecrecy(() =>
+                        api.send('mail.ruleApply', { ruleId: rule.id, folderId: from.id }, task.sendOptions)
+                    )
+            );
+        } catch (e) {
+            setError(errorNote(e, failed));
+        }
+        // Ce que la liste et la recherche montraient vient de partir, en tout ou en partie.
+        setSearchRun((run) => run + 1);
+        void refreshMessageHead();
+        void refreshFolders();
+    }
+
+    /** Le formulaire d'une règle, puis ce qu'il a décidé ; `from` est le dossier qu'une règle range tout de suite. */
+    async function openRuleForm(input: RulePopupInput, from: MailFolder | null): Promise<void> {
+        const result = await OpenPopup<RulePopupResult>(RULE_POPUP, input);
+        // Le formulaire a pu créer un dossier, même si sa règle a ensuite été refusée.
+        await refreshFolders();
+        if (!result) return;
+        if (result.kind === 'deleted') {
+            setRules((prev) => prev.filter((rule) => rule.id !== result.ruleId));
+            return;
+        }
+        const saved = result.rule;
+        setRules((prev) =>
+            prev.some((rule) => rule.id === saved.id)
+                ? prev.map((rule) => (rule.id === saved.id ? saved : rule))
+                : [...prev, saved]
+        );
+        if (result.apply && from) await applyRule(saved, from);
+    }
+
+    /** La recherche en cours devient une règle, qui range d'abord ce qu'elle vient de trouver ici. */
+    function createRuleFromSearch(): void {
+        const accountId = selectedAccountIdRef.current;
+        if (accountId === null || selectedFolder === null) return;
+        // Un compte que la recherche n'a pas fini d'établir, ou pris sur le seul cache, ne s'annonce pas.
+        const found =
+            searching || searchResults === null || !searchRemote
+                ? null
+                : { count: searchResults.length, truncated: searchTruncated };
+        void openRuleForm(
+            {
+                accountId,
+                folders,
+                rule: null,
+                query: search.trim(),
+                targetId: null,
+                source: { folderId: selectedFolder.id, found }
+            },
+            selectedFolder
+        );
+    }
+
+    /** Une règle écrite de zéro : elle range d'abord ce qui lui correspond dans la boîte de réception. */
+    function addRule(targetId: number | null): void {
+        const accountId = selectedAccountIdRef.current;
+        if (accountId === null) return;
+        const inbox = folders.find((f) => f.specialUse === 'inbox') ?? null;
+        void openRuleForm(
+            {
+                accountId,
+                folders,
+                rule: null,
+                query: '',
+                targetId,
+                source: inbox ? { folderId: inbox.id, found: null } : null
+            },
+            inbox
+        );
+    }
+
+    /** « Appliquer maintenant » range la boîte de réception, que la règle trie. */
+    function editRule(rule: MailRule): void {
+        void openRuleForm(
+            { accountId: rule.accountId, folders, rule, query: rule.query, targetId: rule.folderId, source: null },
+            folders.find((f) => f.specialUse === 'inbox') ?? null
+        );
+    }
+
+    /** La liste des règles, relue pour l'occasion : une boîte verrouillée demande ici son déverrouillage. */
+    async function showRules(folderId: number | null): Promise<void> {
+        const accountId = selectedAccountIdRef.current;
+        if (accountId === null) return;
+        setRulesFolderId(folderId);
+        setRulesOpen(true);
+        try {
+            const res = await withSecrecy(() => api.send('mail.ruleList', { accountId }));
+            if (selectedAccountIdRef.current === accountId) setRules(res.rules);
+        } catch (e) {
+            setRulesOpen(false);
+            setError(errorNote(e, 'Chargement des règles impossible.'));
+        }
+    }
+
     function handleFolderAction(folder: MailFolder, action: FolderAction): void {
         switch (action) {
             case 'markAllRead':
@@ -873,6 +1036,10 @@ export default function Mail(_props: FeatureViewProps) {
                 return;
             case 'addChild':
                 void createFolder(folder);
+                return;
+            case 'rules':
+                // Les règles trient la boîte de réception : la sienne est la liste entière.
+                void showRules(folder.specialUse === 'inbox' ? null : folder.id);
                 return;
             case 'rename':
                 void renameFolder(folder);
@@ -941,6 +1108,7 @@ export default function Mail(_props: FeatureViewProps) {
     selectedAccountIdRef.current = selectedAccountId;
     selectedPausedRef.current = selectedAccount?.planPaused ?? false;
     const selectedFolder = folders.find((f) => f.id === selectedFolderId) ?? null;
+    const ruleCountByFolder = useMemo(() => ruleCounts(rules), [rules]);
 
     /**
      * La reconnexion depuis le bandeau, là où l'on apprend qu'elle est
@@ -1150,22 +1318,10 @@ export default function Mail(_props: FeatureViewProps) {
         }
     }
 
-    const searchInput = (): HTMLInputElement | null => searchBarRef.current?.querySelector('input') ?? null;
-
-    /** La barre de filtres récrit le champ : le curseur suit, et la frappe continue là où le mot-clé s'arrête. */
     function writeSearch(value: string, caret?: number): void {
-        pendingCaretRef.current = caret ?? null;
+        searchCaret.placeAfterWrite(caret);
         setSearch(value);
     }
-
-    useLayoutEffect(() => {
-        const caret = pendingCaretRef.current;
-        if (caret === null) return;
-        pendingCaretRef.current = null;
-        const input = searchBarRef.current?.querySelector('input');
-        input?.focus();
-        input?.setSelectionRange(caret, caret);
-    }, [search]);
 
     /**
      * Driven by the query, not by the results: during the debounce and the very
@@ -1357,6 +1513,8 @@ export default function Mail(_props: FeatureViewProps) {
                             onFolderReorder={reorderFolders}
                             onFolderNest={nestFolder}
                             onAddFolder={() => void createFolder(null)}
+                            ruleCounts={ruleCountByFolder}
+                            onShowRules={() => void showRules(null)}
                             showList={showAccountList}
                             onShowList={() => setShowAccountList(true)}
                         />
@@ -1371,7 +1529,7 @@ export default function Mail(_props: FeatureViewProps) {
                     {selectedFolderId !== null && (
                         <>
                             <div className={styles.searchRow}>
-                                <div className={styles.searchBar} ref={searchBarRef}>
+                                <div className={styles.searchBar} ref={searchCaret.ref}>
                                     <TextInput
                                         type='search'
                                         placeholder='Rechercher : objet, expéditeur, destinataire…'
@@ -1396,6 +1554,17 @@ export default function Mail(_props: FeatureViewProps) {
                                         </button>
                                     )}
                                 </div>
+                                <Button
+                                    variant='ghost'
+                                    icon='branch'
+                                    className={styles.searchRule}
+                                    title='Ranger dans un dossier les messages qui correspondent à cette recherche, ceux-ci et les prochains'
+                                    aria-label='Créer une règle'
+                                    disabled={parsedSearch.empty || searchIssue !== null}
+                                    onClick={createRuleFromSearch}
+                                >
+                                    <span className={styles.searchRuleLabel}>Créer une règle</span>
+                                </Button>
                                 <button
                                     type='button'
                                     className={styles.iconBtn}
@@ -1406,11 +1575,7 @@ export default function Mail(_props: FeatureViewProps) {
                                     <span className='icon icon-info' />
                                 </button>
                             </div>
-                            <SearchToolbar
-                                value={search}
-                                onChange={writeSearch}
-                                caretAt={() => searchInput()?.selectionStart ?? search.length}
-                            />
+                            <SearchToolbar value={search} onChange={writeSearch} caretAt={searchCaret.caretAt} />
                         </>
                     )}
 
@@ -1523,6 +1688,18 @@ export default function Mail(_props: FeatureViewProps) {
             <FolderNamePopup />
             <MessageInfoPopup />
             <MoveToFolderPopup />
+            {/* Avant le formulaire d'une règle, qui s'ouvre par-dessus cette liste. */}
+            <RulesPopup
+                open={rulesOpen}
+                onClose={() => setRulesOpen(false)}
+                rules={rules}
+                folders={folders}
+                folderId={rulesFolderId}
+                guarded={selectedAccount?.securityTier === 'guarded'}
+                onAdd={() => addRule(rulesFolderId)}
+                onEdit={editRule}
+            />
+            <RulePopup />
             <MessagePopup
                 open={messagePopupOpen}
                 message={selectedMessage}

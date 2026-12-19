@@ -1,4 +1,4 @@
-import { featureApi, UnlockCancelledError, WsError, type ErrorNoteInput } from 'deveye-sdk-client';
+import { featureApi, TaskError, UnlockCancelledError, WsError, type ErrorNoteInput } from 'deveye-sdk-client';
 
 import { manifest } from '../manifest';
 
@@ -57,6 +57,8 @@ export class MailRefusal extends Error {
  */
 export function errorNote(e: unknown, fallback: string): ErrorNoteInput {
     if (e instanceof MailRefusal) return e.note;
+    // Une opération interrompue (serveur redémarré, connexion tombée) porte déjà sa phrase.
+    if (e instanceof TaskError) return { message: e.message, code: null };
     const message = humanizeError(e, fallback);
     if (e instanceof WsError) {
         if (e.code === 'auth_required') return { message, code: 'locked' };

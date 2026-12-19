@@ -32,12 +32,13 @@ const FOLDERS: MailFolder[] = [
     folder(3, 'Dupont', 2)
 ];
 
-function mount() {
+function mount(ruleCounts: ReadonlyMap<number, number> = new Map()) {
     const calls: string[] = [];
     render(
         <FolderTree
             folders={FOLDERS}
             selectedId={1}
+            ruleCounts={ruleCounts}
             onSelect={(f) => calls.push(`select:${f.id}`)}
             onAction={(f, action) => calls.push(`${action}:${f.id}`)}
             onReorder={(ids) => calls.push(`reorder:${ids.join(',')}`)}
@@ -74,16 +75,22 @@ test('un sous-dossier se replie et se déplie sous le sien', async () => {
 test('le menu n’offre que ce que le serveur de mail accepterait', async () => {
     mount();
     const user = userEvent.setup();
-    assert.deepEqual(await menuOf(user, 'Réception'), ['Tout marquer comme lu', 'Nouveau sous-dossier']);
+    assert.deepEqual(await menuOf(user, 'Réception'), [
+        'Tout marquer comme lu',
+        'Nouveau sous-dossier',
+        'Règles de tri'
+    ]);
     assert.deepEqual(await menuOf(user, 'Clients'), [
         'Tout marquer comme lu',
         'Nouveau sous-dossier',
+        'Règles',
         'Renommer',
         'Supprimer'
     ]);
     assert.deepEqual(await menuOf(user, 'Dupont'), [
         'Tout marquer comme lu',
         'Nouveau sous-dossier',
+        'Règles',
         'Mettre à la racine',
         'Renommer',
         'Supprimer'
@@ -96,4 +103,16 @@ test('« Mettre à la racine » sort le sous-dossier, sans glisser', async () =>
     await user.click(screen.getByRole('button', { name: 'Actions sur « Dupont »' }));
     await user.click(screen.getByRole('menuitem', { name: 'Mettre à la racine' }));
     assert.deepEqual(calls, ['nest:3:racine']);
+});
+
+test('un dossier où des règles rangent le montre, et son menu les compte', async () => {
+    const calls = mount(new Map([[2, 2]]));
+    const user = userEvent.setup();
+    assert.ok(screen.getByRole('img', { name: '2 règles rangent ici' }));
+    assert.ok((await menuOf(user, 'Clients')).includes('Règles (2)'));
+    assert.ok((await menuOf(user, 'Dupont')).includes('Règles'));
+    // Les règles trient la boîte de réception : son menu ouvre la liste entière.
+    await user.click(screen.getByRole('button', { name: 'Actions sur « Réception »' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Règles de tri' }));
+    assert.deepEqual(calls, ['rules:1']);
 });

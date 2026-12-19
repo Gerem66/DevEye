@@ -136,9 +136,9 @@ Tout vit dans `features/mail/` (package `deveye-feature-mail`, installé par
 
 `src/manifest.ts` : le descripteur du registre (`featureDescriptor('mail')`,
 dont `shareTier: 'perItem'`, l'élément est le compte), la catégorie `work`,
-cinq clés de ressources (`mail.accountCount`, `mail.accountList`,
-`mail.folderList`, `mail.messageList`, `mail.getSettings`) que le sujet `mail`
-ravive, le sujet secondaire `mailUnread` (ouvrir un message le marque lu :
+six clés de ressources (`mail.accountCount`, `mail.accountList`,
+`mail.folderList`, `mail.messageList`, `mail.ruleList`, `mail.getSettings`)
+que le sujet `mail` ravive, le sujet secondaire `mailUnread` (ouvrir un message le marque lu :
 seuls les compteurs de dossiers sont à relire, `mail.messageGet` le bat),
 les capacités `routes.public` et `live.publish` (l'avancement d'une relève,
 poussé à la barre de progression), le stock `accounts`, les onglets de
@@ -146,7 +146,7 @@ réglages (Contenu à l'échelle de la feature ; Général, Contenu,
 Synchronisation, Avancé et Chiffrement à celle d'un compte, Partage et
 Permissions venant de la coquille), et les commandes.
 
-`src/contracts/{domain,commands}.ts` : les schémas, et les trente-six
+`src/contracts/{domain,commands}.ts` : les schémas, et les quarante et une
 commandes sous le préfixe `mail.` ; `src/contracts/query.ts` : la syntaxe de
 la recherche (§9), lue par l'écran comme par le serveur. `@deveye/types` ne garde que l'identité de
 la feature et les deux contrats de couplage (`MAIL_TRANSPORT_PROVIDER`,
@@ -158,8 +158,8 @@ Côté serveur (`src/server/`) :
   relève, le provider et les routes, l'entrée `items`, le déplacement, la
   copie, le stock de l'offre, l'export du compte) ;
 - `env.ts` : `MAIL_SYNC_*`, `OAUTH_*` (§7) ;
-- `repo.ts` : les quatre sections du dépôt (comptes, dossiers, messages,
-  réglages) en un seul `MailRepo` sur `SdkQueryable` ;
+- `repo.ts` : les cinq sections du dépôt (comptes, dossiers, messages,
+  règles, réglages) en un seul `MailRepo` sur `SdkQueryable` ;
 - `_shared.ts` : `cipherFor`, `accountCipher` (le codec du domicile d'un
   compte, projeté ou non), `assertAtHome`, `assertMailUnlocked`,
   `assertTierAllowed`, `runWithAccountStatus`, les identifiants chiffrés,
@@ -171,12 +171,16 @@ Côté serveur (`src/server/`) :
   le serveur ne liste plus),
   `messages.ts` (dont `mail.messageSetFlagsMany` : les mêmes drapeaux sur une
   sélection ou sur tout un dossier, en un STORE, et `mail.messageMoveMany` :
-  une sélection rangée dans un autre dossier, en un MOVE), `settings.ts`, agrégés par
-  `handlers.ts` : les trente-six commandes ;
-- `filing.ts` : le cache après un déplacement fait sur le serveur de mail
-  (`moveCached` : un message dont le serveur dit l'UID d'arrivée garde sa
-  ligne, donc son corps en cache ; les autres reviennent par la relève du
-  dossier d'arrivée) ;
+  une sélection rangée dans un autre dossier, en un MOVE), `rules.ts` (les
+  règles de tri, §10), `settings.ts`, agrégés par
+  `handlers.ts` : les quarante et une commandes ;
+- `filing.ts` : ce qui range des messages. Le cache après un déplacement fait
+  sur le serveur de mail (`moveCached` : un message dont le serveur dit l'UID
+  d'arrivée garde sa ligne, donc son corps en cache ; les autres reviennent
+  par la relève du dossier d'arrivée), et le moteur des règles (§10) :
+  `syncAndFile`, la relève d'un dossier suivie du tri de ce qui vient
+  d'arriver en réception (`fileArrivals`), et `fileFolder`, toute la
+  correspondance d'un dossier à la demande ;
 - `search.ts` : une recherche analysée face à ses deux juges, l'enveloppe en
   cache (`matchesLocally`) et le serveur de mail (`toImapSearches`) ;
 - `sync.ts` (la liste des dossiers et leur arborescence, `parent_id` résolu
@@ -197,13 +201,16 @@ Côté serveur (`src/server/`) :
   `parse.ts` (`parseMail`, ce que le cache garde, et `sanitizeParsed`, à la
   lecture), `sanitize.ts`, `linkHeuristics.ts` ;
 - `copy.ts` : l'arbre d'un compte (`mailTree` : le compte, ses dossiers, ses
-  enveloppes), que le déplacement rescelle et que la copie emporte ;
+  enveloppes, ses règles), que le déplacement rescelle et que la copie
+  emporte, sauf les règles : elles visent des dossiers que la copie ne porte
+  pas ;
   `move.ts` : le changement d'espace (un canal d'alerte de l'espace quitté qui
   expédiait par ce compte le perd : il faut lui rendre un expéditeur d'ici) ;
 - `accountExport.ts` : l'export du compte écrit les comptes (sans
-  identifiants) et les réglages ; dossiers et messages restent sur le serveur
-  de messagerie, d'où la relève les relit ;
-- les tests : `handlers.test.ts`, `repo.test.ts`, `service.test.ts`,
+  identifiants), leurs règles de tri et les réglages ; dossiers et messages
+  restent sur le serveur de messagerie, d'où la relève les relit ;
+- les tests : `handlers.test.ts`, `filing.test.ts` (les règles face à un
+  serveur de mail en mémoire), `repo.test.ts`, `service.test.ts`,
   `routes.test.ts`, `oauth.test.ts`, `client.test.ts`, `sanitize.test.ts`,
   `linkHeuristics.test.ts`, `accountExport.test.ts`.
 
@@ -240,7 +247,11 @@ Côté client (`src/client/`) :
   marquer, ou déplacer par `MoveToFolderPopup` et son `FolderSelect`, qui
   propose les dossiers par leur chemin et un dossier neuf à nommer sur place ;
   `MessagePane`, `MessagePopup`, `MessageInfoPopup`, `ImageSourcesPopup`,
-  `ComposePopup`, `ConfirmPopup`) ;
+  `ComposePopup`, `ConfirmPopup`), les règles (`RulePopup`, le formulaire
+  d'une règle, qui enregistre lui-même ; `RulesPopup`, celles de la boîte par
+  dossier d'arrivée ; `rules.ts`, leur regroupement et la phrase de ce
+  qu'une règle va faire ; `queryCaret.ts`, le curseur d'un champ que la barre
+  de filtres récrit, pour la recherche comme pour le formulaire) ;
 - les panneaux : `MailAccountSettingsPanel` (Général d'un compte : son nom,
   ses serveurs, son proxy, sa suppression), `MailContentPanel` (Contenu, aux
   deux échelles : le mode de rendu des messages et les domaines dont les
@@ -254,8 +265,8 @@ Côté client (`src/client/`) :
 
 Les quatre tables `mail_*` datent du socle et sont en allowlist
 (`deveye-feature.json`). Le module porte sa propre séquence
-(`src/server/migrations/`) pour `ft_mail_bodies`, le cache des corps, que
-`src/server/uninstall.sql` démonte.
+(`src/server/migrations/`) pour `ft_mail_bodies`, le cache des corps, et
+`ft_mail_rules`, les règles de tri, que `src/server/uninstall.sql` démonte.
 
 ## 6. Le partage : un compte, des fenêtres
 
@@ -386,13 +397,55 @@ l'état et la période accompagnant chacune ; les valeurs partent telles que
 tapées, accents compris. « Avec une pièce jointe » n'a pas de clé IMAP : il se
 filtre sur les enveloppes.
 
-## 10. Les tests
+## 10. Les règles
+
+Une règle (`ft_mail_rules`) est une recherche du §9 et un dossier d'arrivée :
+elle range dans ce dossier les messages qui arrivent dans la boîte de
+réception et qui lui correspondent, en les marquant lus si elle le demande.
+Cent au plus par boîte, la recherche scellée sous le codec du compte
+(`query_enc`). Elles s'écrivent au niveau `write` du compte, depuis une
+fenêtre partagée aussi : une règle ne relie la boîte à rien de son espace.
+
+**À la relève.** `syncOneFolder` rend ses `arrivals` : les enveloppes neuves
+d'un dossier déjà relevé, sous la même UIDVALIDITY. Une première relève et une
+reconstruction n'en rendent aucune : une règle ne retrie jamais une boîte
+entière sans qu'on le lui demande. `syncAndFile`, que la relève de fond et
+`mail.folderSync` appellent, passe celles de la boîte de réception à
+`fileArrivals` : les règles actives dans l'ordre de création, la première qui
+correspond prend le message. Une règle faite de seuls critères d'enveloppe se
+juge sur place (`matchesLocally`), les autres par une recherche IMAP bornée à
+la plage d'UID arrivés. `\Seen` est posé avant le déplacement. Une règle qui
+échoue est journalisée (`logFailure`) et n'arrête ni les suivantes ni la
+relève. Une boîte protégée n'a pas de relève de fond : ses règles s'appliquent
+quand on ouvre sa boîte de réception, et l'écran le dit.
+
+**À la demande.** `mail.ruleApply({ ruleId, folderId })` range toute la
+correspondance d'un dossier, messages jamais relevés compris, par lots de 200
+sur une seule connexion, et rapporte son avancement (`ctx.progress`) : à
+l'écran c'est une opération ([Docs/TASKS.md](../../Docs/TASKS.md)), qui se
+réduit. Créer une règle l'appelle toujours : sur le dossier de la recherche
+d'où elle part, sur la boîte de réception quand elle est écrite depuis la
+liste. « Appliquer maintenant » l'appelle sur la boîte de réception.
+
+**À l'écran.** « Créer une règle », à côté de la recherche, ouvre le
+formulaire sur le texte du champ ; la phrase sous le formulaire dit ce qui
+part tout de suite et ce qui sera rangé ensuite. La liste des règles s'ouvre
+sous l'arbre des dossiers et par le menu ⋯ d'un dossier, qui ne montre alors
+que ce qui range chez lui ; un dossier qui a des règles porte leur marque.
+
+**Le dossier d'une règle.** Supprimer un dossier dans DevEye retire ses règles
+(`mail.folderDelete`, la confirmation le dit). Un dossier qui quitte la boîte
+autrement, supprimé ou renommé depuis un autre client, laisse la sienne
+orpheline (`folder_id` à `NULL`) : elle ne range plus rien, la liste la dit
+« Dossier introuvable », et lui rendre un dossier la relève.
+
+## 11. Les tests
 
 ```bash
 npm run test:features
 ```
 
-## 11. Les pièges
+## 12. Les pièges
 
 - **Le codec vient du compte, jamais de la feature ni de l'espace actif.**
   Une commande qui prendrait `ctx.cipher()` par réflexe écrirait une boîte
@@ -423,6 +476,17 @@ account.security_tier)` sur un compte projeté le lirait sous la clé d'ici,
   chemins dans le cache AVANT la relecture. Sans cela, `syncAccountFolders`
   les prendrait pour des dossiers neufs et `deleteMissing` jetterait les
   anciens, avec leurs messages en cache.
+- **Une règle ne voit que ce qui arrive.** `fileArrivals` ne reçoit que les
+  enveloppes neuves d'une relève incrémentale de la boîte de réception. Le
+  repère est `last_seen_uid` : `NULL` tant que le dossier n'a jamais été
+  relevé, `0` s'il l'a été et était vide. Sans ce `0`, le premier message
+  d'une boîte de réception relevée vide passerait pour une première relève et
+  échapperait aux règles.
+- **Une table de plus dans l'arbre d'un compte se déclare partout.**
+  `ft_mail_rules` est dans `mailTree` (`copy.ts`, avec `sealed` : un
+  déplacement d'espace rescelle `query_enc`), dans `reencryptAccountTree`
+  (un changement de palier aussi), dans `accountExport.ts` (le boot refuse une
+  table non déclarée) et dans `uninstall.sql`.
 - **Glisser un dossier fait deux choses, que l'écran sépare.** La barre entre
   deux frères ne change que l'ordre d'affichage (`mail.folderReorder`, propre
   à DevEye). Changer de parent, c'est déposer SUR un dossier, ou sur la bande

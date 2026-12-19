@@ -118,8 +118,10 @@ describe('la recherche en clés IMAP', () => {
         assert.deepEqual(toImapSearches(query('avec:pj')), [{ all: true }]);
     });
 
-    it('borne aux messages désignés', () => {
-        assert.deepEqual(toImapSearches(query('contenu:devis'), [12, 15, 16]), [{ uid: '12,15,16', body: 'devis' }]);
-        assert.deepEqual(toImapSearches(query('avec:pj'), [7]), [{ uid: '7' }]);
+    it('borne à une plage d’UID', () => {
+        assert.deepEqual(toImapSearches(query('contenu:devis'), { fromUid: 12, toUid: 16 }), [
+            { uid: '12:16', body: 'devis' }
+        ]);
+        assert.deepEqual(toImapSearches(query('avec:pj'), { fromUid: 7, toUid: 7 }), [{ uid: '7:7' }]);
     });
 });

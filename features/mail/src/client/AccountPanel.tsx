@@ -32,6 +32,10 @@ interface AccountPanelProps {
     onFolderNest: (folder: MailFolder, parent: MailFolder | null) => void;
     /** Un dossier de plus, à la racine de la boîte. */
     onAddFolder: () => void;
+    /** Combien de règles rangent dans chaque dossier. */
+    ruleCounts: ReadonlyMap<number, number>;
+    /** Toutes les règles de la boîte. */
+    onShowRules: () => void;
     /** Which slide shows — controlled by the host, which also sizes the column around it. */
     showList: boolean;
     onShowList: () => void;
@@ -66,6 +70,8 @@ export function AccountPanel({
     onFolderReorder,
     onFolderNest,
     onAddFolder,
+    ruleCounts,
+    onShowRules,
     showList,
     onShowList
 }: AccountPanelProps) {
@@ -128,20 +134,21 @@ export function AccountPanel({
                                         <FolderTree
                                             folders={folders}
                                             selectedId={selectedFolderId}
+                                            ruleCounts={ruleCounts}
                                             onSelect={onSelectFolder}
                                             onAction={onFolderAction}
                                             onReorder={onFolderReorder}
                                             onNest={onFolderNest}
                                             onDragStateChange={onDragStateChange}
                                         />
-                                        <Button
-                                            variant='ghost'
-                                            icon='plus'
-                                            className={styles.folderAdd}
-                                            onClick={onAddFolder}
-                                        >
-                                            Nouveau dossier
-                                        </Button>
+                                        <div className={styles.folderFooter}>
+                                            <Button variant='ghost' icon='plus' onClick={onAddFolder}>
+                                                Nouveau dossier
+                                            </Button>
+                                            <Button variant='ghost' icon='branch' onClick={onShowRules}>
+                                                Règles
+                                            </Button>
+                                        </div>
                                     </>
                                 )}
                             </div>

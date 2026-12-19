@@ -283,6 +283,12 @@ export interface MailSession {
      * à l'arrivée quand le serveur l'annonce (UIDPLUS), `null` sinon.
      */
     moveMessages(fromPath: string, uids: readonly number[], toPath: string): Promise<Map<number, number> | null>;
+    /** Les UID du dossier qui répondent à toutes les `searches` (`search.ts` les compose). */
+    searchUids(imapPath: string, searches: readonly SearchObject[]): Promise<number[]>;
+    /** Les enveloppes des `uids` qui existent encore dans le dossier. */
+    fetchEnvelopes(imapPath: string, uids: readonly number[]): Promise<RemoteEnvelope[]>;
+    /** Marque un lot comme lu, en un seul STORE. */
+    markSeen(imapPath: string, uids: readonly number[]): Promise<void>;
     deleteFolder(imapPath: string): Promise<void>;
 }
 
@@ -309,6 +315,14 @@ export async function withSession<T>(
             renameFolder: (imapPath, name) => renameFolderOn(client, imapPath, name),
             moveFolder: (imapPath, parentPath) => moveFolderOn(client, imapPath, parentPath),
             moveMessages: (fromPath, uids, toPath) => moveMessagesOn(client, fromPath, uids, toPath),
+            searchUids: async (imapPath, searches) =>
+                searches.length === 0 ? [] : onMailbox(client, imapPath, (client) => searchUidsOn(client, searches)),
+            fetchEnvelopes: async (imapPath, uids) =>
+                uids.length === 0 ? [] : onMailbox(client, imapPath, (client) => fetchEnvelopesOn(client, uids)),
+            markSeen: async (imapPath, uids) => {
+                if (uids.length === 0) return;
+                await onMailbox(client, imapPath, (client) => setFlagsOn(client, uids.join(','), { seen: true }));
+            },
             deleteFolder: async (imapPath) => {
                 await client.mailboxDelete(imapPath);
             }
@@ -718,6 +732,14 @@ export async function searchMessageUids(
     return withMailbox(auth, imapPath, (client) => searchUidsOn(client, searches));
 }
 
+async function fetchEnvelopesOn(client: ImapFlow, uids: readonly number[]): Promise<RemoteEnvelope[]> {
+    const messages: RemoteEnvelope[] = [];
+    for await (const msg of client.fetch(uids.join(','), FETCH_QUERY, { uid: true })) {
+        messages.push(mapFetchedMessage(msg));
+    }
+    return messages;
+}
+
 /** Envelopes for an explicit set of UIDs — the follow-up to a remote search, for hits absent from the cache. */
 export async function fetchEnvelopesByUids(
     credentials: MailCredentials,
@@ -727,13 +749,7 @@ export async function fetchEnvelopesByUids(
 ): Promise<RemoteEnvelope[]> {
     if (uids.length === 0) return [];
     const auth = await resolveAuth(credentials, onTokenRefreshed);
-    return withMailbox(auth, imapPath, async (client) => {
-        const messages: RemoteEnvelope[] = [];
-        for await (const msg of client.fetch(uids.join(','), FETCH_QUERY, { uid: true })) {
-            messages.push(mapFetchedMessage(msg));
-        }
-        return messages;
-    });
+    return withMailbox(auth, imapPath, (client) => fetchEnvelopesOn(client, uids));
 }
 
 /**
@@ -759,6 +775,17 @@ export async function fetchMessageRaw(
 
 export type FlagsPatch = { seen?: boolean; flagged?: boolean; answered?: boolean };
 
+/** Un STORE par sens sur la plage d'UID du dossier ouvert, quel que soit le nombre de messages. */
+async function setFlagsOn(client: ImapFlow, range: string, flags: FlagsPatch): Promise<void> {
+    const add: string[] = [];
+    const remove: string[] = [];
+    if (flags.seen !== undefined) (flags.seen ? add : remove).push('\\Seen');
+    if (flags.flagged !== undefined) (flags.flagged ? add : remove).push('\\Flagged');
+    if (flags.answered !== undefined) (flags.answered ? add : remove).push('\\Answered');
+    if (add.length > 0) await client.messageFlagsAdd(range, add, { uid: true });
+    if (remove.length > 0) await client.messageFlagsRemove(range, remove, { uid: true });
+}
+
 export async function setFlags(
     credentials: MailCredentials,
     imapPath: string,
@@ -783,15 +810,7 @@ export async function setFlagsMany(
     if (uids !== null && uids.length === 0) return;
     const range = uids === null ? '1:*' : uids.join(',');
     const auth = await resolveAuth(credentials, onTokenRefreshed);
-    await withMailbox(auth, imapPath, async (client) => {
-        const add: string[] = [];
-        const remove: string[] = [];
-        if (flags.seen !== undefined) (flags.seen ? add : remove).push('\\Seen');
-        if (flags.flagged !== undefined) (flags.flagged ? add : remove).push('\\Flagged');
-        if (flags.answered !== undefined) (flags.answered ? add : remove).push('\\Answered');
-        if (add.length > 0) await client.messageFlagsAdd(range, add, { uid: true });
-        if (remove.length > 0) await client.messageFlagsRemove(range, remove, { uid: true });
-    });
+    await withMailbox(auth, imapPath, (client) => setFlagsOn(client, range, flags));
 }
 
 export async function moveMessage(

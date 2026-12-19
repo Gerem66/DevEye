@@ -24,6 +24,9 @@ export const MAIL_FOLDER_NAME_MAX_LENGTH = 100;
 /** Le plafond d'une recherche, mots-clés compris (`query.ts`) : une aiguille, pas un document. */
 export const MAIL_SEARCH_QUERY_MAX_LENGTH = 256;
 
+/** Le plafond des règles d'une boîte : chaque relève de sa boîte de réception les passe toutes. */
+export const MAIL_RULES_MAX_PER_ACCOUNT = 100;
+
 /**
  * Plancher de la cadence de relève. Une relève ouvre une connexion IMAP par
  * dossier : sous ce seuil, une boîte un peu fournie passe son temps à se
@@ -214,6 +217,25 @@ export const mailFolderSchema = z.object({
 });
 export type MailFolder = z.infer<typeof mailFolderSchema>;
 
+/**
+ * Une règle de tri : les messages qui arrivent dans la boîte de réception et
+ * répondent à `query` partent dans `folderId`. Les règles d'une boîte se
+ * lisent dans l'ordre où elles ont été créées, la première qui correspond
+ * prend le message.
+ */
+export const mailRuleSchema = z.object({
+    id: z.number().int().positive(),
+    accountId: z.number().int().positive(),
+    /** `null` quand le dossier a quitté la boîte (supprimé ou renommé depuis un autre client) : la règle ne range plus rien. */
+    folderId: z.number().int().positive().nullable(),
+    /** La recherche, dans la syntaxe de `query.ts`. */
+    query: z.string(),
+    markRead: z.boolean(),
+    enabled: z.boolean(),
+    created: z.number().int().nonnegative()
+});
+export type MailRule = z.infer<typeof mailRuleSchema>;
+
 export const mailAddressSchema = z.object({
     name: z.string().nullable(),
     address: z.string()
@@ -387,12 +409,27 @@ export interface MailFolderRow {
     sort_order: number;
     /** IMAP UIDVALIDITY — a change invalidates every cached message in this folder. */
     uid_validity: number | null;
-    /** High-water mark: forward (incremental) sync fetches strictly after this. */
+    /**
+     * High-water mark: forward (incremental) sync fetches strictly after this.
+     * NULL tant que le dossier n'a jamais été relevé, 0 s'il l'a été et était vide.
+     */
     last_seen_uid: number | null;
     /** Low-water mark: backward (backfill) sync fetches strictly before this. NULL until the first sync/backfill sets it. */
     first_seen_uid: number | null;
     unread_count: number;
     total_count: number;
+}
+
+export interface MailRuleRow {
+    id: number;
+    account_id: number;
+    /** `null` une fois le dossier sorti du cache : la clé étrangère le vide. */
+    folder_id: number | null;
+    /** Encrypted (account's tier): the search, as typed. */
+    query_enc: string;
+    mark_read: number;
+    enabled: number;
+    created: number;
 }
 
 export interface MailMessageRow {

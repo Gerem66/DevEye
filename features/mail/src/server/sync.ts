@@ -36,6 +36,15 @@ export interface SyncFolderOutcome {
     removedCount: number;
 }
 
+export interface SyncFolderResult extends SyncFolderOutcome {
+    /**
+     * Les messages arrivés depuis la relève précédente : ce que les règles de
+     * tri regardent. Vide pour une première relève et pour une reconstruction,
+     * qui rapatrient ce qui était déjà là.
+     */
+    arrivals: RemoteEnvelope[];
+}
+
 /** Cache one folder's worth of fetched envelopes, for a forward sync, a backfill or a remote search. */
 export async function cacheEnvelopes(
     repo: MailRepo,
@@ -189,8 +198,12 @@ export async function syncOneFolder(
     folder: MailFolderRow,
     /** Message-level progress within this one folder. */
     onProgress?: (done: number, estimatedTotal: number) => void
-): Promise<SyncFolderOutcome> {
-    let sinceUid = folder.last_seen_uid;
+): Promise<SyncFolderResult> {
+    // Un repère à 0 est celui d'un dossier déjà relevé et trouvé vide : rien à
+    // reprendre après lui, le rapatriement reste celui d'une première relève,
+    // plafonné. Ce qu'il ramène est pourtant bien arrivé depuis.
+    let sinceUid = folder.last_seen_uid === 0 ? null : folder.last_seen_uid;
+    let seenBefore = folder.last_seen_uid !== null;
 
     // Fenêtre à réconcilier, lue avant tout fetch. Bornée par le plus haut UID
     // du cache et non par `last_seen_uid` : une recherche distante peut avoir
@@ -212,6 +225,7 @@ export async function syncOneFolder(
         // The mailbox was recreated: our cached UIDs no longer mean anything.
         await repo.messages.deleteByFolder(folder.id);
         sinceUid = null;
+        seenBefore = false;
         // Cache détruit : plus rien à réconcilier, ni ici ni au retour.
         window = [];
         result = await session.syncFolder({
@@ -256,7 +270,11 @@ export async function syncOneFolder(
     // ne le fait pas redescendre, sans quoi les UID que la réconciliation vient
     // de retirer rentreraient au tick suivant.
     const lastSeenUid =
-        result.messages.length > 0 ? Math.max(...result.messages.map((m) => m.uid)) : folder.last_seen_uid;
+        result.messages.length > 0
+            ? Math.max(...result.messages.map((m) => m.uid))
+            : seenBefore
+              ? folder.last_seen_uid
+              : 0;
     // `first_seen_uid` never moves on a normal incremental sync: it is only set
     // when unknown (a brand new folder, or a UIDVALIDITY reset that wiped the
     // cache). Une réconciliation qui a supprimé des lignes fait exception : elle
@@ -276,7 +294,12 @@ export async function syncOneFolder(
         totalCount: counts.total
     });
 
-    return { newCount: result.messages.length, changedCount, removedCount };
+    return {
+        newCount: result.messages.length,
+        changedCount,
+        removedCount,
+        arrivals: seenBefore ? result.messages : []
+    };
 }
 
 /** Combien de corps un appel de `mail.folderPrefetch` rapatrie : assez court pour une commande, le reste suit. */

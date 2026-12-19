@@ -43,6 +43,13 @@ import {
     mailSendFeature
 } from './messages';
 import type { MailRepo } from './repo';
+import {
+    mailRuleApplyFeature,
+    mailRuleCreateFeature,
+    mailRuleDeleteFeature,
+    mailRuleListFeature,
+    mailRuleUpdateFeature
+} from './rules';
 import { mailGetSettingsFeature, mailSetSettingsFeature } from './settings';
 
 /**
@@ -81,6 +88,11 @@ export const mailHandlers: readonly SdkFeatureDefinition<MailRepo, string, ZodTy
     mailMessageMoveFeature,
     mailMessageMoveManyFeature,
     mailMessageDeleteFeature,
+    mailRuleListFeature,
+    mailRuleCreateFeature,
+    mailRuleUpdateFeature,
+    mailRuleDeleteFeature,
+    mailRuleApplyFeature,
     mailAttachmentDownloadFeature,
     mailAttachmentScanFeature,
     mailSendFeature,

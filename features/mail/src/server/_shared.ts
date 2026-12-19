@@ -26,13 +26,16 @@ import { getAccountSyncStatus } from './syncStatus';
 
 export type Ctx = SdkFeatureContext<MailRepo>;
 
-/** La boîte d'un dossier ou d'un message, pour `access.item`. */
+/** La boîte d'un dossier, d'un message ou d'une règle, pour `access.item`. */
 export const accountOfFolder = async (ctx: Ctx, input: { folderId: number }) =>
     (await ctx.repo.folders.findById(input.folderId))?.account_id;
 export const accountOfMessage = async (ctx: Ctx, input: { messageId: number }) => {
     const message = await ctx.repo.messages.findById(input.messageId);
     return message ? (await ctx.repo.folders.findById(message.folder_id))?.account_id : undefined;
 };
+
+export const accountOfRule = async (ctx: Ctx, input: { ruleId: number }) =>
+    (await ctx.repo.rules.findById(input.ruleId))?.account_id;
 
 /** La lecture est implicite (le défaut du SDK) : seules les écritures déclarent leur niveau. */
 export const WRITE = { level: 'write' } as const;
@@ -266,6 +269,10 @@ export async function reencryptAccountTree(
             const envelope = await from.tryDecrypt(message.envelope_enc);
             if (envelope !== null) await repo.messages.updateEnvelopeEnc(message.id, await to.encrypt(envelope));
         }
+    }
+    for (const rule of await repo.rules.listByAccount(accountId)) {
+        const query = await from.tryDecrypt(rule.query_enc);
+        if (query !== null) await repo.rules.updateQueryEnc(accountId, rule.id, await to.encrypt(query));
     }
 }
 

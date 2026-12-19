@@ -25,7 +25,14 @@ export const manifest = {
      * ravive toutes : après une écriture d'un membre, et après chaque tour de
      * synchronisation qui a changé quelque chose.
      */
-    resources: ['mail.accountCount', 'mail.accountList', 'mail.folderList', 'mail.messageList', 'mail.getSettings'],
+    resources: [
+        'mail.accountCount',
+        'mail.accountList',
+        'mail.folderList',
+        'mail.messageList',
+        'mail.ruleList',
+        'mail.getSettings'
+    ],
     /** Ouvrir un message le marque lu : seuls les compteurs de dossiers sont à relire. */
     topics: [{ id: 'mailUnread', keys: ['mail.folderList'] }],
     /**

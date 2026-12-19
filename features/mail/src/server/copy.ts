@@ -58,7 +58,10 @@ export const mailTree: ItemTree = [
         ownerScope: 'SELECT id FROM mail_folders WHERE account_id = ?',
         sealed: ['envelope_enc'],
         cache: true
-    }
+    },
+    // Une règle désigne un dossier de sa boîte : elle suit un déplacement, et
+    // reste derrière une copie, qui n'emporte pas les dossiers.
+    { table: 'ft_mail_rules', idColumn: 'id', ownerColumn: 'account_id', sealed: ['query_enc'], cache: true }
 ];
 
 export const mailCopy: FeatureItemsCopy<MailRepo> = {
@@ -74,7 +77,8 @@ export const mailCopy: FeatureItemsCopy<MailRepo> = {
                 rows[0]?.auth_method === 'password'
                     ? 'Son mot de passe : la copie arrive à reconnecter, en le saisissant de nouveau'
                     : 'Sa connexion par le fournisseur : la copie arrive à reconnecter',
-                'Ses dossiers et messages déjà relevés : la copie les relèvera de nouveau'
+                'Ses dossiers et messages déjà relevés : la copie les relèvera de nouveau',
+                'Ses règles de tri : elles restent sur la boîte d’origine'
             ]
         };
     },

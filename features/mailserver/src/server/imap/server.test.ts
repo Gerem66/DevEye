@@ -201,6 +201,10 @@ describe('imapflow contre le serveur', () => {
             assert.deepEqual(await c.search({ uid, not: { or: [{ to: 'bob' }, { cc: 'bob' }] } }, { uid: true }), []);
             assert.deepEqual(await c.search({ uid, seen: false }, { uid: true }), [roof, pipes]);
             assert.deepEqual(await c.search({ uid, seen: true, ...anywhere('toiture') }, { uid: true }), [reminder]);
+            // Une plage, comme une règle de tri borne sa recherche aux arrivées d'une relève.
+            assert.deepEqual(await c.search({ uid: `${pipes}:${reminder}`, subject: 'toiture' }, { uid: true }), [
+                reminder
+            ]);
             // Les messages du harnais sont datés du 7 septembre 2026.
             const day = (iso: string) => new Date(`${iso}T00:00:00Z`);
             assert.deepEqual(

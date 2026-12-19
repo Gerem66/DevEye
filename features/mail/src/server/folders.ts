@@ -13,6 +13,7 @@ import {
 import type { MailAccountRow, MailFolderRow } from '../contracts/domain';
 import { defineSdkFeature, FeatureError, logFailure, type SdkCipher } from '@deveye/types/sdk/server';
 
+import { syncAndFile } from './filing';
 import type { MailRepo } from './repo';
 import {
     backfillFolder,
@@ -22,8 +23,7 @@ import {
     purgeStaleBodies,
     renameFolder,
     resetFolder,
-    syncAccountFolders,
-    syncOneFolder
+    syncAccountFolders
 } from './sync';
 import {
     accountCipher,
@@ -230,7 +230,9 @@ export const mailFolderDeleteFeature = defineSdkFeature<
         const cipher = await accountCipher(ctx, account);
         await sessionFor(ctx, account, cipher, async (session) => {
             await session.deleteFolder(folder.imap_path);
-            // La relecture le retire du cache, avec ses messages.
+            // Avant la relecture, qui retire le dossier du cache avec ses
+            // messages : ses règles y resteraient, sans dossier.
+            await ctx.repo.rules.deleteByFolder(account.id, folder.id);
             await syncAccountFolders(session, ctx.repo, cipher, account.id);
         });
         return { id: folder.id };
@@ -267,7 +269,7 @@ export const mailFolderSyncFeature = defineSdkFeature<
         await assertMailUnlocked(ctx, account.security_tier);
         const cipher = await accountCipher(ctx, account);
         const outcome = await sessionFor(ctx, account, cipher, (session) =>
-            syncOneFolder(session, ctx.repo, cipher, folder)
+            syncAndFile(session, ctx.repo, cipher, ctx.logger, folder)
         );
         return { ok: true, ...outcome };
     }
