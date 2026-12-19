@@ -10,19 +10,19 @@ import type { MailFolder } from '../contracts/domain';
 export const MOVE_TO_FOLDER_POPUP = 'popup-mail-move-to-folder';
 
 export interface MoveToFolderInput {
-    /** Combien de messages partent : le titre le dit. */
-    count: number;
+    title: string;
+    confirmLabel: string;
     folders: MailFolder[];
-    /** Le dossier où ils sont : il n'est pas proposé. */
-    fromFolderId: number;
+    /** Les dossiers qui ne sont pas une destination. */
+    excludeIds: number[];
 }
 
 /** Où ranger, ou `null` sur annulation. */
 export type MoveToFolderResult = Exclude<FolderChoice, null> | null;
 
-const DEFAULT_INPUT: MoveToFolderInput = { count: 0, folders: [], fromFolderId: 0 };
+const DEFAULT_INPUT: MoveToFolderInput = { title: '', confirmLabel: '', folders: [], excludeIds: [] };
 
-/** Le dossier où ranger les messages cochés : un de la boîte, ou un nouveau. */
+/** Où ranger des messages cochés, ou un dossier : un dossier de la boîte, ou un nouveau. */
 export function MoveToFolderPopup() {
     const [data, setData] = useState<MoveToFolderInput>(DEFAULT_INPUT);
     const [choice, setChoice] = useState<FolderChoice>(null);
@@ -38,7 +38,7 @@ export function MoveToFolderPopup() {
     return (
         <Popup<MoveToFolderInput | null>
             id={MOVE_TO_FOLDER_POPUP}
-            title={`Déplacer ${data.count} message${data.count > 1 ? 's' : ''}`}
+            title={data.title}
             width={440}
             onInputChange={(input) => {
                 setData(input ?? DEFAULT_INPUT);
@@ -49,7 +49,7 @@ export function MoveToFolderPopup() {
         >
             <FolderSelect
                 folders={data.folders}
-                excludeId={data.fromFolderId}
+                excludeIds={data.excludeIds}
                 value={choice}
                 onChange={setChoice}
                 autoFocus
@@ -59,7 +59,7 @@ export function MoveToFolderPopup() {
                     <DialogCancelButton>Annuler</DialogCancelButton>
                 </div>
                 <Button icon='move-to-right' onClick={confirm} disabled={!isFolderChoiceReady(choice)}>
-                    Déplacer
+                    {data.confirmLabel}
                 </Button>
             </div>
         </Popup>

@@ -15,8 +15,8 @@ export function isFolderChoiceReady(choice: FolderChoice): choice is Exclude<Fol
 
 interface FolderSelectProps {
     folders: readonly MailFolder[];
-    /** Le dossier à ne pas proposer : celui d'où l'on range. */
-    excludeId?: number | null;
+    /** Les dossiers à ne pas proposer : celui d'où l'on range, ceux qui ne peuvent pas recevoir. */
+    excludeIds?: readonly number[];
     value: FolderChoice;
     onChange: (value: FolderChoice) => void;
     id?: string;
@@ -30,10 +30,10 @@ const NEW = 'new';
  * ou un dossier neuf dont le nom se tape sur place. Rien n'est créé ici : l'hôte
  * le fait au moment d'agir.
  */
-export function FolderSelect({ folders, excludeId = null, value, onChange, id, autoFocus }: FolderSelectProps) {
+export function FolderSelect({ folders, excludeIds = [], value, onChange, id, autoFocus }: FolderSelectProps) {
     const options: SearchSelectOption[] = [
         ...depthFirstIds(buildFolderTree(folders))
-            .filter((folderId) => folderId !== excludeId)
+            .filter((folderId) => !excludeIds.includes(folderId))
             .map((folderId) => ({
                 value: String(folderId),
                 label: folderPathLabel(folders, folderId),

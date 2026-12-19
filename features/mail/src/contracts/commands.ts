@@ -218,13 +218,6 @@ export const mailFolderMove = {
     output: z.object({ folder: mailFolderSchema })
 };
 
-/** `ids` est l'ordre complet des dossiers du compte, en profondeur : les frères s'y lisent dans leur ordre. */
-export const mailFolderReorder = {
-    command: 'mail.folderReorder' as const,
-    input: z.object({ accountId, ids: z.array(folderId).min(1) }),
-    output: z.object({ ids: z.array(folderId) })
-};
-
 /**
  * Force a refresh now instead of waiting for the next background tick (or for
  * guarded accounts, which are never background-synced). Incrémentale : elle
@@ -531,7 +524,6 @@ export const mailCommands = [
     mailFolderRename,
     mailFolderDelete,
     mailFolderMove,
-    mailFolderReorder,
     mailFolderSync,
     mailFolderPrefetch,
     mailFolderBackfill,

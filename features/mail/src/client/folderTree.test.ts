@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { MailFolder } from '../contracts/domain';
-import { buildFolderTree, canNest, depthFirstIds, folderPathLabel, reorderSiblings, siblingIds } from './folderTree';
+import { buildFolderTree, canNest, depthFirstIds, folderPathLabel } from './folderTree';
 
 function folder(id: number, parentId: number | null, over: Partial<MailFolder> = {}): MailFolder {
     return {
@@ -43,19 +43,6 @@ describe('buildFolderTree', () => {
     it('ne perd aucun dossier quand les parents bouclent', () => {
         const ids = depthFirstIds(buildFolderTree([folder(1, 2), folder(2, 1), folder(3, 1)]));
         assert.deepEqual([...ids].sort(), [1, 2, 3]);
-    });
-});
-
-describe('siblingIds / reorderSiblings', () => {
-    it('donne les frères d’un dossier, lui compris', () => {
-        assert.deepEqual(siblingIds(FOLDERS, 4), [3, 4]);
-        assert.deepEqual(siblingIds(FOLDERS, 6), [1, 2, 6]);
-        assert.deepEqual(siblingIds(FOLDERS, 99), []);
-    });
-
-    it('réordonne un groupe sans toucher aux autres, chaque dossier gardant les siens', () => {
-        assert.deepEqual(reorderSiblings(FOLDERS, [4, 3]), [1, 2, 4, 3, 5, 6]);
-        assert.deepEqual(reorderSiblings(FOLDERS, [6, 1, 2]), [6, 1, 2, 3, 5, 4]);
     });
 });
 

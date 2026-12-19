@@ -221,7 +221,6 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
             findByImapPath: unused,
             upsert: unused,
             updateCounts: unused,
-            reorder: unused,
             updateNameEnc: unused,
             setPath: unused,
             setParent: unused,

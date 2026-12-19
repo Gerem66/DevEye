@@ -114,7 +114,6 @@ function fakeFolders(): FakeFolders {
             return row;
         },
         updateCounts: unused,
-        reorder: unused,
         updateNameEnc: unused,
         async setPath(accountId, id, imapPath) {
             const row = rows.find((f) => f.id === id && f.account_id === accountId);

@@ -16,7 +16,7 @@ interface AccountPanelProps {
     onSelect: (account: MailAccount) => void;
     onToggle: (account: MailAccount) => void;
     onReorder: (ids: number[]) => void;
-    /** Une carte ou un dossier est en cours de glissé : l'hôte suspend ses relectures. */
+    /** Une carte est en cours de glissé : l'hôte suspend ses relectures. */
     onDragStateChange: (dragging: boolean) => void;
     onAdd: () => void;
     folders: MailFolder[];
@@ -26,10 +26,6 @@ interface AccountPanelProps {
     onSelectFolder: (folder: MailFolder) => void;
     /** Un geste du menu ⋯ d'un dossier. */
     onFolderAction: (folder: MailFolder, action: FolderAction) => void;
-    /** L'ordre complet des dossiers après un glissé entre frères. */
-    onFolderReorder: (ids: number[]) => void;
-    /** Ranger un dossier dans un autre, ou le sortir à la racine (`null`). */
-    onFolderNest: (folder: MailFolder, parent: MailFolder | null) => void;
     /** Un dossier de plus, à la racine de la boîte. */
     onAddFolder: () => void;
     /** Combien de règles rangent dans chaque dossier. */
@@ -67,8 +63,6 @@ export function AccountPanel({
     selectedFolderId,
     onSelectFolder,
     onFolderAction,
-    onFolderReorder,
-    onFolderNest,
     onAddFolder,
     ruleCounts,
     onShowRules,
@@ -137,9 +131,6 @@ export function AccountPanel({
                                             ruleCounts={ruleCounts}
                                             onSelect={onSelectFolder}
                                             onAction={onFolderAction}
-                                            onReorder={onFolderReorder}
-                                            onNest={onFolderNest}
-                                            onDragStateChange={onDragStateChange}
                                         />
                                         <div className={styles.folderFooter}>
                                             <Button variant='ghost' icon='plus' onClick={onAddFolder}>

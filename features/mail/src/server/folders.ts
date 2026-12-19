@@ -6,7 +6,6 @@ import {
     mailFolderMove,
     mailFolderPrefetch,
     mailFolderRename,
-    mailFolderReorder,
     mailFolderReset,
     mailFolderSync
 } from '../contracts/commands';
@@ -236,22 +235,6 @@ export const mailFolderDeleteFeature = defineSdkFeature<
             await syncAccountFolders(session, ctx.repo, cipher, account.id);
         });
         return { id: folder.id };
-    }
-});
-
-export const mailFolderReorderFeature = defineSdkFeature<
-    MailRepo,
-    typeof mailFolderReorder.command,
-    typeof mailFolderReorder.input,
-    typeof mailFolderReorder.output
->({
-    ...mailFolderReorder,
-    access: { ...WRITE, item: 'accountId' },
-    mutates: true,
-    handler: async (ctx, input) => {
-        await loadAccount(ctx, input.accountId, 'write');
-        await ctx.repo.folders.reorder(input.accountId, input.ids);
-        return { ids: input.ids };
     }
 });
 

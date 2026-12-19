@@ -25,6 +25,7 @@ import AccountPopup, { ACCOUNT_POPUP, type AccountPopupResult } from './AccountP
 import EmptyState from './EmptyState';
 import FolderNamePopup, { FOLDER_NAME_POPUP, type FolderNameInput, type FolderNameResult } from './FolderNamePopup';
 import type { FolderAction } from './FolderTree';
+import { canNest } from './folderTree';
 import { mailViewState } from './viewState';
 import ComposePopup, { COMPOSE_POPUP, type ComposeInput } from './ComposePopup';
 import ConfirmPopup, { MAIL_CONFIRM_POPUP } from './ConfirmPopup';
@@ -111,15 +112,8 @@ export default function Mail(_props: FeatureViewProps) {
     const [accountsLoading, setAccountsLoading] = useState(true);
     const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
     const [busyAccounts, setBusyAccounts] = useState<ReadonlySet<number>>(new Set());
-    /** Une carte ou un dossier est en cours de glissé : aucune relecture ne doit les remanier dessous. */
+    /** Une carte de boîte est en cours de glissé : la relecture périodique ne doit pas la remanier dessous. */
     const draggingRef = useRef(false);
-    /**
-     * Les gestes d'ordre et de rangement des dossiers : `seq` les compte,
-     * `pending` dit ceux dont le serveur n'a pas répondu. Une relecture partie
-     * avant l'un d'eux rendrait l'arbre d'avant et déferait ce que l'écran
-     * vient de poser : elle se tait, celle qui suit le geste fait foi.
-     */
-    const folderEditsRef = useRef({ seq: 0, pending: 0 });
     const selectedAccountIdRef = useRef<number | null>(null);
     /**
      * Boîte ouverte en pause d'offre : ce qui partirait seul vers IMAP (relève à
@@ -405,14 +399,10 @@ export default function Mail(_props: FeatureViewProps) {
      */
     const refreshFolders = useCallback(async () => {
         const accountId = selectedAccountIdRef.current;
-        // Pendant un glissé, l'arbre ne doit pas se refaire sous le pointeur :
-        // la fin du geste relit.
-        if (accountId === null || draggingRef.current) return;
-        const { seq } = folderEditsRef.current;
+        if (accountId === null) return;
         try {
             const res = await api.send('mail.folderList', { accountId });
             if (selectedAccountIdRef.current !== accountId) return;
-            if (folderEditsRef.current.seq !== seq || folderEditsRef.current.pending > 0) return;
             setFolders(res.folders);
         } catch {
             // On garde l'arborescence affichée : elle reste vraie à un tick près.
@@ -766,6 +756,15 @@ export default function Mail(_props: FeatureViewProps) {
         }
     }
 
+    /** Le dossier qu'un choix désigne, créé à la racine de la boîte s'il est nouveau. */
+    async function folderOfChoice(accountId: number, choice: NonNullable<MoveToFolderResult>): Promise<number> {
+        if (choice.kind === 'folder') return choice.folderId;
+        const res = await withSecrecy(() =>
+            api.send('mail.folderCreate', { accountId, parentId: null, name: choice.name.trim() })
+        );
+        return res.folder.id;
+    }
+
     /**
      * Les lignes cochées, rangées dans un dossier choisi ou créé pour
      * l'occasion. Elles quittent la liste tout de suite ; sur refus, la tête
@@ -776,18 +775,16 @@ export default function Mail(_props: FeatureViewProps) {
         const accountId = selectedAccountIdRef.current;
         if (folderId === null || accountId === null || checkedIds.size === 0) return;
         const ids = checkedIds;
-        const input: MoveToFolderInput = { count: ids.size, folders, fromFolderId: folderId };
+        const input: MoveToFolderInput = {
+            title: `Déplacer ${ids.size} message${ids.size > 1 ? 's' : ''}`,
+            confirmLabel: 'Déplacer',
+            folders,
+            excludeIds: [folderId]
+        };
         const choice = await OpenPopup<MoveToFolderResult>(MOVE_TO_FOLDER_POPUP, input);
         if (!choice) return;
         try {
-            const toFolderId =
-                choice.kind === 'folder'
-                    ? choice.folderId
-                    : (
-                          await withSecrecy(() =>
-                              api.send('mail.folderCreate', { accountId, parentId: null, name: choice.name.trim() })
-                          )
-                      ).folder.id;
+            const toFolderId = await folderOfChoice(accountId, choice);
             dropMessages(ids);
             setCheckedIds(new Set());
             const all = [...ids];
@@ -878,41 +875,33 @@ export default function Mail(_props: FeatureViewProps) {
         }
     }
 
-    /** Un geste sur les dossiers, puis l'arbre relu une fois que le serveur a répondu au dernier en cours. */
-    async function editFolders(send: () => Promise<unknown>, failure: string): Promise<void> {
-        const edits = folderEditsRef.current;
-        edits.seq++;
-        edits.pending++;
+    /**
+     * Un dossier rangé sur le serveur de mail : sous celui que `parent`
+     * désigne, créé pour l'occasion s'il est nouveau, ou à la racine (`null`).
+     */
+    async function nestFolder(folder: MailFolder, parent: NonNullable<MoveToFolderResult> | null): Promise<void> {
+        const accountId = selectedAccountIdRef.current;
+        if (accountId === null) return;
         try {
-            await send();
+            const parentId = parent === null ? null : await folderOfChoice(accountId, parent);
+            await withSecrecy(() => api.send('mail.folderMove', { folderId: folder.id, parentId }));
         } catch (e) {
-            setError(errorNote(e, failure));
-        } finally {
-            edits.pending--;
+            setError(errorNote(e, 'Ce dossier n’a pas pu être rangé.'));
         }
+        // Même sur refus : le dossier d'accueil a pu être créé.
         await refreshFolders();
     }
 
-    /** L'ordre d'affichage, propre à DevEye : posé tout de suite, l'arbre relu fait foi si le serveur refuse. */
-    function reorderFolders(ids: number[]): void {
-        const accountId = selectedAccountIdRef.current;
-        if (accountId === null) return;
-        setFolders((prev) => {
-            const byId = new Map(prev.map((f) => [f.id, f]));
-            return ids.flatMap((id) => byId.get(id) ?? []);
-        });
-        void editFolders(
-            () => api.send('mail.folderReorder', { accountId, ids }),
-            'Réorganisation des dossiers impossible.'
-        );
-    }
-
-    /** Un dossier rangé dans un autre, ou sorti à la racine, sur le serveur de mail. */
-    function nestFolder(folder: MailFolder, parent: MailFolder | null): void {
-        void editFolders(
-            () => withSecrecy(() => api.send('mail.folderMove', { folderId: folder.id, parentId: parent?.id ?? null })),
-            'Ce dossier n’a pas pu être rangé.'
-        );
+    /** Où ranger `folder` : ni lui-même, ni l'un des siens, ni le dossier où il est déjà. */
+    async function moveFolder(folder: MailFolder): Promise<void> {
+        const input: MoveToFolderInput = {
+            title: `Ranger « ${folder.name} »`,
+            confirmLabel: 'Ranger',
+            folders,
+            excludeIds: folders.filter((f) => !canNest(folders, folder.id, f.id)).map((f) => f.id)
+        };
+        const choice = await OpenPopup<MoveToFolderResult>(MOVE_TO_FOLDER_POPUP, input);
+        if (choice) await nestFolder(folder, choice);
     }
 
     /** Range tout de suite ce qui correspond à `rule` dans `from` : une opération, qui se réduit. */
@@ -1040,6 +1029,12 @@ export default function Mail(_props: FeatureViewProps) {
             case 'rules':
                 // Les règles trient la boîte de réception : la sienne est la liste entière.
                 void showRules(folder.specialUse === 'inbox' ? null : folder.id);
+                return;
+            case 'move':
+                void moveFolder(folder);
+                return;
+            case 'moveToRoot':
+                void nestFolder(folder, null);
                 return;
             case 'rename':
                 void renameFolder(folder);
@@ -1499,7 +1494,6 @@ export default function Mail(_props: FeatureViewProps) {
                             onReorder={handleAccountReorder}
                             onDragStateChange={(active) => {
                                 draggingRef.current = active;
-                                if (!active) void refreshFolders();
                             }}
                             onAdd={() => void openAccountForm(null)}
                             folders={folders}
@@ -1510,8 +1504,6 @@ export default function Mail(_props: FeatureViewProps) {
                                 setMobileView('messages');
                             }}
                             onFolderAction={handleFolderAction}
-                            onFolderReorder={reorderFolders}
-                            onFolderNest={nestFolder}
                             onAddFolder={() => void createFolder(null)}
                             ruleCounts={ruleCountByFolder}
                             onShowRules={() => void showRules(null)}

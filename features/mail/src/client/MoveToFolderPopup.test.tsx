@@ -25,7 +25,12 @@ function folder(id: number, name: string): MailFolder {
     };
 }
 
-const INPUT: MoveToFolderInput = { count: 2, folders: [folder(1, 'Réception'), folder(2, 'Clients')], fromFolderId: 1 };
+const INPUT: MoveToFolderInput = {
+    title: 'Déplacer 2 messages',
+    confirmLabel: 'Déplacer',
+    folders: [folder(1, 'Réception'), folder(2, 'Clients')],
+    excludeIds: [1]
+};
 
 function open(input: MoveToFolderInput = INPUT): Promise<MoveToFolderResult> {
     render(<MoveToFolderPopup />);
@@ -40,7 +45,7 @@ test('ne laisse déplacer qu’une fois un dossier choisi, et rend ce choix', as
     assert.ok(confirm.disabled);
 
     await user.click(screen.getByRole('button', { name: /^Dossier/ }));
-    // Le dossier où les messages sont déjà n'est pas une destination.
+    // Un dossier écarté n'est pas une destination.
     assert.ok(!screen.queryByRole('option', { name: 'Réception' }));
     await user.click(screen.getByRole('option', { name: 'Clients' }));
     assert.ok(!confirm.disabled);
@@ -49,9 +54,9 @@ test('ne laisse déplacer qu’une fois un dossier choisi, et rend ce choix', as
 });
 
 test('un nouveau dossier attend son nom', async () => {
-    const result = open({ ...INPUT, count: 1 });
+    const result = open();
     const user = userEvent.setup();
-    assert.ok(await screen.findByText('Déplacer 1 message'));
+    assert.ok(await screen.findByText('Déplacer 2 messages'));
     await user.click(screen.getByRole('button', { name: /^Dossier/ }));
     await user.click(screen.getByRole('option', { name: 'Nouveau dossier…' }));
     const confirm = screen.getByRole<HTMLButtonElement>('button', { name: 'Déplacer' });

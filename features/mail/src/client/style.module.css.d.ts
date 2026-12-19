@@ -46,15 +46,11 @@ declare const styles: {
     readonly fieldHint: string;
     readonly fillRow: string;
     readonly folderChildren: string;
-    readonly folderDropBar: string;
     readonly folderFooter: string;
-    readonly folderGrip: string;
     readonly folderItem: string;
-    readonly folderItemDragging: string;
     readonly folderMenu: string;
     readonly folderName: string;
     readonly folderNode: string;
-    readonly folderRootDrop: string;
     readonly folderRow: string;
     readonly folderRowSelected: string;
     readonly folderRuleMark: string;

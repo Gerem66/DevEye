@@ -196,7 +196,6 @@ function fakeRepo(accountRows: MailAccountRow[], projections: Record<number, num
             findByImapPath: unused,
             upsert: unused,
             updateCounts: unused,
-            reorder: unused,
             updateNameEnc: unused,
             setPath: unused,
             setParent: unused,

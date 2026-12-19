@@ -146,7 +146,7 @@ réglages (Contenu à l'échelle de la feature ; Général, Contenu,
 Synchronisation, Avancé et Chiffrement à celle d'un compte, Partage et
 Permissions venant de la coquille), et les commandes.
 
-`src/contracts/{domain,commands}.ts` : les schémas, et les quarante et une
+`src/contracts/{domain,commands}.ts` : les schémas, et les quarante
 commandes sous le préfixe `mail.` ; `src/contracts/query.ts` : la syntaxe de
 la recherche (§9), lue par l'écran comme par le serveur. `@deveye/types` ne garde que l'identité de
 la feature et les deux contrats de couplage (`MAIL_TRANSPORT_PROVIDER`,
@@ -173,7 +173,7 @@ Côté serveur (`src/server/`) :
   sélection ou sur tout un dossier, en un STORE, et `mail.messageMoveMany` :
   une sélection rangée dans un autre dossier, en un MOVE), `rules.ts` (les
   règles de tri, §10), `settings.ts`, agrégés par
-  `handlers.ts` : les quarante et une commandes ;
+  `handlers.ts` : les quarante commandes ;
 - `filing.ts` : ce qui range des messages. Le cache après un déplacement fait
   sur le serveur de mail (`moveCached` : un message dont le serveur dit l'UID
   d'arrivée garde sa ligne, donc son corps en cache ; les autres reviennent
@@ -238,14 +238,15 @@ Côté client (`src/client/`) :
   `settingsTabApplies` pour ces seuls comptes, et la section « Serveur mail »
   de l'onglet Général qui y mène ;
 - l'arbre des dossiers (`FolderTree` sur `folderTree.ts` : sous-dossiers
-  décalés et repliables, glisser-déposer par la poignée, et le menu ⋯ de chaque
-  dossier : tout marquer lu, sous-dossier, mettre à la racine, renommer,
-  supprimer ; `FolderNamePopup`), la recherche (son champ dans `Mail.tsx`,
+  décalés et repliables, et le menu ⋯ de chaque dossier : tout marquer lu,
+  sous-dossier, ranger dans un autre, mettre à la racine, renommer, supprimer ;
+  `FolderNamePopup`), la recherche (son champ dans `Mail.tsx`,
   `SearchToolbar` pour les filtres à portée de clic, `searchHelp` pour l'aide
   du bouton « i »), les
   messages (`MessageList`, dont la case de chaque ligne pour un geste en masse :
   marquer, ou déplacer par `MoveToFolderPopup` et son `FolderSelect`, qui
-  propose les dossiers par leur chemin et un dossier neuf à nommer sur place ;
+  propose les dossiers par leur chemin et un dossier neuf à nommer sur place,
+  et qui sert aussi à ranger un dossier ;
   `MessagePane`, `MessagePopup`, `MessageInfoPopup`, `ImageSourcesPopup`,
   `ComposePopup`, `ConfirmPopup`), les règles (`RulePopup`, le formulaire
   d'une règle, qui enregistre lui-même ; `RulesPopup`, celles de la boîte par
@@ -487,12 +488,6 @@ account.security_tier)` sur un compte projeté le lirait sous la clé d'ici,
   déplacement d'espace rescelle `query_enc`), dans `reencryptAccountTree`
   (un changement de palier aussi), dans `accountExport.ts` (le boot refuse une
   table non déclarée) et dans `uninstall.sql`.
-- **Glisser un dossier fait deux choses, que l'écran sépare.** La barre entre
-  deux frères ne change que l'ordre d'affichage (`mail.folderReorder`, propre
-  à DevEye). Changer de parent, c'est déposer SUR un dossier, ou sur la bande
-  « Sortir à la racine » (`mail.folderMove`, un vrai renommage IMAP). Un
-  interstice ne change jamais de parent : un geste d'ordre ne doit rien
-  déplacer sur le serveur.
 - **Un écran de consentement Google en « Testing » donne des jetons de
   rafraîchissement de 7 jours.** La boîte redemande alors une reconnexion
   chaque semaine sans que rien soit cassé. L'écran doit passer « In

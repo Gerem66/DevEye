@@ -122,7 +122,6 @@ export interface MailFoldersRepo {
             totalCount: number;
         }
     ): Promise<void>;
-    reorder(accountId: number, ids: number[]): Promise<void>;
     /** Re-key a folder's encrypted name, for a tier switch. */
     updateNameEnc(id: number, nameEnc: string): Promise<void>;
     /** Le chemin d'un dossier que le serveur vient de déplacer, lui ou son parent : son cache reste. */
@@ -502,15 +501,6 @@ function foldersRepo(q: SdkQueryable): MailFoldersRepo {
                  WHERE id = ?`,
                 [uidValidity, lastSeenUid, firstSeenUid, unreadCount, totalCount, id]
             );
-        },
-        async reorder(accountId, ids) {
-            for (let i = 0; i < ids.length; i++) {
-                await q.execute('UPDATE mail_folders SET sort_order = ? WHERE id = ? AND account_id = ?', [
-                    i,
-                    ids[i],
-                    accountId
-                ]);
-            }
         },
         async updateNameEnc(id, nameEnc) {
             await q.execute('UPDATE mail_folders SET name_enc = ? WHERE id = ?', [nameEnc, id]);

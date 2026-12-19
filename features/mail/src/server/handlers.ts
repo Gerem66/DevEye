@@ -25,7 +25,6 @@ import {
     mailFolderMoveFeature,
     mailFolderPrefetchFeature,
     mailFolderRenameFeature,
-    mailFolderReorderFeature,
     mailFolderResetFeature,
     mailFolderSyncFeature
 } from './folders';
@@ -75,7 +74,6 @@ export const mailHandlers: readonly SdkFeatureDefinition<MailRepo, string, ZodTy
     mailFolderRenameFeature,
     mailFolderDeleteFeature,
     mailFolderMoveFeature,
-    mailFolderReorderFeature,
     mailFolderSyncFeature,
     mailFolderPrefetchFeature,
     mailFolderBackfillFeature,

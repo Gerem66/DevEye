@@ -30,7 +30,7 @@ function mount(): FolderChoice[] {
         return (
             <FolderSelect
                 folders={FOLDERS}
-                excludeId={1}
+                excludeIds={[1]}
                 value={choice}
                 onChange={(next) => {
                     choices.push(next);

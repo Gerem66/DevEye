@@ -6,11 +6,7 @@ import userEvent from '@testing-library/user-event';
 import type { MailFolder } from '../contracts/domain';
 import { FolderTree } from './FolderTree';
 
-/**
- * L'arbre sans le geste de glisser, que jsdom ne sait pas situer : ce qu'il
- * montre et replie, et ce que le menu d'un dossier offre selon sa place et son
- * rôle. Le geste lui-même se décide dans `folderTree.ts`, testé à part.
- */
+/** Ce que l'arbre montre et replie, et ce que le menu d'un dossier offre selon sa place et son rôle. */
 
 function folder(id: number, name: string, parentId: number | null, over: Partial<MailFolder> = {}): MailFolder {
     return {
@@ -41,9 +37,6 @@ function mount(ruleCounts: ReadonlyMap<number, number> = new Map()) {
             ruleCounts={ruleCounts}
             onSelect={(f) => calls.push(`select:${f.id}`)}
             onAction={(f, action) => calls.push(`${action}:${f.id}`)}
-            onReorder={(ids) => calls.push(`reorder:${ids.join(',')}`)}
-            onNest={(f, parent) => calls.push(`nest:${f.id}:${parent?.id ?? 'racine'}`)}
-            onDragStateChange={() => {}}
         />
     );
     return calls;
@@ -84,6 +77,7 @@ test('le menu n’offre que ce que le serveur de mail accepterait', async () => 
         'Tout marquer comme lu',
         'Nouveau sous-dossier',
         'Règles',
+        'Ranger dans…',
         'Renommer',
         'Supprimer'
     ]);
@@ -91,18 +85,21 @@ test('le menu n’offre que ce que le serveur de mail accepterait', async () => 
         'Tout marquer comme lu',
         'Nouveau sous-dossier',
         'Règles',
+        'Ranger dans…',
         'Mettre à la racine',
         'Renommer',
         'Supprimer'
     ]);
 });
 
-test('« Mettre à la racine » sort le sous-dossier, sans glisser', async () => {
+test('un dossier ordinaire se range ailleurs, ou sort à la racine, depuis son menu', async () => {
     const calls = mount();
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Actions sur « Dupont »' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Ranger dans…' }));
+    await user.click(screen.getByRole('button', { name: 'Actions sur « Dupont »' }));
     await user.click(screen.getByRole('menuitem', { name: 'Mettre à la racine' }));
-    assert.deepEqual(calls, ['nest:3:racine']);
+    assert.deepEqual(calls, ['move:3', 'moveToRoot:3']);
 });
 
 test('un dossier où des règles rangent le montre, et son menu les compte', async () => {

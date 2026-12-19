@@ -37,39 +37,9 @@ function isWithin(folders: readonly MailFolder[], id: number, ancestorId: number
     return false;
 }
 
-/** Les identifiants en profondeur, chaque dossier suivi des siens : l'ordre que `mail.folderReorder` attend. */
+/** Les identifiants en profondeur, chaque dossier suivi des siens. */
 export function depthFirstIds(nodes: readonly FolderNode[]): number[] {
     return nodes.flatMap((node) => [node.folder.id, ...depthFirstIds(node.children)]);
-}
-
-/** Le groupe de frères qui contient `id`, dans l'arbre. */
-function siblingsOf(nodes: FolderNode[], id: number): FolderNode[] | null {
-    if (nodes.some((node) => node.folder.id === id)) return nodes;
-    for (const node of nodes) {
-        const found = siblingsOf(node.children, id);
-        if (found) return found;
-    }
-    return null;
-}
-
-/** Les frères de `id`, lui compris, dans l'ordre affiché. */
-export function siblingIds(folders: readonly MailFolder[], id: number): number[] {
-    return (siblingsOf(buildFolderTree(folders), id) ?? []).map((node) => node.folder.id);
-}
-
-/**
- * L'ordre complet des dossiers une fois un groupe de frères rangé comme
- * `siblings`. Les autres groupes ne bougent pas, et chaque dossier garde les
- * siens derrière lui.
- */
-export function reorderSiblings(folders: readonly MailFolder[], siblings: readonly number[]): number[] {
-    const tree = buildFolderTree(folders);
-    const group = siblings.length > 0 ? siblingsOf(tree, siblings[0]) : null;
-    if (group) {
-        const rank = new Map(siblings.map((id, index) => [id, index]));
-        group.sort((a, b) => (rank.get(a.folder.id) ?? 0) - (rank.get(b.folder.id) ?? 0));
-    }
-    return depthFirstIds(tree);
 }
 
 /**

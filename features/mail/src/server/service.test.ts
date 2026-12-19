@@ -177,7 +177,6 @@ function fakeRepo(accountRows: MailAccountRow[], projections: Record<number, num
                 row.unread_count = input.unreadCount;
                 row.total_count = input.totalCount;
             },
-            reorder: unused,
             updateNameEnc: unused,
             setPath: unused,
             setParent: unused,

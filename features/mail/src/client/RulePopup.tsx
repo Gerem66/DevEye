@@ -226,7 +226,7 @@ export function RulePopup() {
                 <FolderSelect
                     id='mail-rule-folder'
                     folders={folders}
-                    excludeId={inboxId}
+                    excludeIds={inboxId === null ? [] : [inboxId]}
                     value={choice}
                     onChange={setChoice}
                 />

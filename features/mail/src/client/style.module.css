@@ -1908,35 +1908,6 @@
     padding-left: calc(var(--folder-depth, 0) * 14px);
     border-radius: var(--radius-sm);
 }
-.folderItemDragging {
-    opacity: 0.45;
-}
-/* La cible d'un rangement : le dossier survolé pendant un glissé, ou la bande
-   de sortie. Un anneau `inset`, pour rester dans la boîte de la ligne. */
-.folderItem[data-drop-over],
-.folderRootDrop[data-drop-over] {
-    background: var(--accent-bg);
-    box-shadow: inset 0 0 0 1px var(--accent);
-}
-/* Saisie pour glisser : cachée hors survol, et seule à renoncer au défilement
-   tactile, pour que le reste de la ligne fasse encore défiler la liste. */
-.folderGrip {
-    flex-shrink: 0;
-    width: 14px;
-    font-size: 0.75rem;
-    color: var(--text-muted);
-    cursor: grab;
-    touch-action: none;
-    opacity: 0;
-    transition: opacity var(--transition-fast);
-}
-.folderItem:hover .folderGrip,
-.folderItem:focus-within .folderGrip {
-    opacity: 1;
-}
-.folderGrip:active {
-    cursor: grabbing;
-}
 /* La même largeur avec ou sans chevron : les noms restent alignés. */
 .folderToggle {
     display: flex;
@@ -1956,29 +1927,6 @@ button.folderToggle {
 }
 button.folderToggle:hover {
     color: var(--text-primary);
-}
-.folderDropBar {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 0;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--accent);
-    box-shadow: 0 0 6px var(--accent-glow);
-    opacity: 0;
-    pointer-events: none;
-}
-.folderRootDrop {
-    position: sticky;
-    bottom: 0;
-    padding: var(--space-sm);
-    border: 1px dashed var(--glass-border-strong);
-    border-radius: var(--radius-sm);
-    background: var(--surface-subtle);
-    color: var(--text-secondary);
-    font-size: 0.8rem;
-    text-align: center;
 }
 .folderItem .folderRow {
     flex: 1 1 auto;
@@ -2025,7 +1973,6 @@ button.folderToggle:hover {
 }
 @media (hover: none) {
     .folderMenu,
-    .folderGrip,
     .messageRowCheck {
         opacity: 1;
     }
