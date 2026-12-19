@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { afterEach, describe, it, mock } from 'node:test';
+import { once } from 'node:events';
+import net from 'node:net';
+import { after, afterEach, before, describe, it, mock } from 'node:test';
 
-import type { FetchMessageObject } from 'imapflow';
+import { ImapFlow, type FetchMessageObject } from 'imapflow';
 
 import type { MailOAuthCredentials } from './client';
 
@@ -17,7 +19,7 @@ import type { MailOAuthCredentials } from './client';
 
 process.env.OAUTH_GOOGLE_CLIENT_ID = 'google-client';
 process.env.OAUTH_GOOGLE_CLIENT_SECRET = 'google-secret';
-const { resolveAuth, MailReauthRequiredError, mapFetchedMessage } = await import('./client');
+const { resolveAuth, MailReauthRequiredError, mapFetchedMessage, overConnection } = await import('./client');
 const { OAuthTokenError } = await import('./oauth');
 
 /** Une boîte Google dont le jeton d'accès est déjà hors délai. */
@@ -114,5 +116,81 @@ describe('mapFetchedMessage : la date d’un message', () => {
     it('un en-tête Date lisible reste la date du message', () => {
         const msg = fetched(new Date('2026-10-01T12:00:00Z'), new Date('2026-10-03T08:00:00Z'));
         assert.equal(mapFetchedMessage(msg).date, Date.parse('2026-10-01T12:00:00Z') / 1000);
+    });
+});
+
+/**
+ * Un serveur qui accepte la connexion puis ne répond plus à rien. imapflow
+ * émet alors `error` hors de toute promesse : sans écouteur, ces tests ne
+ * voient pas un rejet, ils voient une exception non rattrapée.
+ */
+describe('overConnection : un serveur qui se tait une fois connecté', () => {
+    const sockets = new Set<net.Socket>();
+    const server = net.createServer((socket) => {
+        sockets.add(socket);
+        socket.on('error', () => {});
+        socket.write('* OK [CAPABILITY IMAP4rev1] ready\r\n');
+        socket.on('data', (chunk: Buffer) => {
+            for (const line of chunk.toString().split('\r\n')) {
+                // Ce qu'imapflow envoie avant de rendre la main à l'appelant.
+                const [tag, command] = line.split(' ');
+                if (command === 'LOGIN') socket.write(`${tag} OK [CAPABILITY IMAP4rev1] logged in\r\n`);
+                if (command === 'LIST') socket.write(`* LIST (\\Noselect) "/" ""\r\n${tag} OK done\r\n`);
+            }
+        });
+    });
+    let port = 0;
+
+    before(async () => {
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        port = (server.address() as net.AddressInfo).port;
+    });
+
+    after(async () => {
+        for (const socket of sockets) socket.destroy();
+        server.close();
+        await once(server, 'close');
+    });
+
+    function client(): ImapFlow {
+        return new ImapFlow({
+            host: '127.0.0.1',
+            port,
+            secure: false,
+            auth: { user: 'bob', pass: 'secret' },
+            socketTimeout: 150,
+            logger: false
+        });
+    }
+
+    /** `once` de `node:events` rejetterait sur l'`error` qui précède la fermeture. */
+    const closed = (c: ImapFlow) => new Promise<void>((resolve) => c.once('close', () => resolve()));
+
+    it('une commande restée sans réponse échoue sur le délai dépassé', async () => {
+        await assert.rejects(
+            overConnection(client(), (c) => c.getMailboxLock('INBOX')),
+            /Socket timeout/
+        );
+    });
+
+    it('un silence trop long entre deux commandes fait échouer la suivante sur ce délai', async () => {
+        await assert.rejects(
+            overConnection(client(), async (c) => {
+                await closed(c);
+                await c.getMailboxLock('INBOX');
+            }),
+            /Socket timeout/
+        );
+    });
+
+    it('une erreur de `fn` étrangère à la connexion n’est pas maquillée en délai dépassé', async () => {
+        await assert.rejects(
+            overConnection(client(), async (c) => {
+                await closed(c);
+                throw new Error('base indisponible');
+            }),
+            /base indisponible/
+        );
     });
 });

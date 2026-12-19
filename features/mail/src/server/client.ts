@@ -211,17 +211,38 @@ async function withImap<T>(auth: ResolvedAuth, fn: (client: ImapFlow) => Promise
         socketTimeout: 60_000,
         logger: false
     };
-    const client = new ImapFlow(options);
-    try {
-        await client.connect();
+    return overConnection(new ImapFlow(options), async (client) => {
         if (!client.secureConnection) {
             throw new Error('La connexion IMAP n’a pas pu être chiffrée (TLS/STARTTLS requis)');
         }
+        return fn(client);
+    });
+}
+
+/**
+ * Connecte `client`, le prête à `fn` et le referme quoi qu'il arrive.
+ *
+ * Une connexion qui tombe une fois ouverte (une commande restée sans réponse,
+ * ou `socketTimeout` de silence entre deux commandes, aucune boîte n'étant
+ * verrouillée) fait émettre `error` à imapflow : sans écouteur, Node en fait
+ * une exception non rattrapée, qui arrête le serveur. L'erreur émise est gardée
+ * parce qu'elle seule dit la cause, la commande interrompue n'échouant que sur
+ * « Connection not available ».
+ */
+export async function overConnection<T>(client: ImapFlow, fn: (client: ImapFlow) => Promise<T>): Promise<T> {
+    let lost: unknown = null;
+    client.on('error', (err: unknown) => {
+        lost ??= err;
+    });
+    try {
+        await client.connect();
         return await fn(client);
     } catch (e) {
         // imapflow marque le refus du LOGIN ou de l'AUTHENTICATE.
         const refused = (e as { authenticationFailed?: unknown } | null)?.authenticationFailed === true;
-        throw refused ? new MailAuthFailedError(describeError(e)) : new Error(describeError(e));
+        if (refused) throw new MailAuthFailedError(describeError(e));
+        const dropped = (e as { code?: unknown } | null)?.code === 'NoConnection';
+        throw new Error(describeError(dropped && lost ? lost : e));
     } finally {
         try {
             await client.logout();
