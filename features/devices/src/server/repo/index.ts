@@ -6,7 +6,7 @@ import { metricRepo, type MetricRepo } from './metrics';
 import { presenceRepo, type PresenceRepo } from './presence';
 import { processSampleRepo, type ProcessSampleRepo } from './processSamples';
 
-export type { DeviceConfigPatch, DeviceRepo } from './devices';
+export type { DeviceConfigPatch, DeviceRepo, DeviceRetentionRow } from './devices';
 export type { LinkCode, LinkCodeRepo } from './linkCodes';
 export type { MetricRepo } from './metrics';
 export type { PresenceRepo } from './presence';

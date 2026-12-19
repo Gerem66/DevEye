@@ -1,7 +1,7 @@
 import type { FeatureService, FeatureServiceDeps } from '@deveye/types/sdk/server';
 
-import { env } from './env';
 import type { DevicesRepo } from './repo';
+import { pruneInBatches, retentionCutoff } from './retention';
 
 /** Une fois par heure. */
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -23,7 +23,8 @@ const THIN_BATCHES_PER_SWEEP = 100;
  * chaque appareil (`devices.retention_days`, à défaut
  * `MONITORING_RETENTION_DAYS`). Une seule échéance pour les trois tables, pour
  * qu'un instant ne soit jamais à moitié expiré ; seuls les instants épinglés y
- * échappent, appareils archivés compris. Puis il réduit au top les
+ * échappent, appareils archivés compris. Il passe appareil par appareil et par
+ * paquets : un retard se résorbe en quelques passes. Puis il réduit au top les
  * listes de processus de plus de deux jours, instants épinglés exceptés.
  * Global, sans session ; rien à diffuser, une frise se relit d'elle-même.
  */
@@ -48,12 +49,19 @@ export class RetentionSweep {
     /** Never throws: the ticker's guard would log it, the boot-time pass has none. */
     async sweep(): Promise<void> {
         try {
-            const days = env.MONITORING_RETENTION_DAYS;
-            const [metrics, presence, processes] = await Promise.all([
-                this.deps.repo.metrics.pruneByRetention(days),
-                this.deps.repo.presence.pruneByRetention(days),
-                this.deps.repo.processSamples.pruneByRetention(days)
-            ]);
+            const repo = this.deps.repo;
+            const now = Date.now();
+            let metrics = 0;
+            let presence = 0;
+            let processes = 0;
+            for (const { id, retention_days } of await repo.devices.listRetentions()) {
+                const before = retentionCutoff(retention_days, now);
+                // Les métriques d'abord : la frise se lit sur elles, et un instant
+                // qu'un plafond de passe laisse à moitié purgé n'y paraît plus.
+                metrics += await pruneInBatches((limit) => repo.metrics.pruneBefore(id, before, limit));
+                processes += await pruneInBatches((limit) => repo.processSamples.pruneBefore(id, before, limit));
+                presence += await pruneInBatches((limit) => repo.presence.pruneBefore(id, before, limit));
+            }
             if (metrics + presence + processes > 0) {
                 this.deps.logger.info({ metrics, presence, processes }, 'Pruned old monitoring history');
             }

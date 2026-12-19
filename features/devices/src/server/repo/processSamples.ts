@@ -47,17 +47,12 @@ export interface ProcessSampleRepo {
     /** Delete snapshots whose `ts` falls in [from, to] (inclusive). */
     deleteRange(deviceId: string, from: number, to: number): Promise<{ snapshots: number }>;
     /**
-     * Delete unpinned instants in [from, to] already past the device's
-     * retention (used right after unpinning). Returns instants removed.
+     * Delete at most `limit` unpinned instants in [from, to] older than
+     * `before` (used right after unpinning). Returns instants removed.
      */
-    deleteExpiredInRange(
-        deviceId: string,
-        from: number,
-        to: number,
-        defaultDays: number
-    ): Promise<{ snapshots: number }>;
-    /** Delete samples past each device's retention (NULL → default); skips pinned. */
-    pruneByRetention(defaultDays: number): Promise<number>;
+    deleteExpiredInRange(deviceId: string, from: number, to: number, before: number, limit: number): Promise<number>;
+    /** Delete at most `limit` unpinned instants of the device older than `before`. Returns instants removed. */
+    pruneBefore(deviceId: string, before: number, limit: number): Promise<number>;
     /**
      * Cut unpinned full lists older than `before` (ms) down to their first
      * `keep` entries, oldest first, at most `limit` instants. Returns how many
@@ -147,26 +142,19 @@ export function processSampleRepo(q: SdkQueryable): ProcessSampleRepo {
             );
             return { snapshots: del.affectedRows };
         },
-        async deleteExpiredInRange(deviceId, from, to, defaultDays) {
+        async deleteExpiredInRange(deviceId, from, to, before, limit) {
             const del = await q.execute(
-                `DELETE s FROM device_process_samples s
-                 JOIN devices d ON d.id = s.device_id
-                 WHERE s.device_id = ? AND s.ts BETWEEN ? AND ?
-                   AND s.pinned = 0
-                   AND s.ts < (UNIX_TIMESTAMP() * 1000) - COALESCE(d.retention_days, ?) * 86400000`,
-                [deviceId, from, to, defaultDays]
+                `DELETE FROM device_process_samples
+                 WHERE device_id = ? AND pinned = 0 AND ts BETWEEN ? AND ? AND ts < ?
+                 LIMIT ?`,
+                [deviceId, from, to, before, limit]
             );
-            return { snapshots: del.affectedRows };
+            return del.affectedRows;
         },
-        async pruneByRetention(defaultDays) {
-            // Même échéance que les métriques et la présence : un relevé est un
-            // instant. Les lignes épinglées survivent quel que soit leur âge.
+        async pruneBefore(deviceId, before, limit) {
             const r = await q.execute(
-                `DELETE s FROM device_process_samples s
-                 JOIN devices d ON d.id = s.device_id
-                 WHERE s.pinned = 0
-                   AND s.ts < (UNIX_TIMESTAMP() * 1000) - COALESCE(d.retention_days, ?) * 86400000`,
-                [defaultDays]
+                'DELETE FROM device_process_samples WHERE device_id = ? AND pinned = 0 AND ts < ? LIMIT ?',
+                [deviceId, before, limit]
             );
             return r.affectedRows;
         },

@@ -12,6 +12,10 @@
       "kind": "row",
       "reason": "La commande vient de relire l'appareil chez lui, dans l'espace de l'appelant (loadHomeDevice)."
     },
+    "src/server/repo/devices.ts#listRetentions": {
+      "kind": "service",
+      "reason": "Le balayage de rétention lit la conservation des appareils de tous les espaces."
+    },
     "src/server/repo/devices.ts#rename": {
       "kind": "row",
       "reason": "La commande vient de relire l'appareil chez lui, dans l'espace de l'appelant (loadHomeDevice)."
@@ -35,18 +39,6 @@
     "src/server/repo/devices.ts#delete": {
       "kind": "row",
       "reason": "La commande vient de relire l'appareil chez lui, dans l'espace de l'appelant (loadHomeDevice)."
-    },
-    "src/server/repo/metrics.ts#pruneByRetention": {
-      "kind": "service",
-      "reason": "Le balayage de rétention purge les métriques expirées des appareils de tous les espaces."
-    },
-    "src/server/repo/presence.ts#pruneByRetention": {
-      "kind": "service",
-      "reason": "Le balayage de rétention purge la présence expirée des appareils de tous les espaces."
-    },
-    "src/server/repo/processSamples.ts#pruneByRetention": {
-      "kind": "service",
-      "reason": "Le balayage de rétention purge les relevés de processus expirés des appareils de tous les espaces."
     },
     "src/server/repo/processSamples.ts#thinBefore": {
       "kind": "service",

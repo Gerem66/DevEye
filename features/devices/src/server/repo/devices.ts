@@ -12,6 +12,8 @@ export interface DeviceConfigPatch {
     terminalCloseOnExit?: boolean;
 }
 
+export type DeviceRetentionRow = Pick<DeviceRow, 'id' | 'retention_days'>;
+
 /**
  * La table `devices`, vue de la feature. L'enrôlement et ce que l'agent
  * rapporte (`last_seen`, version, rapport) restent au socle, qui les écrit sans
@@ -30,6 +32,8 @@ export interface DeviceRepo {
     countActiveInWorkspaces(workspaceIds: readonly number[]): Promise<number>;
     /** Ce que compte {@link countActiveInWorkspaces}, du plus ancien au plus récent. */
     listActiveInWorkspaces(workspaceIds: readonly number[]): Promise<SdkStockItem[]>;
+    /** Chaque appareil, tous espaces confondus, avec sa conservation en jours (`null` : celle de l'instance). */
+    listRetentions(): Promise<DeviceRetentionRow[]>;
     rename(id: string, name: string): Promise<void>;
     setConfig(id: string, patch: DeviceConfigPatch): Promise<void>;
     /** Mark a device for deletion, remembering its status so it can be restored. */
@@ -105,6 +109,9 @@ export function deviceRepo(q: SdkQueryable): DeviceRepo {
                 [[...workspaceIds]]
             );
             return rows.map((r) => ({ id: r.id, workspaceId: Number(r.workspace_id) }));
+        },
+        async listRetentions() {
+            return q.query<DeviceRetentionRow>('SELECT id, retention_days FROM devices');
         },
         async rename(id, name) {
             await q.execute('UPDATE devices SET name = ? WHERE id = ?', [name, id]);

@@ -94,11 +94,13 @@ src/server/fleet.ts         les 10 commandes de flotte
 src/server/history.ts       les 8 commandes d'historique
 src/server/linkCodes.ts     les 3 commandes de codes de liaison
 src/server/service.ts       RetentionSweep : le balayage horaire, sur un ticker du SDK
+src/server/retention.ts     l'échéance d'un appareil et la purge par paquets, pour le balayage
+                            et le désépinglage
 src/server/move.ts          le changement d'espace d'un appareil (rien à resceller)
 src/server/accountExport.ts l'export de compte : les listes de processus décompressées
 src/server/repo/            index, devices, linkCodes, metrics, presence, processSamples
-src/server/*.test.ts        handlers, service, accountExport, repo/processSamples, sur le
-                            harnais du SDK
+src/server/*.test.ts        handlers, service, accountExport, repo/processSamples,
+                            repo/retention, sur le harnais du SDK
 ```
 
 Le client, `src/client/` :
@@ -187,6 +189,13 @@ un ticker du SDK), appareils archivés compris ; seuls les instants épinglés y
 échappent. Une zone épinglée couvre sept jours au plus (`PIN_MAX_SPAN_MS`) :
 on garde un moment, pas l'historique entier d'une machine.
 
+Le balayage lit d'abord la conservation de chaque appareil, puis passe appareil
+par appareil et par paquets de 5 000 lignes, vingt au plus par appareil, par
+table et par tour : une suppression jointe à `devices` verrouille tout
+l'historique et les appareils eux-mêmes, et les agents n'écrivent plus rien tant
+qu'elle dure. Le désépinglage efface de la même façon ce qui a déjà expiré dans
+sa plage.
+
 ### Une seule énumération par tick
 
 Le coût du tick vient de deux sondes, partagées par tous les signaux :
@@ -208,7 +217,7 @@ Mesuré sur une machine à 700 processus : **~40 ms par tick**.
 Une ligne par instant, la liste étant un **blob JSON gzip** (`payload`), et non
 une ligne par processus. C'est sûr parce qu'**aucune requête n'agrège les
 processus par nom à travers le temps** : `nearest`, `snapshotTimes`, `storage`,
-`deleteRange`, `setInstantsPinned`, `pruneByRetention` travaillent toutes sur
+`deleteRange`, `setInstantsPinned`, `pruneBefore` travaillent toutes sur
 `ts`.
 
 Au-delà de deux jours, le balayage horaire réduit une liste complète à ses 20

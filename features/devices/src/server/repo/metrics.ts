@@ -38,12 +38,12 @@ export interface MetricRepo {
      */
     setInstantsPinned(deviceId: string, from: number, to: number, pinned: boolean): Promise<number>;
     /**
-     * Delete unpinned metric rows in [from, to] already past the device's
-     * retention (used right after unpinning). Returns rows removed.
+     * Retire au plus `limit` lignes non épinglées de [from, to] antérieures à
+     * `before` (juste après un désépinglage), et rend leur nombre.
      */
-    deleteExpiredInRange(deviceId: string, from: number, to: number, defaultDays: number): Promise<number>;
-    /** Delete samples past each device's retention (NULL → `defaultDays`); skips pinned. */
-    pruneByRetention(defaultDays: number): Promise<number>;
+    deleteExpiredInRange(deviceId: string, from: number, to: number, before: number, limit: number): Promise<number>;
+    /** Retire au plus `limit` lignes non épinglées de l'appareil antérieures à `before`, et rend leur nombre. */
+    pruneBefore(deviceId: string, before: number, limit: number): Promise<number>;
 }
 
 const BUCKET_SECONDS: Record<MetricsResolution, number> = {
@@ -230,24 +230,23 @@ export function metricRepo(q: SdkQueryable): MetricRepo {
             );
             return Number(count[0]?.n ?? 0);
         },
-        async deleteExpiredInRange(deviceId, from, to, defaultDays) {
+        async deleteExpiredInRange(deviceId, from, to, before, limit) {
             const r = await q.execute(
-                `DELETE m FROM device_metrics m
-                 JOIN devices d ON d.id = m.device_id
-                 WHERE m.device_id = ? AND m.ts BETWEEN ? AND ?
-                   AND m.pinned = 0
-                   AND m.ts < (UNIX_TIMESTAMP() * 1000) - COALESCE(d.retention_days, ?) * 86400000`,
-                [deviceId, from, to, defaultDays]
+                `DELETE FROM device_metrics
+                 WHERE device_id = ? AND pinned = 0 AND ts BETWEEN ? AND ? AND ts < ?
+                 LIMIT ?`,
+                [deviceId, from, to, before, limit]
             );
             return r.affectedRows;
         },
-        async pruneByRetention(defaultDays) {
+        async pruneBefore(deviceId, before, limit) {
+            // Bornée à un appareil et à un paquet. Jointe à `devices` pour y
+            // lire la conservation, la suppression verrouille toutes les
+            // métriques et tous les appareils le temps qu'elle dure, et aucun
+            // agent n'écrit plus rien.
             const r = await q.execute(
-                `DELETE m FROM device_metrics m
-                 JOIN devices d ON d.id = m.device_id
-                 WHERE m.pinned = 0
-                   AND m.ts < (UNIX_TIMESTAMP() * 1000) - COALESCE(d.retention_days, ?) * 86400000`,
-                [defaultDays]
+                'DELETE FROM device_metrics WHERE device_id = ? AND pinned = 0 AND ts < ? LIMIT ?',
+                [deviceId, before, limit]
             );
             return r.affectedRows;
         }

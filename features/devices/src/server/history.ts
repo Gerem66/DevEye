@@ -10,8 +10,8 @@ import {
     devicesSnapshots,
     devicesStorage
 } from '../contracts/commands';
-import { env } from './env';
 import type { DevicesRepo } from './repo';
+import { pruneInBatches, retentionCutoff } from './retention';
 import { assertDevice, loadHomeDevice, WRITE } from './_shared';
 
 /**
@@ -178,11 +178,12 @@ export const devicesSetSnapshotsPinnedFeature = defineSdkFeature<
         // rest expire at the next sweep.
         let deletedSnapshots = 0;
         if (!pinned) {
-            const [proc] = await Promise.all([
-                ctx.repo.processSamples.deleteExpiredInRange(deviceId, from, to, env.MONITORING_RETENTION_DAYS),
-                ctx.repo.metrics.deleteExpiredInRange(deviceId, from, to, env.MONITORING_RETENTION_DAYS)
+            const before = retentionCutoff(device.retention_days, Date.now());
+            const { metrics, processSamples } = ctx.repo;
+            [deletedSnapshots] = await Promise.all([
+                pruneInBatches((limit) => processSamples.deleteExpiredInRange(deviceId, from, to, before, limit)),
+                pruneInBatches((limit) => metrics.deleteExpiredInRange(deviceId, from, to, before, limit))
             ]);
-            deletedSnapshots = proc.snapshots;
         }
 
         if (snapshots > 0) {

@@ -11,8 +11,8 @@ export interface PresenceRepo {
     query(deviceId: string, from: number, to: number): Promise<PresenceEvent[]>;
     /** Online state at `at`, carried over from the last transition before it. */
     onlineAt(deviceId: string, at: number): Promise<boolean>;
-    /** Delete transitions past each device's retention (NULL → `defaultDays`). */
-    pruneByRetention(defaultDays: number): Promise<number>;
+    /** Delete at most `limit` transitions of the device older than `before`. Returns transitions removed. */
+    pruneBefore(deviceId: string, before: number, limit: number): Promise<number>;
 }
 
 export function presenceRepo(q: SdkQueryable): PresenceRepo {
@@ -37,13 +37,12 @@ export function presenceRepo(q: SdkQueryable): PresenceRepo {
             );
             return rows[0] ? Number(rows[0].online) === 1 : false;
         },
-        async pruneByRetention(defaultDays) {
-            const r = await q.execute(
-                `DELETE p FROM device_presence p
-                 JOIN devices d ON d.id = p.device_id
-                 WHERE p.ts < (UNIX_TIMESTAMP() * 1000) - COALESCE(d.retention_days, ?) * 86400000`,
-                [defaultDays]
-            );
+        async pruneBefore(deviceId, before, limit) {
+            const r = await q.execute('DELETE FROM device_presence WHERE device_id = ? AND ts < ? LIMIT ?', [
+                deviceId,
+                before,
+                limit
+            ]);
             return r.affectedRows;
         }
     };

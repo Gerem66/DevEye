@@ -164,7 +164,7 @@ interface FakeRepo extends DevicesRepo {
 }
 
 /**
- * Un dépôt en mémoire, même contrat que le vrai ; les purges globales ne font
+ * Un dépôt en mémoire, même contrat que le vrai ; les purges du balayage ne font
  * que se consigner. Les lignes rendues sont des copies, comme une lecture SQL.
  */
 function fakeRepo(deviceRows: DeviceRow[], shares: Record<string, number[]> = {}): FakeRepo {
@@ -186,7 +186,7 @@ function fakeRepo(deviceRows: DeviceRow[], shares: Record<string, number[]> = {}
     });
     const usable = (c: StoredCode) => c.uses < c.max_uses && c.expires_at > now();
     const inRange = (from: number, to: number) => (i: StoredInstant) => i.ts >= from && i.ts <= to;
-    const expired = (days: number) => (i: StoredInstant) => !i.pinned && i.ts < Date.now() - days * DAY_MS;
+    const expired = (before: number) => (i: StoredInstant) => !i.pinned && i.ts < before;
 
     return {
         deviceRows,
@@ -220,6 +220,7 @@ function fakeRepo(deviceRows: DeviceRow[], shares: Record<string, number[]> = {}
                     .filter((r) => r.status === 'active' && workspaceIds.includes(r.workspace_id))
                     .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id))
                     .map((r) => ({ id: r.id, workspaceId: r.workspace_id })),
+            listRetentions: async () => deviceRows.map((r) => ({ id: r.id, retention_days: r.retention_days })),
             async rename(id, name) {
                 const r = find(id);
                 if (r) r.name = name;
@@ -319,14 +320,14 @@ function fakeRepo(deviceRows: DeviceRow[], shares: Record<string, number[]> = {}
                 for (const s of samples.filter(inRange(from, to))) s.pinned = pinned;
                 return kept.length;
             },
-            async deleteExpiredInRange(_deviceId, from, to, defaultDays) {
-                calls.push(`metrics.expire:${defaultDays}`);
-                const gone = points.filter(inRange(from, to)).filter(expired(defaultDays));
+            async deleteExpiredInRange(_deviceId, from, to, before, limit) {
+                calls.push(`metrics.expire:${limit}`);
+                const gone = points.filter(inRange(from, to)).filter(expired(before)).slice(0, limit);
                 for (const g of gone) points.splice(points.indexOf(g), 1);
                 return gone.length;
             },
-            async pruneByRetention(defaultDays) {
-                calls.push(`metrics.prune:${defaultDays}`);
+            async pruneBefore(deviceId) {
+                calls.push(`metrics.prune:${deviceId}`);
                 return 0;
             }
         },
@@ -336,8 +337,8 @@ function fakeRepo(deviceRows: DeviceRow[], shares: Record<string, number[]> = {}
                 const last = [...presenceEvents].reverse().find((e) => e.ts <= at);
                 return last?.online ?? false;
             },
-            async pruneByRetention(defaultDays) {
-                calls.push(`presence.prune:${defaultDays}`);
+            async pruneBefore(deviceId) {
+                calls.push(`presence.prune:${deviceId}`);
                 return 0;
             }
         },
@@ -361,14 +362,14 @@ function fakeRepo(deviceRows: DeviceRow[], shares: Record<string, number[]> = {}
                 for (const g of gone) samples.splice(samples.indexOf(g), 1);
                 return { snapshots: gone.length };
             },
-            async deleteExpiredInRange(_deviceId, from, to, defaultDays) {
-                calls.push(`samples.expire:${defaultDays}`);
-                const gone = samples.filter(inRange(from, to)).filter(expired(defaultDays));
+            async deleteExpiredInRange(_deviceId, from, to, before, limit) {
+                calls.push(`samples.expire:${limit}`);
+                const gone = samples.filter(inRange(from, to)).filter(expired(before)).slice(0, limit);
                 for (const g of gone) samples.splice(samples.indexOf(g), 1);
-                return { snapshots: gone.length };
+                return gone.length;
             },
-            async pruneByRetention(defaultDays) {
-                calls.push(`samples.prune:${defaultDays}`);
+            async pruneBefore(deviceId) {
+                calls.push(`samples.prune:${deviceId}`);
                 return 0;
             },
             async thinBefore() {
@@ -1025,10 +1026,39 @@ describe("l'historique", () => {
             [recent]
         );
         assert.deepEqual(repo.samples, []);
-        assert.ok(repo.calls.includes('metrics.expire:30') && repo.calls.includes('samples.expire:30'));
+        // Par paquets, comme le balayage.
+        assert.ok(repo.calls.includes('metrics.expire:5000') && repo.calls.includes('samples.expire:5000'));
         assert.deepEqual(
             ctx.recorded.audits.map((a) => a.description),
             ['2 snapshot(s) épinglé(s) : « Machine 1 »', '2 snapshot(s) désépinglé(s) : « Machine 1 »']
+        );
+    });
+
+    it("le désépinglage suit la conservation propre à l'appareil", async () => {
+        const repo = fakeRepo([row({ id: DEVICE_A, retention_days: 60 })]);
+        const old = Date.now() - 40 * DAY_MS;
+        const older = Date.now() - 70 * DAY_MS;
+        repo.points.push({ ts: older, pinned: true }, { ts: old, pinned: true });
+        repo.samples.push(
+            { ts: older, pinned: true, processes: 1, bytes: 1 },
+            { ts: old, pinned: true, processes: 1, bytes: 1 }
+        );
+
+        const unpinned = await handlerFor(devicesSetSnapshotsPinned)(contextFor(repo), {
+            deviceId: DEVICE_A,
+            from: 0,
+            to: Date.now(),
+            pinned: false
+        });
+        // Quarante jours tiennent sous soixante, là où le défaut de 30 les aurait effacés.
+        assert.deepEqual(unpinned, { deviceId: DEVICE_A, affected: 2, deletedSnapshots: 1 });
+        assert.deepEqual(
+            repo.points.map((p) => p.ts),
+            [old]
+        );
+        assert.deepEqual(
+            repo.samples.map((s) => s.ts),
+            [old]
         );
     });
 });
