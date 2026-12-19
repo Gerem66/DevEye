@@ -66,6 +66,9 @@ export function FolderTree({ folders, selectedId, ruleCounts, onSelect, onAction
     // forme liste évite d'extraire un composant par ligne juste pour un hook.
     const outlineOf = useLiveOutlines('l2');
     const tree = useMemo(() => buildFolderTree(folders), [folders]);
+    // La place du chevron aligne les noms d'une boîte qui a des sous-dossiers.
+    // Sans eux, elle ne serait qu'une marge devant chaque dossier.
+    const nested = tree.some((node) => node.children.length > 0);
     const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(new Set());
 
     function toggle(id: number): void {
@@ -98,7 +101,7 @@ export function FolderTree({ folders, selectedId, ruleCounts, onSelect, onAction
                             <span className={`icon icon-${open ? 'chevron-down' : 'chevron'}`} />
                         </button>
                     ) : (
-                        <span className={styles.folderToggle} aria-hidden='true' />
+                        nested && <span className={styles.folderToggle} aria-hidden='true' />
                     )}
                     <button
                         type='button'

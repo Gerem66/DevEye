@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import type { MailFolder } from '../contracts/domain';
@@ -28,11 +28,11 @@ const FOLDERS: MailFolder[] = [
     folder(3, 'Dupont', 2)
 ];
 
-function mount(ruleCounts: ReadonlyMap<number, number> = new Map()) {
+function mount(ruleCounts: ReadonlyMap<number, number> = new Map(), folders: MailFolder[] = FOLDERS) {
     const calls: string[] = [];
     render(
         <FolderTree
-            folders={FOLDERS}
+            folders={folders}
             selectedId={1}
             ruleCounts={ruleCounts}
             onSelect={(f) => calls.push(`select:${f.id}`)}
@@ -63,6 +63,18 @@ test('un sous-dossier se replie et se déplie sous le sien', async () => {
 
     await user.click(screen.getByRole('button', { name: 'Dupont' }));
     assert.deepEqual(calls, ['select:3']);
+});
+
+test('la place du chevron ne se réserve que dans une boîte qui a des sous-dossiers', () => {
+    const leadsItsLine = (name: string): boolean => {
+        const row = screen.getByRole('button', { name });
+        return row.parentElement?.firstElementChild === row;
+    };
+    mount(new Map(), [folder(2, 'Clients', null), folder(3, 'Dupont', null)]);
+    assert.ok(leadsItsLine('Dupont'));
+    cleanup();
+    mount();
+    assert.ok(!leadsItsLine('Dupont'));
 });
 
 test('le menu n’offre que ce que le serveur de mail accepterait', async () => {
