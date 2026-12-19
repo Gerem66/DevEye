@@ -3,6 +3,7 @@ import {
     mailFolderCreate,
     mailFolderDelete,
     mailFolderList,
+    mailFolderMove,
     mailFolderPrefetch,
     mailFolderRename,
     mailFolderReorder,
@@ -16,8 +17,10 @@ import type { MailRepo } from './repo';
 import {
     backfillFolder,
     MAIL_BODY_PREFETCH_BATCH,
+    moveFolder,
     prefetchFolderBodies,
     purgeStaleBodies,
+    renameFolder,
     resetFolder,
     syncAccountFolders,
     syncOneFolder
@@ -37,7 +40,8 @@ import {
 } from './_shared';
 
 /**
- * Les dossiers d'un compte : leur liste, leur ordre, et les trois relèves à la
+ * Les dossiers d'un compte : leur liste, leur ordre, leur place dans
+ * l'arborescence du serveur, et les trois relèves à la
  * demande (incrémentale, vers le passé, à zéro), qui passent toutes par le même
  * `sync.ts` que le service de fond.
  *
@@ -160,17 +164,53 @@ export const mailFolderRenameFeature = defineSdkFeature<
         assertPlainFolder(folder, 'le renommer est');
         await assertMailUnlocked(ctx, account.security_tier);
         const cipher = await accountCipher(ctx, account);
-        await sessionFor(ctx, account, cipher, async (session) => {
-            const path = await session.renameFolder(folder.imap_path, input.name);
-            // En place d'abord, pour que la relecture le retrouve sous son
-            // nouveau chemin et garde son cache ; ses sous-dossiers, eux, sont
-            // recréés par la relecture.
-            await ctx.repo.folders.rename(folder.id, path, await cipher.encrypt(input.name));
-            await syncAccountFolders(session, ctx.repo, cipher, account.id);
-        });
+        await sessionFor(ctx, account, cipher, (session) =>
+            renameFolder(session, ctx.repo, cipher, folder, input.name)
+        );
         const renamed = await ctx.repo.folders.findById(folder.id);
         if (!renamed) throw new FeatureError('not_found', 'Dossier introuvable');
         return { folder: await toFolderDTO(cipher, renamed) };
+    }
+});
+
+/** Le dossier `id` est-il `ancestorId`, ou rangé quelque part sous lui ? */
+function isWithin(folders: readonly MailFolderRow[], id: number, ancestorId: number): boolean {
+    const parentOf = new Map(folders.map((f) => [f.id, f.parent_id]));
+    // Borné par le nombre de dossiers : une boucle dans le cache ne tourne pas sans fin.
+    let current: number | null = id;
+    for (let hops = 0; current !== null && hops <= folders.length; hops++) {
+        if (current === ancestorId) return true;
+        current = parentOf.get(current) ?? null;
+    }
+    return false;
+}
+
+export const mailFolderMoveFeature = defineSdkFeature<
+    MailRepo,
+    typeof mailFolderMove.command,
+    typeof mailFolderMove.input,
+    typeof mailFolderMove.output
+>({
+    ...mailFolderMove,
+    access: { ...WRITE, item: accountOfFolder },
+    mutates: true,
+    handler: async (ctx, input) => {
+        const { folder, account } = await loadFolderWithAccount(ctx, input.folderId, 'write');
+        assertPlainFolder(folder, 'le ranger ailleurs est');
+        const folders = await ctx.repo.folders.listByAccount(account.id);
+        const parent = input.parentId === null ? null : (folders.find((f) => f.id === input.parentId) ?? null);
+        if (input.parentId !== null && !parent) throw new FeatureError('not_found', 'Dossier d’arrivée introuvable');
+        if (parent && isWithin(folders, parent.id, folder.id)) {
+            throw new FeatureError('validation', 'Un dossier ne se range ni dans lui-même ni dans l’un des siens.');
+        }
+        await assertMailUnlocked(ctx, account.security_tier);
+        const cipher = await accountCipher(ctx, account);
+        if (folder.parent_id !== (parent?.id ?? null)) {
+            await sessionFor(ctx, account, cipher, (session) => moveFolder(session, ctx.repo, cipher, folder, parent));
+        }
+        const moved = await ctx.repo.folders.findById(folder.id);
+        if (!moved) throw new FeatureError('not_found', 'Dossier introuvable');
+        return { folder: await toFolderDTO(cipher, moved) };
     }
 });
 

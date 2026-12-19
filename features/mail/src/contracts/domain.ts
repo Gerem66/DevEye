@@ -204,6 +204,8 @@ export type MailAccount = z.infer<typeof mailAccountSchema>;
 export const mailFolderSchema = z.object({
     id: z.number().int().positive(),
     accountId: z.number().int().positive(),
+    /** Le dossier qui le contient sur le serveur de mail ; `null` à la racine. */
+    parentId: z.number().int().positive().nullable(),
     name: z.string(),
     specialUse: mailFolderSpecialUseSchema,
     sortOrder: z.number().int().nonnegative(),
@@ -375,6 +377,8 @@ export interface MailAccountRow {
 export interface MailFolderRow {
     id: number;
     account_id: number;
+    /** Le dossier parent, tel que la dernière liste du serveur le dit ; `null` à la racine. */
+    parent_id: number | null;
     /** Clear: the IMAP mailbox path, required to address the mailbox during sync. */
     imap_path: string;
     /** Encrypted (account's tier) display name. */

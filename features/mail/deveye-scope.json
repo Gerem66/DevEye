@@ -42,10 +42,6 @@
       "kind": "service",
       "reason": "La relève de fond note l'issue sur le compte qu'elle vient de relever."
     },
-    "src/server/repo.ts#rename": {
-      "kind": "row",
-      "reason": "Le dossier vient d'être relu avec son compte, visible de l'espace de l'appelant (loadFolderWithAccount)."
-    },
     "src/server/repo.ts#setFlags": {
       "kind": "row",
       "reason": "Le message vient d'être relu avec son dossier et son compte, visible de l'espace de l'appelant (loadMessageChain)."

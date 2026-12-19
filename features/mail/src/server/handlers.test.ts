@@ -12,6 +12,7 @@ import {
     mailAccountUpdate,
     mailAttachmentDownload,
     mailFolderList,
+    mailFolderMove,
     mailFolderPrefetch,
     mailFolderSync,
     mailGetSettings,
@@ -210,7 +211,8 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
             updateCounts: unused,
             reorder: unused,
             updateNameEnc: unused,
-            rename: unused,
+            setPath: unused,
+            setParent: unused,
             deleteMissing: unused
         },
         messages: {
@@ -423,6 +425,7 @@ describe('mail.attachmentDownload', () => {
         repo.folderRows.push({
             id: 10,
             account_id: added.account.id,
+            parent_id: null,
             imap_path: 'INBOX',
             name_enc: 'Boîte de réception',
             special_use: 'inbox',
@@ -635,6 +638,7 @@ function folderRow(id: number, accountId: number): MailFolderRow {
     return {
         id,
         account_id: accountId,
+        parent_id: null,
         imap_path: 'INBOX',
         name_enc: 'Boîte de réception',
         special_use: 'inbox',
@@ -661,6 +665,58 @@ describe('mail.messageSetFlagsMany', () => {
             flags: { seen: true }
         });
         assert.deepEqual(result, { count: 0 });
+    });
+});
+
+describe('mail.folderMove', () => {
+    /**
+     * « Clients » (11) porte « Dupont » (12), « Archives » (13) est à côté. Le
+     * compte est en pause : la moindre connexion serait refusée, ce qui prouve
+     * qu'un refus ou un geste sans effet ne dérange pas le serveur de mail.
+     */
+    function shelves(): TestContext<FakeRepo> {
+        const repo = fakeRepo();
+        repo.accountRows.push(row({ id: 8, workspace_id: 1 }), row({ id: 9, workspace_id: 1 }));
+        const plain = (id: number, imapPath: string, parentId: number | null, accountId = 8): MailFolderRow => ({
+            ...folderRow(id, accountId),
+            imap_path: imapPath,
+            name_enc: imapPath.split('/').pop() ?? imapPath,
+            special_use: 'other',
+            parent_id: parentId
+        });
+        repo.folderRows.push(
+            folderRow(10, 8),
+            plain(11, 'Clients', null),
+            plain(12, 'Clients/Dupont', 11),
+            plain(13, 'Archives', null),
+            plain(20, 'Ailleurs', null, 9)
+        );
+        return createTestContext({ repo, pausedItems: { accounts: ['8', '9'] } });
+    }
+    const move = handlerFor(mailFolderMove);
+
+    it('refuse de ranger un dossier à rôle', async () => {
+        await assert.rejects(move(shelves(), { folderId: 10, parentId: 13 }), failsWith('validation'));
+    });
+
+    it('refuse de ranger un dossier dans lui-même ou dans l’un des siens', async () => {
+        await assert.rejects(move(shelves(), { folderId: 11, parentId: 11 }), failsWith('validation'));
+        await assert.rejects(move(shelves(), { folderId: 11, parentId: 12 }), failsWith('validation'));
+    });
+
+    it('refuse un dossier d’arrivée qui n’est pas de la même boîte', async () => {
+        await assert.rejects(move(shelves(), { folderId: 11, parentId: 20 }), failsWith('not_found'));
+    });
+
+    it('un dossier déjà à sa place ne touche pas le serveur de mail', async () => {
+        const nested = await move(shelves(), { folderId: 12, parentId: 11 });
+        assert.equal(nested.folder.parentId, 11);
+        const root = await move(shelves(), { folderId: 13, parentId: null });
+        assert.equal(root.folder.parentId, null);
+    });
+
+    it('un vrai rangement passe par le serveur de mail', async () => {
+        await assert.rejects(move(shelves(), { folderId: 13, parentId: 11 }), failsWith('quota_exceeded'));
     });
 });
 

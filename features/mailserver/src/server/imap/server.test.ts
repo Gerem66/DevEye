@@ -182,6 +182,29 @@ describe('imapflow contre le serveur', () => {
         await c.logout();
     });
 
+    it('range un dossier dans un autre comme Mail : la liste dit les parents, RENAME emporte les enfants', async () => {
+        const c = client();
+        await c.connect();
+        await c.mailboxCreate('Rangement');
+        await c.mailboxCreate(['Clients', 'Dupont']);
+        const before = new Map((await c.list()).map((entry) => [entry.path, entry]));
+        assert.equal(before.get('Clients/Dupont')?.parentPath, 'Clients');
+        assert.equal(before.get('Clients/Dupont')?.name, 'Dupont');
+        assert.equal(before.get('Clients')?.parentPath, '');
+
+        const moved = await c.mailboxRename('Clients', 'Rangement/Clients');
+        assert.equal(moved.newPath, 'Rangement/Clients');
+        const after = new Map((await c.list()).map((entry) => [entry.path, entry]));
+        assert.ok(!after.has('Clients') && !after.has('Clients/Dupont'));
+        assert.equal(after.get('Rangement/Clients')?.parentPath, 'Rangement');
+        assert.equal(after.get('Rangement/Clients/Dupont')?.parentPath, 'Rangement/Clients');
+
+        // Sortir à la racine est le même geste, vers un chemin sans parent.
+        assert.equal((await c.mailboxRename('Rangement/Clients', 'Clients')).newPath, 'Clients');
+        for (const path of ['Clients/Dupont', 'Clients', 'Rangement']) await c.mailboxDelete(path);
+        await c.logout();
+    });
+
     it('déplace avec COPYUID, puis supprime par \\Deleted et UID EXPUNGE', async () => {
         const moved = await deliver('À déplacer');
         const doomed = await deliver('À supprimer');

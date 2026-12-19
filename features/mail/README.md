@@ -146,7 +146,7 @@ réglages (Contenu à l'échelle de la feature ; Général, Contenu,
 Synchronisation, Avancé et Chiffrement à celle d'un compte, Partage et
 Permissions venant de la coquille), et les commandes.
 
-`src/contracts/{domain,commands}.ts` : les schémas, et les trente-quatre
+`src/contracts/{domain,commands}.ts` : les schémas, et les trente-cinq
 commandes sous le préfixe `mail.`. `@deveye/types` ne garde que l'identité de
 la feature et les deux contrats de couplage (`MAIL_TRANSPORT_PROVIDER`,
 `MAIL_CLIENT_PROVIDER`).
@@ -165,12 +165,16 @@ Côté serveur (`src/server/`) :
   `persistRefreshedToken`, `reencryptAccountTree`, les DTO, la chaîne message
   → dossier → compte (`loadAccount` sur `findVisible`, avec
   `ctx.items.assert`), `imapFor` ;
-- `accounts.ts`, `folders.ts` (dont créer, renommer et supprimer un dossier sur
-  le serveur, et la liste qui retire du cache ce que le serveur ne liste plus),
+- `accounts.ts`, `folders.ts` (dont créer, renommer, ranger dans un autre et
+  supprimer un dossier sur le serveur, et la liste qui retire du cache ce que
+  le serveur ne liste plus),
   `messages.ts` (dont `mail.messageSetFlagsMany` : les mêmes drapeaux sur une
   sélection ou sur tout un dossier, en un STORE), `settings.ts`, agrégés par
-  `handlers.ts` : les trente-quatre commandes ;
-- `sync.ts` (la relève d'un dossier, la réconciliation de la fenêtre récente,
+  `handlers.ts` : les trente-cinq commandes ;
+- `sync.ts` (la liste des dossiers et leur arborescence, `parent_id` résolu
+  par chemin ; le renommage et le rangement d'un dossier, qui récrivent en
+  place son chemin et celui de ses sous-dossiers, `repathSubtree` ; la relève
+  d'un dossier, la réconciliation de la fenêtre récente,
   le rattrapage vers le passé, la remise à zéro, le cache des corps récents et
   sa purge ; une première relève se borne aux 200 messages les plus récents
   d'un dossier, `INITIAL_SYNC_LIMIT` ; le client IMAP en paramètre,
@@ -218,8 +222,10 @@ Côté client (`src/client/`) :
   son contrat client `MAILSERVER_CLIENT_PROVIDER`), proposé par
   `settingsTabApplies` pour ces seuls comptes, et la section « Serveur mail »
   de l'onglet Général qui y mène ;
-- l'arbre des dossiers (`FolderTree`, avec le menu ⋯ de chaque dossier :
-  tout marquer lu, sous-dossier, renommer, supprimer ; `FolderNamePopup`), les
+- l'arbre des dossiers (`FolderTree` sur `folderTree.ts` : sous-dossiers
+  décalés et repliables, glisser-déposer par la poignée, et le menu ⋯ de chaque
+  dossier : tout marquer lu, sous-dossier, mettre à la racine, renommer,
+  supprimer ; `FolderNamePopup`), les
   messages (`MessageList`, dont la case de chaque ligne pour un geste en masse,
   `MessagePane`, `MessagePopup`, `MessageInfoPopup`, `ImageSourcesPopup`,
   `ComposePopup`, `ConfirmPopup`) ;
@@ -360,6 +366,17 @@ account.security_tier)` sur un compte projeté le lirait sous la clé d'ici,
 - **L'échéance par compte** (`MAIL_SYNC_ACCOUNT_TIMEOUT_SECONDS`) est ce qui
   rend une boîte suspendue à la rotation ; sans elle, `inFlight` la retirait
   pour de bon, sans erreur ni trace. Son message est classé `unreachable`.
+- **Un dossier renommé ou rangé garde sa ligne.** Le serveur de mail emporte
+  les sous-dossiers avec leur parent ; `repathSubtree` récrit donc leurs
+  chemins dans le cache AVANT la relecture. Sans cela, `syncAccountFolders`
+  les prendrait pour des dossiers neufs et `deleteMissing` jetterait les
+  anciens, avec leurs messages en cache.
+- **Glisser un dossier fait deux choses, que l'écran sépare.** La barre entre
+  deux frères ne change que l'ordre d'affichage (`mail.folderReorder`, propre
+  à DevEye). Changer de parent, c'est déposer SUR un dossier, ou sur la bande
+  « Sortir à la racine » (`mail.folderMove`, un vrai renommage IMAP). Un
+  interstice ne change jamais de parent : un geste d'ordre ne doit rien
+  déplacer sur le serveur.
 - **Un écran de consentement Google en « Testing » donne des jetons de
   rafraîchissement de 7 jours.** La boîte redemande alors une reconnexion
   chaque semaine sans que rien soit cassé. L'écran doit passer « In

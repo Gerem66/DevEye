@@ -154,6 +154,7 @@ function fakeRepo(accountRows: MailAccountRow[], projections: Record<number, num
                 const row: MailFolderRow = {
                     id: ++seq,
                     account_id: input.accountId,
+                    parent_id: null,
                     imap_path: input.imapPath,
                     name_enc: input.nameEnc,
                     special_use: input.specialUse,
@@ -178,7 +179,8 @@ function fakeRepo(accountRows: MailAccountRow[], projections: Record<number, num
             },
             reorder: unused,
             updateNameEnc: unused,
-            rename: unused,
+            setPath: unused,
+            setParent: unused,
             async deleteMissing(accountId, keptPaths) {
                 const gone = folderRows.filter((f) => f.account_id === accountId && !keptPaths.includes(f.imap_path));
                 for (const folder of gone) {
@@ -295,7 +297,7 @@ function fakeClient(arrivals: RemoteEnvelope[]): SyncClient & { calls: string[] 
     const session: MailSession = {
         listFolders: async () => {
             calls.push('listFolders');
-            return [{ imapPath: 'INBOX', name: 'Boîte de réception', specialUse: 'inbox' }];
+            return [{ imapPath: 'INBOX', parentPath: null, name: 'Boîte de réception', specialUse: 'inbox' }];
         },
         syncFolder: async ({ sinceUid, reconcile }) => {
             calls.push(`syncFolder:${sinceUid ?? 'first'}`);
@@ -318,6 +320,7 @@ function fakeClient(arrivals: RemoteEnvelope[]): SyncClient & { calls: string[] 
         },
         createFolder: unused,
         renameFolder: unused,
+        moveFolder: unused,
         deleteFolder: unused
     };
     // Une passe entière tient sur la même session : c'est ce que la relève fait.
@@ -369,6 +372,7 @@ describe('la relève de fond', () => {
         repo.folderRows.push({
             id: 99,
             account_id: 1,
+            parent_id: null,
             imap_path: '[Gmail]/Corbeille/NAS',
             name_enc: 'NAS',
             special_use: 'other',
@@ -540,6 +544,7 @@ describe('la relève de fond', () => {
                     fetchBodies: unused,
                     createFolder: unused,
                     renameFolder: unused,
+                    moveFolder: unused,
                     deleteFolder: unused
                 })
         };

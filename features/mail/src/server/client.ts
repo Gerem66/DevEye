@@ -268,8 +268,10 @@ export interface MailSession {
     fetchBodies(imapPath: string, uids: number[], maxBytes: number): Promise<RawMessage[]>;
     /** Crée le dossier (`[chemin du parent, nom]` pour un sous-dossier) et rend son chemin. */
     createFolder(path: string | [string, string]): Promise<string>;
-    /** Renomme le dossier à la même place dans l'arborescence et rend son nouveau chemin. */
-    renameFolder(imapPath: string, name: string): Promise<string>;
+    /** Renomme le dossier à la même place dans l'arborescence. */
+    renameFolder(imapPath: string, name: string): Promise<FolderPathChange>;
+    /** Range le dossier sous `parentPath`, ou à la racine (`null`) : ses sous-dossiers le suivent. */
+    moveFolder(imapPath: string, parentPath: string | null): Promise<FolderPathChange>;
     deleteFolder(imapPath: string): Promise<void>;
 }
 
@@ -294,6 +296,7 @@ export async function withSession<T>(
             fetchBodies: (imapPath, uids, maxBytes) => fetchBodiesOn(client, imapPath, uids, maxBytes),
             createFolder: async (path) => (await client.mailboxCreate(path)).path,
             renameFolder: (imapPath, name) => renameFolderOn(client, imapPath, name),
+            moveFolder: (imapPath, parentPath) => moveFolderOn(client, imapPath, parentPath),
             deleteFolder: async (imapPath) => {
                 await client.mailboxDelete(imapPath);
             }
@@ -332,15 +335,37 @@ async function fetchBodiesOn(
 }
 
 /**
- * Le nouveau chemin se compose avec le délimiteur et le parent que le serveur
- * annonce pour ce dossier : ni l'un ni l'autre ne se devinent d'un chemin.
+ * Le chemin qu'un dossier vient de prendre, et le délimiteur qui le sépare de
+ * ses sous-dossiers : de quoi récrire en place ceux du cache, que le serveur a
+ * déplacés avec lui.
  */
-async function renameFolderOn(client: ImapFlow, imapPath: string, name: string): Promise<string> {
+export interface FolderPathChange {
+    path: string;
+    delimiter: string;
+}
+
+/**
+ * Le nouveau chemin se compose avec le délimiteur et le parent que le serveur
+ * annonce pour ce dossier : ni l'un ni l'autre ne se devinent d'un chemin. Le
+ * chemin rendu est celui d'imapflow, préfixe d'espace de noms compris.
+ */
+async function renameFolderOn(client: ImapFlow, imapPath: string, name: string): Promise<FolderPathChange> {
     const entry = (await client.list()).find((f) => f.path === imapPath);
     if (!entry) throw new Error('Dossier introuvable');
     const newPath = entry.parentPath ? `${entry.parentPath}${entry.delimiter}${name}` : name;
-    await client.mailboxRename(imapPath, newPath);
-    return newPath;
+    const renamed = await client.mailboxRename(imapPath, newPath);
+    return { path: renamed.newPath, delimiter: entry.delimiter };
+}
+
+async function moveFolderOn(client: ImapFlow, imapPath: string, parentPath: string | null): Promise<FolderPathChange> {
+    const list = await client.list();
+    const entry = list.find((f) => f.path === imapPath);
+    if (!entry) throw new Error('Dossier introuvable');
+    const parent = parentPath === null ? null : list.find((f) => f.path === parentPath);
+    if (parentPath !== null && !parent) throw new Error('Dossier parent introuvable');
+    const newPath = parent ? `${parent.path}${parent.delimiter}${entry.name}` : entry.name;
+    const renamed = await client.mailboxRename(imapPath, newPath);
+    return { path: renamed.newPath, delimiter: entry.delimiter };
 }
 
 /** The open mailbox's state, or a clear error when the path doesn't resolve to one. */
@@ -403,6 +428,8 @@ export async function testConnection(
 
 export interface RemoteFolder {
     imapPath: string;
+    /** Le chemin du dossier qui le contient ; `null` à la racine. */
+    parentPath: string | null;
     name: string;
     specialUse: MailFolderSpecialUse;
 }
@@ -422,6 +449,7 @@ async function listFoldersOn(client: ImapFlow): Promise<RemoteFolder[]> {
         .filter((f) => f.listed && !f.flags.has('\\Noselect'))
         .map((f) => ({
             imapPath: f.path,
+            parentPath: f.parentPath || null,
             name: f.name,
             specialUse: SPECIAL_USE_MAP[f.specialUse ?? ''] ?? 'other'
         }));

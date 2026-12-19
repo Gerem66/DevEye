@@ -357,6 +357,7 @@ export async function toFolderDTO(cipher: SdkCipher, row: MailFolderRow): Promis
     return {
         id: row.id,
         accountId: row.account_id,
+        parentId: row.parent_id,
         name,
         specialUse: row.special_use,
         sortOrder: row.sort_order,

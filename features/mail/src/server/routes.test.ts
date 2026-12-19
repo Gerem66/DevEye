@@ -103,6 +103,7 @@ function account(over: Partial<MailAccountRow> & { id: number }): MailAccountRow
 const FOLDER: MailFolderRow = {
     id: 10,
     account_id: 1,
+    parent_id: null,
     imap_path: 'INBOX',
     name_enc: 'server:Boîte de réception',
     special_use: 'inbox',
@@ -197,7 +198,8 @@ function fakeRepo(accountRows: MailAccountRow[], projections: Record<number, num
             updateCounts: unused,
             reorder: unused,
             updateNameEnc: unused,
-            rename: unused,
+            setPath: unused,
+            setParent: unused,
             deleteMissing: unused
         },
         messages: {

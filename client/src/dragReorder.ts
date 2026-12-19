@@ -35,6 +35,20 @@ export interface DragReorder<L extends HTMLElement, B extends HTMLElement> {
     draggingId: RowId | null;
 }
 
+/**
+ * Déposer SUR une ligne, en plus d'entre deux : ranger un dossier dans un autre.
+ * La moitié centrale d'une cible la désigne, ses bords restent aux interstices.
+ * La cible survolée porte `data-drop-over`, que la feature habille.
+ */
+interface DropInto {
+    /** Les éléments qui reçoivent ; chacun porte son identifiant dans `data-drop-id`. */
+    selector: string;
+    /** Écarte une cible interdite : la ligne glissée elle-même, l'un de ses descendants. */
+    accepts?: (draggedId: RowId, targetId: string) => boolean;
+    /** Appelé à la place de `onReorder` quand le relâché tombe sur une cible. */
+    onDrop: (draggedId: RowId, targetId: string) => void;
+}
+
 interface DragReorderOptions {
     /** Les identifiants, dans l'ordre affiché. */
     ids: RowId[];
@@ -45,6 +59,7 @@ interface DragReorderOptions {
     /** Un glissé commence ou finit — l'appelant suspend ses relectures. */
     onDragStateChange?: (dragging: boolean) => void;
     layout?: Layout;
+    into?: DropInto;
 }
 
 /**
@@ -154,6 +169,12 @@ function gridSpot(list: HTMLElement, boxes: DOMRect[], clientX: number, clientY:
         : atPrevious;
 }
 
+/** Le pointeur est-il dans la moitié centrale de la boîte, celle qui dit « dedans » et non « entre » ? */
+export function inMiddleHalf(top: number, bottom: number, clientY: number): boolean {
+    const quarter = (bottom - top) / 4;
+    return clientY >= top + quarter && clientY <= bottom - quarter;
+}
+
 /** L'ordre que devient `ids` quand `draggedId` atterrit dans l'interstice `gap`. */
 function reordered(ids: RowId[], draggedId: RowId, gap: number): RowId[] | null {
     const from = ids.indexOf(draggedId);
@@ -182,17 +203,24 @@ function reordered(ids: RowId[], draggedId: RowId, gap: number): RowId[] | null 
  * Le geste part d'une poignée et non de la ligne entière : elle seule renonce au
  * défilement tactile (`touch-action: none`), et elle doit rester hors de la zone
  * cliquable pour que le clic qui suit n'ouvre pas la ligne.
+ *
+ * Avec `into`, le même geste dépose aussi SUR une ligne : la barre s'efface
+ * tant que le pointeur tient le centre d'une cible, et le relâché appelle
+ * `into.onDrop` au lieu de `onReorder`.
  */
 export function useDragReorder<L extends HTMLElement = HTMLElement, B extends HTMLElement = HTMLElement>({
     ids,
     rowSelector,
     onReorder,
     onDragStateChange,
-    layout = 'rows'
+    layout = 'rows',
+    into
 }: DragReorderOptions): DragReorder<L, B> {
     const listRef = useRef<L | null>(null);
     const barRef = useRef<B | null>(null);
     const spotRef = useRef<Spot | null>(null);
+    /** La cible survolée d'un dépôt « dedans », et son identifiant. */
+    const overRef = useRef<{ el: HTMLElement; id: string } | null>(null);
     const pressRef = useRef<{ id: RowId; pointerId: number; x: number; y: number } | null>(null);
     /** La ligne réellement glissée (seuil franchi). La logique lit celle-ci. */
     const draggedRef = useRef<RowId | null>(null);
@@ -213,6 +241,8 @@ export function useDragReorder<L extends HTMLElement = HTMLElement, B extends HT
     onDragStateChangeRef.current = onDragStateChange;
     const layoutRef = useRef(layout);
     layoutRef.current = layout;
+    const intoRef = useRef(into);
+    intoRef.current = into;
 
     const rowEls = useCallback(
         () => Array.from(listRef.current?.querySelectorAll<HTMLElement>(rowSelectorRef.current) ?? []),
@@ -261,6 +291,25 @@ export function useDragReorder<L extends HTMLElement = HTMLElement, B extends HT
     const showBarRef = useRef(showBar);
     showBarRef.current = showBar;
 
+    const clearOver = useCallback(() => {
+        overRef.current?.el.removeAttribute('data-drop-over');
+        overRef.current = null;
+    }, []);
+
+    /** La cible d'un dépôt « dedans » sous le pointeur, s'il y en a une d'acceptée. */
+    const targetAt = useCallback((clientX: number, clientY: number): { el: HTMLElement; id: string } | null => {
+        const options = intoRef.current;
+        const dragged = draggedRef.current;
+        if (!options || dragged === null || typeof document.elementFromPoint !== 'function') return null;
+        const el = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(options.selector);
+        const id = el?.dataset.dropId;
+        if (!el || id === undefined) return null;
+        const box = el.getBoundingClientRect();
+        if (!inMiddleHalf(box.top, box.bottom, clientY)) return null;
+        if (options.accepts && !options.accepts(dragged, id)) return null;
+        return { el, id };
+    }, []);
+
     // `handlers.current` casse la circularité : `endDrag` doit retirer des
     // fonctions qui, elles, doivent pouvoir l'appeler.
     const handlers = useRef<{
@@ -281,6 +330,7 @@ export function useDragReorder<L extends HTMLElement = HTMLElement, B extends HT
             window.removeEventListener('keydown', h.keydown);
         }
         hideBar();
+        clearOver();
         document.body.style.removeProperty('cursor');
         document.body.style.removeProperty('user-select');
         pressRef.current = null;
@@ -289,7 +339,7 @@ export function useDragReorder<L extends HTMLElement = HTMLElement, B extends HT
             setDraggingId(null);
             onDragStateChangeRef.current?.(false);
         }
-    }, [hideBar]);
+    }, [hideBar, clearOver]);
 
     const endDragRef = useRef(endDrag);
     endDragRef.current = endDrag;
@@ -308,6 +358,17 @@ export function useDragReorder<L extends HTMLElement = HTMLElement, B extends HT
                     document.body.style.cursor = 'grabbing';
                     document.body.style.userSelect = 'none';
                 }
+                const target = targetAt(e.clientX, e.clientY);
+                if (target) {
+                    if (overRef.current?.el !== target.el) {
+                        clearOver();
+                        target.el.setAttribute('data-drop-over', '');
+                        overRef.current = target;
+                    }
+                    hideBar();
+                    return;
+                }
+                clearOver();
                 showBarRef.current(e.clientX, e.clientY);
             },
             up: (e) => {
@@ -315,7 +376,12 @@ export function useDragReorder<L extends HTMLElement = HTMLElement, B extends HT
                 if (!press || e.pointerId !== press.pointerId) return;
                 const dragged = draggedRef.current;
                 const gap = spotRef.current?.gap ?? null;
+                const over = overRef.current?.id ?? null;
                 endDragRef.current();
+                if (dragged !== null && over !== null) {
+                    intoRef.current?.onDrop(dragged, over);
+                    return;
+                }
                 if (dragged !== null && gap !== null) {
                     const next = reordered(idsRef.current, dragged, gap);
                     if (next) onReorderRef.current(next);

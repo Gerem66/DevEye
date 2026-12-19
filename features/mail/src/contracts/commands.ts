@@ -186,7 +186,7 @@ export const mailFolderCreate = {
 
 /**
  * Renommé sur le serveur, à la même place dans l'arborescence ; le cache de ses
- * messages survit. Un dossier spécial (réception, envoyés, corbeille…) ne se
+ * messages survit, celui de ses sous-dossiers aussi. Un dossier spécial (réception, envoyés, corbeille…) ne se
  * renomme ni ne se supprime : les clients le repèrent à son rôle.
  */
 export const mailFolderRename = {
@@ -205,6 +205,18 @@ export const mailFolderDelete = {
     output: z.object({ id: folderId })
 };
 
+/**
+ * Rangé sous un autre dossier (`parentId`), ou sorti à la racine (`null`), sur
+ * le serveur de mail : ses sous-dossiers le suivent, son cache et le leur
+ * restent. Un dossier spécial ne se range pas, mais reçoit.
+ */
+export const mailFolderMove = {
+    command: 'mail.folderMove' as const,
+    input: z.object({ folderId, parentId: folderId.nullable() }),
+    output: z.object({ folder: mailFolderSchema })
+};
+
+/** `ids` est l'ordre complet des dossiers du compte, en profondeur : les frères s'y lisent dans leur ordre. */
 export const mailFolderReorder = {
     command: 'mail.folderReorder' as const,
     input: z.object({ accountId, ids: z.array(folderId).min(1) }),
@@ -457,6 +469,7 @@ export const mailCommands = [
     mailFolderCreate,
     mailFolderRename,
     mailFolderDelete,
+    mailFolderMove,
     mailFolderReorder,
     mailFolderSync,
     mailFolderPrefetch,

@@ -123,8 +123,9 @@ export interface MailFoldersRepo {
     reorder(accountId: number, ids: number[]): Promise<void>;
     /** Re-key a folder's encrypted name, for a tier switch. */
     updateNameEnc(id: number, nameEnc: string): Promise<void>;
-    /** Le dossier renommé sur le serveur : son chemin et son nom changent, son cache reste. */
-    rename(id: number, imapPath: string, nameEnc: string): Promise<void>;
+    /** Le chemin d'un dossier que le serveur vient de déplacer, lui ou son parent : son cache reste. */
+    setPath(accountId: number, id: number, imapPath: string): Promise<void>;
+    setParent(accountId: number, id: number, parentId: number | null): Promise<void>;
     /** Retire les dossiers du compte absents de `keptPaths` ; leurs messages suivent par la clé étrangère. */
     deleteMissing(accountId: number, keptPaths: readonly string[]): Promise<number>;
 }
@@ -492,11 +493,18 @@ function foldersRepo(q: SdkQueryable): MailFoldersRepo {
         async updateNameEnc(id, nameEnc) {
             await q.execute('UPDATE mail_folders SET name_enc = ? WHERE id = ?', [nameEnc, id]);
         },
-        async rename(id, imapPath, nameEnc) {
-            await q.execute('UPDATE mail_folders SET imap_path = ?, name_enc = ? WHERE id = ?', [
+        async setPath(accountId, id, imapPath) {
+            await q.execute('UPDATE mail_folders SET imap_path = ? WHERE id = ? AND account_id = ?', [
                 imapPath,
-                nameEnc,
-                id
+                id,
+                accountId
+            ]);
+        },
+        async setParent(accountId, id, parentId) {
+            await q.execute('UPDATE mail_folders SET parent_id = ? WHERE id = ? AND account_id = ?', [
+                parentId,
+                id,
+                accountId
             ]);
         },
         async deleteMissing(accountId, keptPaths) {

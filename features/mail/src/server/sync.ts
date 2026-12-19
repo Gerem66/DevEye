@@ -1,7 +1,7 @@
 import { MAIL_MESSAGE_PAGE_SIZE, type MailFolderRow } from '../contracts/domain';
 import type { SdkCipher } from '@deveye/types/sdk/server';
 
-import type { MailSession, RemoteEnvelope } from './client';
+import type { FolderPathChange, MailSession, RemoteEnvelope } from './client';
 import { parseMail } from './parse';
 import type { MailRepo } from './repo';
 import { encryptEnvelope } from './_shared';
@@ -107,7 +107,69 @@ export async function syncAccountFolders(
         accountId,
         remote.map((folder) => folder.imapPath)
     );
-    return repo.folders.listByAccount(accountId);
+    // Les parents après coup : un sous-dossier peut être listé avant le sien.
+    // Un parent que le serveur ne laisse pas ouvrir (`[Gmail]`) n'a pas de
+    // ligne, et son enfant se range à la racine.
+    const rows = await repo.folders.listByAccount(accountId);
+    const idByPath = new Map(rows.map((row) => [row.imap_path, row.id]));
+    const parentPathOf = new Map(remote.map((folder) => [folder.imapPath, folder.parentPath]));
+    for (const row of rows) {
+        const parentPath = parentPathOf.get(row.imap_path) ?? null;
+        const parentId = parentPath === null ? null : (idByPath.get(parentPath) ?? null);
+        if (row.parent_id !== parentId) {
+            await repo.folders.setParent(accountId, row.id, parentId);
+            row.parent_id = parentId;
+        }
+    }
+    return rows;
+}
+
+/**
+ * Récrit en place, dans le cache, le chemin d'un dossier que le serveur vient
+ * de déplacer et celui de ses sous-dossiers, qu'il a emportés. La relecture qui
+ * suit les retrouve alors sous leur nouveau chemin : sans cela elle les
+ * prendrait pour des dossiers neufs, et jetterait leurs messages avec les
+ * anciens.
+ */
+export async function repathSubtree(
+    repo: MailRepo,
+    accountId: number,
+    from: string,
+    to: FolderPathChange
+): Promise<void> {
+    const below = `${from}${to.delimiter}`;
+    for (const row of await repo.folders.listByAccount(accountId)) {
+        if (row.imap_path === from) await repo.folders.setPath(accountId, row.id, to.path);
+        else if (row.imap_path.startsWith(below)) {
+            await repo.folders.setPath(accountId, row.id, `${to.path}${row.imap_path.slice(from.length)}`);
+        }
+    }
+}
+
+/** Renomme le dossier sur le serveur, à la même place, et relit la liste : son cache et celui de ses sous-dossiers restent. */
+export async function renameFolder(
+    session: MailSession,
+    repo: MailRepo,
+    cipher: SdkCipher,
+    folder: MailFolderRow,
+    name: string
+): Promise<void> {
+    const change = await session.renameFolder(folder.imap_path, name);
+    await repathSubtree(repo, folder.account_id, folder.imap_path, change);
+    await syncAccountFolders(session, repo, cipher, folder.account_id);
+}
+
+/** Range le dossier sous `parent`, ou à la racine (`null`), sur le serveur, et relit la liste. */
+export async function moveFolder(
+    session: MailSession,
+    repo: MailRepo,
+    cipher: SdkCipher,
+    folder: MailFolderRow,
+    parent: MailFolderRow | null
+): Promise<void> {
+    const change = await session.moveFolder(folder.imap_path, parent?.imap_path ?? null);
+    await repathSubtree(repo, folder.account_id, folder.imap_path, change);
+    await syncAccountFolders(session, repo, cipher, folder.account_id);
 }
 
 /**

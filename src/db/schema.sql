@@ -1990,6 +1990,7 @@ CREATE TABLE `mail_accounts` (
 CREATE TABLE `mail_folders` (
   `id` int NOT NULL AUTO_INCREMENT,
   `account_id` int NOT NULL,
+  `parent_id` int DEFAULT NULL,
   `imap_path` varchar(1024) COLLATE utf8mb4_general_ci NOT NULL,
   `name_enc` text COLLATE utf8mb4_general_ci NOT NULL,
   `special_use` varchar(16) COLLATE utf8mb4_general_ci NOT NULL DEFAULT 'other',
@@ -2001,7 +2002,9 @@ CREATE TABLE `mail_folders` (
   `total_count` int NOT NULL DEFAULT '0',
   PRIMARY KEY (`id`),
   KEY `idx_mail_folders_account` (`account_id`),
-  CONSTRAINT `fk_mail_folder_account` FOREIGN KEY (`account_id`) REFERENCES `mail_accounts` (`id`) ON DELETE CASCADE
+  KEY `fk_mail_folder_parent` (`parent_id`),
+  CONSTRAINT `fk_mail_folder_account` FOREIGN KEY (`account_id`) REFERENCES `mail_accounts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_mail_folder_parent` FOREIGN KEY (`parent_id`) REFERENCES `mail_folders` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 CREATE TABLE `mail_messages` (

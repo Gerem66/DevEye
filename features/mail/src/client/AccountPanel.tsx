@@ -16,7 +16,7 @@ interface AccountPanelProps {
     onSelect: (account: MailAccount) => void;
     onToggle: (account: MailAccount) => void;
     onReorder: (ids: number[]) => void;
-    /** A card is being dragged — the host pauses its polling meanwhile. */
+    /** Une carte ou un dossier est en cours de glissé : l'hôte suspend ses relectures. */
     onDragStateChange: (dragging: boolean) => void;
     onAdd: () => void;
     folders: MailFolder[];
@@ -26,6 +26,10 @@ interface AccountPanelProps {
     onSelectFolder: (folder: MailFolder) => void;
     /** Un geste du menu ⋯ d'un dossier. */
     onFolderAction: (folder: MailFolder, action: FolderAction) => void;
+    /** L'ordre complet des dossiers après un glissé entre frères. */
+    onFolderReorder: (ids: number[]) => void;
+    /** Ranger un dossier dans un autre, ou le sortir à la racine (`null`). */
+    onFolderNest: (folder: MailFolder, parent: MailFolder | null) => void;
     /** Un dossier de plus, à la racine de la boîte. */
     onAddFolder: () => void;
     /** Which slide shows — controlled by the host, which also sizes the column around it. */
@@ -59,6 +63,8 @@ export function AccountPanel({
     selectedFolderId,
     onSelectFolder,
     onFolderAction,
+    onFolderReorder,
+    onFolderNest,
     onAddFolder,
     showList,
     onShowList
@@ -124,6 +130,9 @@ export function AccountPanel({
                                             selectedId={selectedFolderId}
                                             onSelect={onSelectFolder}
                                             onAction={onFolderAction}
+                                            onReorder={onFolderReorder}
+                                            onNest={onFolderNest}
+                                            onDragStateChange={onDragStateChange}
                                         />
                                         <Button
                                             variant='ghost'

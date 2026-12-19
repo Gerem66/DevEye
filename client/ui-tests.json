@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 627,
+  "ceiling": 626,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -438,7 +438,6 @@
     "features/mail/src/client/ConfirmPopup.tsx",
     "features/mail/src/client/EmptyState.tsx",
     "features/mail/src/client/FolderNamePopup.tsx",
-    "features/mail/src/client/FolderTree.tsx",
     "features/mail/src/client/ImageSourcesPopup.tsx",
     "features/mail/src/client/Mail.tsx",
     "features/mail/src/client/MailAccessPanel.tsx",

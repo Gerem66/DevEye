@@ -83,8 +83,15 @@ export default function Mail(_props: FeatureViewProps) {
     const [accountsLoading, setAccountsLoading] = useState(true);
     const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
     const [busyAccounts, setBusyAccounts] = useState<ReadonlySet<number>>(new Set());
-    /** A card is being dragged: the periodic reload must not reshuffle under it. */
+    /** Une carte ou un dossier est en cours de glissé : aucune relecture ne doit les remanier dessous. */
     const draggingRef = useRef(false);
+    /**
+     * Les gestes d'ordre et de rangement des dossiers : `seq` les compte,
+     * `pending` dit ceux dont le serveur n'a pas répondu. Une relecture partie
+     * avant l'un d'eux rendrait l'arbre d'avant et déferait ce que l'écran
+     * vient de poser : elle se tait, celle qui suit le geste fait foi.
+     */
+    const folderEditsRef = useRef({ seq: 0, pending: 0 });
     const selectedAccountIdRef = useRef<number | null>(null);
     /**
      * Boîte ouverte en pause d'offre : ce qui partirait seul vers IMAP (relève à
@@ -338,10 +345,14 @@ export default function Mail(_props: FeatureViewProps) {
      */
     const refreshFolders = useCallback(async () => {
         const accountId = selectedAccountIdRef.current;
-        if (accountId === null) return;
+        // Pendant un glissé, l'arbre ne doit pas se refaire sous le pointeur :
+        // la fin du geste relit.
+        if (accountId === null || draggingRef.current) return;
+        const { seq } = folderEditsRef.current;
         try {
             const res = await api.send('mail.folderList', { accountId });
             if (selectedAccountIdRef.current !== accountId) return;
+            if (folderEditsRef.current.seq !== seq || folderEditsRef.current.pending > 0) return;
             setFolders(res.folders);
         } catch {
             // On garde l'arborescence affichée : elle reste vraie à un tick près.
@@ -744,6 +755,43 @@ export default function Mail(_props: FeatureViewProps) {
         } catch (e) {
             setError(errorNote(e, 'Suppression du dossier impossible.'));
         }
+    }
+
+    /** Un geste sur les dossiers, puis l'arbre relu une fois que le serveur a répondu au dernier en cours. */
+    async function editFolders(send: () => Promise<unknown>, failure: string): Promise<void> {
+        const edits = folderEditsRef.current;
+        edits.seq++;
+        edits.pending++;
+        try {
+            await send();
+        } catch (e) {
+            setError(errorNote(e, failure));
+        } finally {
+            edits.pending--;
+        }
+        await refreshFolders();
+    }
+
+    /** L'ordre d'affichage, propre à DevEye : posé tout de suite, l'arbre relu fait foi si le serveur refuse. */
+    function reorderFolders(ids: number[]): void {
+        const accountId = selectedAccountIdRef.current;
+        if (accountId === null) return;
+        setFolders((prev) => {
+            const byId = new Map(prev.map((f) => [f.id, f]));
+            return ids.flatMap((id) => byId.get(id) ?? []);
+        });
+        void editFolders(
+            () => api.send('mail.folderReorder', { accountId, ids }),
+            'Réorganisation des dossiers impossible.'
+        );
+    }
+
+    /** Un dossier rangé dans un autre, ou sorti à la racine, sur le serveur de mail. */
+    function nestFolder(folder: MailFolder, parent: MailFolder | null): void {
+        void editFolders(
+            () => withSecrecy(() => api.send('mail.folderMove', { folderId: folder.id, parentId: parent?.id ?? null })),
+            'Ce dossier n’a pas pu être rangé.'
+        );
     }
 
     function handleFolderAction(folder: MailFolder, action: FolderAction): void {
@@ -1206,6 +1254,7 @@ export default function Mail(_props: FeatureViewProps) {
                             onReorder={handleAccountReorder}
                             onDragStateChange={(active) => {
                                 draggingRef.current = active;
+                                if (!active) void refreshFolders();
                             }}
                             onAdd={() => void openAccountForm(null)}
                             folders={folders}
@@ -1216,6 +1265,8 @@ export default function Mail(_props: FeatureViewProps) {
                                 setMobileView('messages');
                             }}
                             onFolderAction={handleFolderAction}
+                            onFolderReorder={reorderFolders}
+                            onFolderNest={nestFolder}
                             onAddFolder={() => void createFolder(null)}
                             showList={showAccountList}
                             onShowList={() => setShowAccountList(true)}
