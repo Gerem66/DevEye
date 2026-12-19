@@ -61,6 +61,13 @@ import type { UptimeRepo } from './repo';
 
 /** Élagage des pings bruts et du journal des intégrités, une fois par heure. */
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+/**
+ * Lignes retirées par requête à l'élagage, et paquets par service et par tour.
+ * Une suppression retient les écritures des sondes le temps qu'elle dure : le
+ * paquet la garde brève, et ce qu'un tour n'a pas pris, le suivant le prendra.
+ */
+const PRUNE_BATCH = 5_000;
+const PRUNE_BATCHES_MAX = 20;
 
 /** What a reading of the files found. */
 export type IntegrityReading =
@@ -501,6 +508,17 @@ function webhookPayload(alert: {
     return { event: alert.event, service: alert.service, url: alert.url, at: alert.at };
 }
 
+/** Efface par paquets jusqu'à épuisement, ou jusqu'au plafond du tour. */
+async function pruneInBatches(prune: (limit: number) => Promise<number>): Promise<number> {
+    let total = 0;
+    for (let round = 0; round < PRUNE_BATCHES_MAX; round++) {
+        const gone = await prune(PRUNE_BATCH);
+        total += gone;
+        if (gone < PRUNE_BATCH) break;
+    }
+    return total;
+}
+
 export class UptimeMonitor {
     /** La boucle des sondes, et l'élagage horaire : deux tickers du SDK. */
     private readonly ticker: FeatureService;
@@ -579,12 +597,17 @@ export class UptimeMonitor {
      */
     private async prune(): Promise<void> {
         try {
-            const pruned = await this.deps.repo.history.pruneByRetention(Math.floor(Date.now() / 1000));
-            if (pruned.checks + pruned.readings > 0) {
-                this.deps.logger.info(
-                    { uptimeChecks: pruned.checks, integrityReadings: pruned.readings },
-                    'Pruned old uptime checks'
-                );
+            const { services, history } = this.deps.repo;
+            const now = Math.floor(Date.now() / 1000);
+            let uptimeChecks = 0;
+            let integrityReadings = 0;
+            for (const { id, retention_days } of await services.listRetentions()) {
+                const before = now - retention_days * 86400;
+                uptimeChecks += await pruneInBatches((limit) => history.pruneChecks(id, before, limit));
+                integrityReadings += await pruneInBatches((limit) => history.pruneReadings(id, before, limit));
+            }
+            if (uptimeChecks + integrityReadings > 0) {
+                this.deps.logger.info({ uptimeChecks, integrityReadings }, 'Pruned old uptime checks');
             }
         } catch (e) {
             this.deps.logger.error(

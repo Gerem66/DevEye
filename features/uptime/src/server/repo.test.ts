@@ -53,6 +53,24 @@ describe('la liste des dus', () => {
     });
 });
 
+describe("l'élagage", () => {
+    it('supprime dans une seule table, bornée à un service et à un paquet', async () => {
+        const { q, calls } = recording();
+        const { history } = createRepo(q);
+        await history.pruneChecks(4, 1_000, 5_000);
+        await history.pruneReadings(4, 1_000, 5_000);
+        assert.deepEqual(
+            calls.map((call) => flat(call.sql)),
+            [
+                'DELETE FROM uptime_checks WHERE service_id = ? AND checked_at < ? LIMIT ?',
+                'DELETE FROM ft_uptime_integrity_readings WHERE service_id = ? AND checked_at < ? LIMIT ?'
+            ]
+        );
+        assert.deepEqual(calls[0].params, [4, 1_000, 5_000]);
+        assert.deepEqual(calls[1].params, [4, 1_000, 5_000]);
+    });
+});
+
 describe('les listes du stock', () => {
     it('rendent services et pages du plus ancien au plus récent, sous le filtre du compteur', async () => {
         // Une page porte un identifiant à part : un service déplacé ne doit jamais la rencontrer.

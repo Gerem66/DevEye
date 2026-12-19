@@ -66,6 +66,11 @@ export interface UptimeWindowStat {
     avgMs: number | null;
 }
 
+export interface UptimeRetentionRow {
+    id: number;
+    retention_days: number;
+}
+
 export interface UptimeServicesRepo {
     listByWorkspace(workspaceId: number): Promise<UptimeServiceRow[]>;
     countInWorkspaces(workspaceIds: readonly number[]): Promise<number>;
@@ -113,6 +118,8 @@ export interface UptimeServicesRepo {
      * ils resteraient en tête de file et affameraient les autres.
      */
     listDue(now: number, limit: number, planPaused: readonly number[]): Promise<UptimeServiceRow[]>;
+    /** Les services qui élaguent leur historique, tous espaces confondus, avec leur rétention en jours. */
+    listRetentions(): Promise<UptimeRetentionRow[]>;
     /** Write back the outcome of a probe. */
     recordProbe(id: number, result: UptimeProbeResult): Promise<void>;
     /** Integrity: write back a reading of the files; `baseline` only when it was learned at this reading. */
@@ -220,11 +227,12 @@ export interface UptimeHistoryRepo {
     /** La dernière lecture qui a retrouvé la référence ou l'a apprise, `null` sans aucune. */
     lastConformAt(serviceId: number): Promise<number | null>;
     /**
-     * Drop raw pings and readings of the files older than each service's own
-     * `retention_days`. Services with no retention keep everything; the daily
-     * rollup is never touched.
+     * Retire au plus `limit` mesures du service antérieures à `before`, et rend
+     * leur nombre. L'agrégat journalier n'est jamais touché.
      */
-    pruneByRetention(now: number): Promise<{ checks: number; readings: number }>;
+    pruneChecks(serviceId: number, before: number, limit: number): Promise<number>;
+    /** Comme {@link pruneChecks}, pour les lectures des fichiers. */
+    pruneReadings(serviceId: number, before: number, limit: number): Promise<number>;
 }
 
 export interface UptimeRepo {
@@ -445,6 +453,11 @@ function servicesRepo(q: SdkQueryable): UptimeServicesRepo {
                  ORDER BY last_checked_at IS NOT NULL, last_checked_at ASC
                  LIMIT ?`,
                 skip ? [now, [...planPaused], limit] : [now, limit]
+            );
+        },
+        async listRetentions() {
+            return q.query<UptimeRetentionRow>(
+                'SELECT id, retention_days FROM uptime_services WHERE retention_days IS NOT NULL'
             );
         },
         async recordIntegrity(id, reading) {
@@ -766,20 +779,24 @@ function historyRepo(q: SdkQueryable): UptimeHistoryRepo {
             const at = rows[0]?.at;
             return at === null || at === undefined ? null : Number(at);
         },
-        async pruneByRetention(now) {
-            const checks = await q.execute(
-                `DELETE c FROM uptime_checks c
-                 JOIN uptime_services s ON s.id = c.service_id
-                 WHERE s.retention_days IS NOT NULL AND c.checked_at < ? - s.retention_days * 86400`,
-                [now]
+        async pruneChecks(serviceId, before, limit) {
+            // Bornée à un service et à un paquet. Jointe à `uptime_services`
+            // pour y lire la rétention, la suppression verrouille toutes les
+            // mesures et tous les services le temps qu'elle dure, et aucune
+            // sonde n'écrit plus son résultat.
+            const res = await q.execute('DELETE FROM uptime_checks WHERE service_id = ? AND checked_at < ? LIMIT ?', [
+                serviceId,
+                before,
+                limit
+            ]);
+            return res.affectedRows;
+        },
+        async pruneReadings(serviceId, before, limit) {
+            const res = await q.execute(
+                'DELETE FROM ft_uptime_integrity_readings WHERE service_id = ? AND checked_at < ? LIMIT ?',
+                [serviceId, before, limit]
             );
-            const readings = await q.execute(
-                `DELETE r FROM ft_uptime_integrity_readings r
-                 JOIN uptime_services s ON s.id = r.service_id
-                 WHERE s.retention_days IS NOT NULL AND r.checked_at < ? - s.retention_days * 86400`,
-                [now]
-            );
-            return { checks: checks.affectedRows, readings: readings.affectedRows };
+            return res.affectedRows;
         }
     };
 }

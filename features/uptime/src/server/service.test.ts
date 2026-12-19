@@ -84,6 +84,21 @@ function fakeRepo(over: Partial<UptimeServiceRow> = {}): FakeRepo {
     const unused = async () => {
         throw new Error('non attendu ici');
     };
+    /** Retire en place au plus `limit` lignes du service antérieures à `before`, comme le `DELETE … LIMIT`. */
+    const pruneFrom = (
+        list: { service_id: number; checked_at: number }[],
+        serviceId: number,
+        before: number,
+        limit: number
+    ): number => {
+        let gone = 0;
+        for (let i = list.length - 1; i >= 0 && gone < limit; i--) {
+            if (list[i].service_id !== serviceId || list[i].checked_at >= before) continue;
+            list.splice(i, 1);
+            gone++;
+        }
+        return gone;
+    };
     return {
         rows,
         checks,
@@ -137,6 +152,10 @@ function fakeRepo(over: Partial<UptimeServiceRow> = {}): FakeRepo {
                 r.integrity_verdict = null;
                 r.integrity_pending_since = null;
             },
+            listRetentions: async () =>
+                rows.flatMap((r) =>
+                    r.retention_days === null ? [] : [{ id: r.id, retention_days: r.retention_days }]
+                ),
             listDeploySources: async (ids) => sources.filter((x) => ids.includes(x.service_id)),
             setDeploySources: unused,
             setDeployHook: unused,
@@ -226,7 +245,8 @@ function fakeRepo(over: Partial<UptimeServiceRow> = {}): FakeRepo {
                     .map((r) => r.checked_at);
                 return ats.length > 0 ? Math.max(...ats) : null;
             },
-            pruneByRetention: async () => ({ checks: 0, readings: 0 })
+            pruneChecks: async (serviceId, before, limit) => pruneFrom(checks, serviceId, before, limit),
+            pruneReadings: async (serviceId, before, limit) => pruneFrom(readings, serviceId, before, limit)
         },
         // Les pages de statut ont leurs propres tests (`pages.test.ts`).
         pages: {} as UptimePagesRepo,
@@ -259,6 +279,71 @@ describe("la boucle et l'élagage", () => {
             deps.recorded.tickers.map((t) => t.intervalMs),
             [10_000, 60 * 60 * 1000]
         );
+    });
+
+    /** `count` mesures du service, toutes à `checkedAt`. */
+    function checksAt(serviceId: number, checkedAt: number, count: number): UptimeCheckRow[] {
+        return Array.from({ length: count }, (_, i) => ({
+            id: i + 1,
+            service_id: serviceId,
+            checked_at: checkedAt,
+            up: 1,
+            integrity_down: 0,
+            http_status: 200,
+            response_ms: 80,
+            error: null
+        }));
+    }
+
+    it('élague chaque service à sa propre rétention, et ne touche pas à celui qui garde tout', async () => {
+        const repo = fakeRepo({ retention_days: 30 });
+        repo.rows.push({ ...repo.rows[0], id: 2, retention_days: 7 }, { ...repo.rows[0], id: 3, retention_days: null });
+        const tenDaysAgo = Math.floor(Date.now() / 1000) - 10 * 86400;
+        repo.checks.push(...[1, 2, 3].flatMap((id) => checksAt(id, tenDaysAgo, 2)));
+        repo.readings.push(
+            ...[1, 2, 3].map((id) => ({
+                id,
+                service_id: id,
+                checked_at: tenDaysAgo,
+                outcome: 'conform' as const,
+                file_count: 1,
+                slowest_ms: 10,
+                detail: null
+            }))
+        );
+
+        await monitorWith(repo).deps.recorded.tickers[1].tick();
+
+        assert.deepEqual(
+            repo.checks.map((c) => c.service_id),
+            [1, 1, 3, 3]
+        );
+        assert.deepEqual(
+            repo.readings.map((r) => r.service_id),
+            [1, 3]
+        );
+    });
+
+    it('retire par paquets de 5 000, et laisse au tour suivant ce qui dépasse vingt paquets', async () => {
+        const repo = fakeRepo({ retention_days: 1 });
+        repo.checks.push(...checksAt(1, 0, 100_001));
+        const limits: number[] = [];
+        const pruneChecks = repo.history.pruneChecks;
+        repo.history.pruneChecks = (serviceId, before, limit) => {
+            limits.push(limit);
+            return pruneChecks(serviceId, before, limit);
+        };
+        const { deps } = monitorWith(repo);
+
+        await deps.recorded.tickers[1].tick();
+        assert.deepEqual(
+            limits,
+            Array.from({ length: 20 }, () => 5_000)
+        );
+        assert.equal(repo.checks.length, 1);
+
+        await deps.recorded.tickers[1].tick();
+        assert.equal(repo.checks.length, 0);
     });
 });
 

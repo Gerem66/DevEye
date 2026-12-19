@@ -295,7 +295,10 @@ rétention ne coûte que le détail ping par ping : la courbe de disponibilité,
 elle, reste complète.
 
 L'élagage est un second ticker du service du module, lancé au démarrage puis
-toutes les heures.
+toutes les heures. Il passe service par service et par paquets de 5 000 lignes,
+vingt au plus par tour : une suppression jointe à `uptime_services` verrouille
+tout l'historique et les services eux-mêmes, et les sondes n'écrivent plus rien
+tant qu'elle dure.
 
 `uptime.history` choisit le pas depuis la fenêtre demandée : brut jusqu'à 24 h,
 horaire jusqu'à 30 j (`GROUP BY` sur le brut), journalier au-delà (lecture

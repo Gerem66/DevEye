@@ -31,6 +31,10 @@
       "kind": "bounded",
       "reason": "La clause assemblée commence toujours par service_id = ?, pour un service que la commande vient de lire par findVisible (son espace ou un partage)."
     },
+    "src/server/repo.ts#listRetentions": {
+      "kind": "service",
+      "reason": "L'élagage lit la rétention des services de tous les espaces."
+    },
     "src/server/repo.ts#markDeployHookCalled": {
       "kind": "row",
       "reason": "Le service vient d'être relu par le condensé du jeton de son adresse d'appel."
@@ -38,10 +42,6 @@
     "src/server/repo.ts#markIncidentNotified": {
       "kind": "service",
       "reason": "La sonde marque l'incident qu'elle vient d'ouvrir."
-    },
-    "src/server/repo.ts#pruneByRetention": {
-      "kind": "service",
-      "reason": "La rétention élague les mesures et les lectures anciennes de tous les espaces."
     },
     "src/server/repo.ts#recordIntegrity": {
       "kind": "service",

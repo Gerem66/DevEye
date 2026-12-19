@@ -172,6 +172,7 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
                 });
             },
             listDue: async () => [],
+            listRetentions: async () => [],
             recordProbe: async () => undefined,
             recordIntegrity: async () => undefined,
             resetIntegrity: async (id) => {
@@ -232,7 +233,8 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
             lastOutcome: async () => null,
             lastConformAt: async () => null,
             clearIntegrityDown: async () => undefined,
-            pruneByRetention: async () => ({ checks: 0, readings: 0 })
+            pruneChecks: async () => 0,
+            pruneReadings: async () => 0
         },
         // Les pages de statut ont leurs propres tests (`pages.test.ts`).
         pages: {} as UptimePagesRepo,
