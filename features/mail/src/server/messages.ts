@@ -11,12 +11,14 @@ import {
     mailSend
 } from '../contracts/commands';
 import type { MailAddress, MailMessageSummary } from '../contracts/domain';
+import { parseMailQuery } from '../contracts/query';
 import { defineSdkFeature, FeatureError, logFailure } from '@deveye/types/sdk/server';
 
 import * as mailClient from './client';
 import { parseMail, sanitizeParsed, type ParsedMail } from './parse';
 import { imageSourcesFor } from './sanitize';
 import type { MailRepo } from './repo';
+import { matchesLocally, toImapSearches } from './search';
 import { cacheEnvelopes, refreshFolderCounts } from './sync';
 import {
     accountCipher,
@@ -28,10 +30,8 @@ import {
     loadAccount,
     loadFolderWithAccount,
     loadMessageChain,
-    messageMatchesTerms,
     parseTrustedImageDomains,
     refreshCallback,
-    searchTerms,
     toMessageSummaryDTO,
     WRITE
 } from './_shared';
@@ -83,6 +83,13 @@ const SEARCH_SCAN_LIMIT = 5000;
  */
 const REMOTE_FETCH_LIMIT = 200;
 
+/**
+ * Le plafond des UID gardés d'une réponse du serveur de mail, les plus récents
+ * d'abord : un critère large (« avec une pièce jointe », un mot courant) en
+ * rend autant que la boîte a de messages.
+ */
+const REMOTE_HIT_LIMIT = 2000;
+
 export const mailMessageSearchFeature = defineSdkFeature<
     MailRepo,
     typeof mailMessageSearch.command,
@@ -95,23 +102,27 @@ export const mailMessageSearchFeature = defineSdkFeature<
         await assertMailUnlocked(ctx, account.security_tier);
         const cipher = await accountCipher(ctx, account);
 
-        const terms = searchTerms(input.query);
-        // Zod already rejects an empty query, but a query of pure whitespace
-        // survives it and would otherwise match every single message.
-        if (terms.length === 0) {
+        const { query, issues, empty } = parseMailQuery(input.query);
+        if (issues.length > 0) throw new FeatureError('validation', issues[0].message);
+        // Zod already rejects an empty query, but one that says nothing (blanks,
+        // a keyword still waiting for its value) survives it and would otherwise
+        // match every single message.
+        if (empty) {
             return { messages: [], truncated: false, scanned: 0, remote: false, remoteError: null };
         }
 
-        // Leg 1 — the cache. Always runs, always cheap, and is the whole answer
-        // if the mailbox turns out to be unreachable.
+        // Leg 1, the cache. Always runs, always cheap, and is the whole answer
+        // if the mailbox turns out to be unreachable. It only vouches for what
+        // an envelope can settle: an excluded word that might sit in the body
+        // is left to the mail server.
         const rows = await ctx.repo.messages.listForSearch(input.folderId, SEARCH_SCAN_LIMIT);
         const found = new Map<number, MailMessageSummary>();
         for (const row of rows) {
             const summary = await toMessageSummaryDTO(cipher, row, account.id);
-            if (messageMatchesTerms(summary, terms)) found.set(summary.id, summary);
+            if (matchesLocally(query, summary)) found.set(summary.id, summary);
         }
 
-        // Leg 2 — the mail server, which can see bodies and messages that were
+        // Leg 2, the mail server, which can see bodies and messages that were
         // never synced. Best-effort by design: an unreachable mailbox degrades
         // the search to its cached half rather than failing it.
         let remote = false;
@@ -119,7 +130,13 @@ export const mailMessageSearchFeature = defineSdkFeature<
         try {
             await imapFor(ctx, account, async (credentials) => {
                 const refresh = refreshCallback(ctx, account, credentials, cipher);
-                const uids = await mailClient.searchMessageUids(credentials, folder.imap_path, terms, refresh);
+                const hits = await mailClient.searchMessageUids(
+                    credentials,
+                    folder.imap_path,
+                    toImapSearches(query),
+                    refresh
+                );
+                const uids = hits.sort((a, b) => b - a).slice(0, REMOTE_HIT_LIMIT);
 
                 const cached = await ctx.repo.messages.listByFolderUids(folder.id, uids);
                 const known = new Set(cached.map((r) => r.uid));
@@ -140,6 +157,8 @@ export const mailMessageSearchFeature = defineSdkFeature<
                 }
                 for (const row of await ctx.repo.messages.listByFolderUids(folder.id, uids)) {
                     const summary = await toMessageSummaryDTO(cipher, row, account.id);
+                    // IMAP n'a pas de clé pour « avec une pièce jointe » : l'enveloppe tranche.
+                    if (query.hasAttachment !== null && summary.hasAttachments !== query.hasAttachment) continue;
                     found.set(summary.id, summary);
                 }
             });

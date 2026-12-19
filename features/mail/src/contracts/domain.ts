@@ -21,8 +21,8 @@ export const MAIL_SUBJECT_MAX_LENGTH = 998; // RFC 5322 line-length ceiling
 export const MAIL_SNIPPET_MAX_LENGTH = 280;
 export const MAIL_FOLDER_NAME_MAX_LENGTH = 100;
 
-/** Upper bound on a `mail.messageSearch` query — a needle, not a document. */
-export const MAIL_SEARCH_QUERY_MAX_LENGTH = 128;
+/** Le plafond d'une recherche, mots-clés compris (`query.ts`) : une aiguille, pas un document. */
+export const MAIL_SEARCH_QUERY_MAX_LENGTH = 256;
 
 /**
  * Plancher de la cadence de relève. Une relève ouvre une connexion IMAP par

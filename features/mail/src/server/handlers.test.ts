@@ -18,6 +18,7 @@ import {
     mailGetSettings,
     mailMessageGet,
     mailMessageList,
+    mailMessageSearch,
     mailMessageSetFlagsMany,
     mailOAuthFinish,
     mailOAuthProviders,
@@ -225,7 +226,11 @@ function fakeRepo(projections: Record<number, number[]> = {}): FakeRepo {
                     .slice(0, limit),
             findById: async (id) => messageRows.find((m) => m.id === id) ?? null,
             listAllByFolder: unused,
-            listForSearch: unused,
+            listForSearch: async (folderId, limit) =>
+                messageRows
+                    .filter((m) => m.folder_id === folderId)
+                    .sort((a, b) => b.date - a.date || b.id - a.id)
+                    .slice(0, limit),
             listByFolderUids: unused,
             listFlagsWindow: unused,
             updateEnvelopeEnc: unused,
@@ -665,6 +670,57 @@ describe('mail.messageSetFlagsMany', () => {
             flags: { seen: true }
         });
         assert.deepEqual(result, { count: 0 });
+    });
+});
+
+describe('mail.messageSearch', () => {
+    /** La boîte est en pause : la jambe distante est refusée, et la recherche se replie sur le cache. */
+    function mailbox(): TestContext<FakeRepo> {
+        const repo = fakeRepo();
+        repo.accountRows.push(row({ id: 8, workspace_id: 1 }));
+        repo.folderRows.push(folderRow(10, 8));
+        const envelope = (id: number, subject: string, address: string, seen: 0 | 1): MailMessageRow => ({
+            id,
+            folder_id: 10,
+            uid: id,
+            envelope_enc: JSON.stringify({ subject, from: { name: null, address }, to: [], snippet: '' }),
+            date: 1000 + id,
+            seen,
+            flagged: 0,
+            answered: 0,
+            has_attachments: 0
+        });
+        repo.messageRows.push(
+            envelope(1, 'Facture de mars', 'compta@exemple.fr', 0),
+            envelope(2, 'Facture d’avril', 'compta@exemple.fr', 1),
+            envelope(3, 'Réunion', 'chef@exemple.fr', 0)
+        );
+        return createTestContext({ repo, pausedItems: { accounts: ['8'] } });
+    }
+    const search = (query: string) => handlerFor(mailMessageSearch)(mailbox(), { folderId: 10, query, limit: 50 });
+
+    it('lit la syntaxe : un champ, un état, une exclusion, sur le cache quand la boîte ne répond pas', async () => {
+        const subjects = async (query: string) => (await search(query)).messages.map((m) => m.subject);
+        assert.deepEqual(await subjects('facture'), ['Facture d’avril', 'Facture de mars']);
+        assert.deepEqual(await subjects('de:compta est:nonlu'), ['Facture de mars']);
+        assert.deepEqual(await subjects('-de:compta'), ['Réunion']);
+        const result = await search('objet:reunion');
+        assert.equal(result.remote, false);
+        assert.ok(result.remoteError);
+    });
+
+    it('refuse une recherche illisible avec son reproche, et ne cherche rien quand elle ne dit rien', async () => {
+        await assert.rejects(
+            search('facture avant:hier'),
+            (e: unknown) => e instanceof FeatureError && e.code === 'validation' && /Date illisible/.test(e.message)
+        );
+        assert.deepEqual(await search('de:  '), {
+            messages: [],
+            truncated: false,
+            scanned: 0,
+            remote: false,
+            remoteError: null
+        });
     });
 });
 

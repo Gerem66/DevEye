@@ -182,6 +182,39 @@ describe('imapflow contre le serveur', () => {
         await c.logout();
     });
 
+    it('filtre comme Mail : exclure, borner aux UID, par état et par date d’envoi', async () => {
+        const roof = await deliver('Devis toiture');
+        const pipes = await deliver('Devis plomberie');
+        const reminder = await deliver('Relance toiture', 'INBOX', FLAG.Seen);
+        const uid = [roof, pipes, reminder].join(',');
+        const c = client();
+        await c.connect();
+        const lock = await c.getMailboxLock('INBOX');
+        try {
+            const anywhere = (text: string) => ({
+                or: [{ subject: text }, { from: text }, { to: text }, { cc: text }, { body: text }]
+            });
+            assert.deepEqual(await c.search({ uid, not: anywhere('toiture') }, { uid: true }), [pipes]);
+            assert.deepEqual(await c.search({ uid, subject: 'devis', not: { subject: 'plomberie' } }, { uid: true }), [
+                roof
+            ]);
+            assert.deepEqual(await c.search({ uid, not: { or: [{ to: 'bob' }, { cc: 'bob' }] } }, { uid: true }), []);
+            assert.deepEqual(await c.search({ uid, seen: false }, { uid: true }), [roof, pipes]);
+            assert.deepEqual(await c.search({ uid, seen: true, ...anywhere('toiture') }, { uid: true }), [reminder]);
+            // Les messages du harnais sont datés du 7 septembre 2026.
+            const day = (iso: string) => new Date(`${iso}T00:00:00Z`);
+            assert.deepEqual(
+                await c.search({ uid, sentSince: day('2026-09-07'), sentBefore: day('2026-09-08') }, { uid: true }),
+                [roof, pipes, reminder]
+            );
+            assert.deepEqual(await c.search({ uid, sentBefore: day('2026-09-07') }, { uid: true }), []);
+            assert.deepEqual(await c.search({ uid, sentSince: day('2026-09-08') }, { uid: true }), []);
+        } finally {
+            lock.release();
+        }
+        await c.logout();
+    });
+
     it('range un dossier dans un autre comme Mail : la liste dit les parents, RENAME emporte les enfants', async () => {
         const c = client();
         await c.connect();

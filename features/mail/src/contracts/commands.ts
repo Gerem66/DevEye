@@ -307,9 +307,12 @@ export const mailMessageList = {
  * The remote leg is best-effort: an unreachable mailbox or a refused search
  * still returns the local results, with `remote: false` and `remoteError` set.
  *
- * Whitespace splits the query into terms that must *all* match, in any order.
- * The local leg ignores case and accents (`reunion` finds « Réunion »); the
- * remote leg is at the mercy of the server's own matching, case-insensitive by
+ * `query` s'écrit dans la syntaxe de `query.ts` : des mots, des mots-clés de
+ * champ, d'état et de date, des exclusions, tous à satisfaire. Une recherche
+ * que l'analyseur reproche (`issues`) est refusée en `validation`, avec son
+ * premier reproche. The local leg ignores case and accents (`reunion` finds
+ * « Réunion ») and only answers what a cached envelope can settle; the remote
+ * leg is at the mercy of the server's own matching, case-insensitive by
  * RFC 3501 but silent about accents.
  */
 export const mailMessageSearch = {

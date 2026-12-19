@@ -147,7 +147,8 @@ Synchronisation, Avancé et Chiffrement à celle d'un compte, Partage et
 Permissions venant de la coquille), et les commandes.
 
 `src/contracts/{domain,commands}.ts` : les schémas, et les trente-cinq
-commandes sous le préfixe `mail.`. `@deveye/types` ne garde que l'identité de
+commandes sous le préfixe `mail.` ; `src/contracts/query.ts` : la syntaxe de
+la recherche (§9), lue par l'écran comme par le serveur. `@deveye/types` ne garde que l'identité de
 la feature et les deux contrats de couplage (`MAIL_TRANSPORT_PROVIDER`,
 `MAIL_CLIENT_PROVIDER`).
 
@@ -171,6 +172,8 @@ Côté serveur (`src/server/`) :
   `messages.ts` (dont `mail.messageSetFlagsMany` : les mêmes drapeaux sur une
   sélection ou sur tout un dossier, en un STORE), `settings.ts`, agrégés par
   `handlers.ts` : les trente-cinq commandes ;
+- `search.ts` : une recherche analysée face à ses deux juges, l'enveloppe en
+  cache (`matchesLocally`) et le serveur de mail (`toImapSearches`) ;
 - `sync.ts` (la liste des dossiers et leur arborescence, `parent_id` résolu
   par chemin ; le renommage et le rangement d'un dossier, qui récrivent en
   place son chemin et celui de ses sous-dossiers, `repathSubtree` ; la relève
@@ -225,7 +228,9 @@ Côté client (`src/client/`) :
 - l'arbre des dossiers (`FolderTree` sur `folderTree.ts` : sous-dossiers
   décalés et repliables, glisser-déposer par la poignée, et le menu ⋯ de chaque
   dossier : tout marquer lu, sous-dossier, mettre à la racine, renommer,
-  supprimer ; `FolderNamePopup`), les
+  supprimer ; `FolderNamePopup`), la recherche (son champ dans `Mail.tsx`,
+  `SearchToolbar` pour les filtres à portée de clic, `searchHelp` pour l'aide
+  du bouton « i »), les
   messages (`MessageList`, dont la case de chaque ligne pour un geste en masse,
   `MessagePane`, `MessagePopup`, `MessageInfoPopup`, `ImageSourcesPopup`,
   `ComposePopup`, `ConfirmPopup`) ;
@@ -339,13 +344,48 @@ module de facturation n'a aucune limite.
 **Notifications** : Mail ne notifie pas (`notifies: false`) ; il est le
 transport des alertes des autres features (§4).
 
-## 9. Les tests
+## 9. La recherche
+
+`mail.messageSearch` lit sa `query` dans la syntaxe de
+`src/contracts/query.ts`, la même pour l'écran et pour le serveur :
+
+| Écrit                                       | Effet                                                       |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| `mot`                                       | partout : objet, expéditeur, destinataires, contenu         |
+| `"mots exacts"`                             | l'expression, aussi après un mot-clé (`objet:"bon de cde"`) |
+| `de:` `à:` `objet:` `contenu:`              | un seul champ (`from:` `to:` `subject:` `body:`)            |
+| `-mot`, `-de:lettre`                        | exclure                                                     |
+| `est:nonlu` `est:lu` `est:marqué` `avec:pj` | état (`is:unread` `is:read` `is:starred` `has:attachment`)  |
+| `après:2026-01-01` `avant:2026-06-30`       | période, `JJ/MM/AAAA` lu aussi (`after:` `before:`)         |
+
+Tous les critères doivent correspondre. Les mots-clés se lisent sans casse ni
+accents (`a:`, `apres:`), et un préfixe inconnu (`re:`, `https:`) reste un mot :
+rien de ce qu'on tape n'est une erreur de syntaxe. Seule une valeur illisible
+derrière un mot-clé connu (`avant:hier`) rend une `issue` : l'écran l'affiche
+sous le champ et n'envoie rien, le serveur refuse en `validation`. `après:`
+inclut son jour, `avant:` l'exclut, et les deux visent l'en-tête `Date`, celle
+que le cache garde et que la liste affiche.
+
+`MAIL_QUERY_OPERATORS` est la seule table des mots-clés : l'analyseur, l'aide
+et la barre de filtres la lisent. Le texte du champ est la seule vérité : la
+barre ne tient aucun état, elle récrit le texte (`insertQueryPrefix`,
+`toggleQueryState`, `setQueryPeriod`) et relit ce qu'il dit.
+
+Côté serveur, `search.ts` sert les deux jambes de la commande. La jambe locale
+(`matchesLocally`) ne répond que de ce qu'une enveloppe en cache tranche : le
+cache n'a ni le corps ni les destinataires en copie. La jambe distante
+(`toImapSearches`) passe une recherche IMAP par critère de texte et les croise,
+l'état et la période accompagnant chacune ; les valeurs partent telles que
+tapées, accents compris. « Avec une pièce jointe » n'a pas de clé IMAP : il se
+filtre sur les enveloppes.
+
+## 10. Les tests
 
 ```bash
 npm run test:features
 ```
 
-## 10. Les pièges
+## 11. Les pièges
 
 - **Le codec vient du compte, jamais de la feature ni de l'espace actif.**
   Une commande qui prendrait `ctx.cipher()` par réflexe écrirait une boîte
@@ -366,6 +406,11 @@ account.security_tier)` sur un compte projeté le lirait sous la clé d'ici,
 - **L'échéance par compte** (`MAIL_SYNC_ACCOUNT_TIMEOUT_SECONDS`) est ce qui
   rend une boîte suspendue à la rotation ; sans elle, `inFlight` la retirait
   pour de bon, sans erreur ni trace. Son message est classé `unreachable`.
+- **La jambe locale d'une recherche ne dit jamais oui à tort.** Un mot exclu
+  pourrait être dans le corps, un destinataire exclu en copie : là où
+  l'enveloppe ne sait pas, `matchesLocally` répond non et laisse le serveur de
+  mail trancher. Un faux oui s'afficherait dans les résultats sans que rien ne
+  le rattrape.
 - **Un dossier renommé ou rangé garde sa ligne.** Le serveur de mail emporte
   les sous-dossiers avec leur parent ; `repathSubtree` récrit donc leurs
   chemins dans le cache AVANT la relecture. Sans cela, `syncAccountFolders`

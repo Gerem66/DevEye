@@ -115,9 +115,18 @@
     padding-left: var(--space-md);
 }
 
+/* Le champ, puis ses boutons : l'aide, et la règle à créer de cette recherche. */
+.searchRow {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: var(--space-xs);
+}
+
 .searchBar {
     position: relative;
-    flex-shrink: 0;
+    flex: 1 1 auto;
+    min-width: 0;
 }
 
 /* The UA's search-cancel widget can't be styled (no pointer cursor, wrong
@@ -138,6 +147,115 @@
     top: 50%;
     right: 0.25rem;
     transform: translateY(-50%);
+}
+
+/* Les filtres, sous le champ : une ligne de puces, qui passe à la ligne en vue étroite. */
+.searchToolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    gap: var(--space-xs);
+}
+
+.searchChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px var(--space-sm);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 0.78rem;
+    line-height: 1.5;
+    cursor: pointer;
+    transition:
+        background var(--transition-fast),
+        color var(--transition-fast),
+        border-color var(--transition-fast);
+}
+
+.searchChip:hover {
+    background: var(--glass-bg-light);
+    color: var(--text-primary);
+}
+
+.searchChip:focus-visible {
+    outline: 1px solid var(--input-focus);
+}
+
+.searchChip .icon {
+    width: 12px;
+    height: 12px;
+}
+
+.searchChipOn,
+.searchChipOn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-bg);
+}
+
+/* Entre les puces qui écrivent un mot-clé et celles qui basculent un état. */
+.searchToolbarSep {
+    width: 1px;
+    height: 14px;
+    margin: 0 2px;
+    background: var(--glass-border);
+}
+
+.searchIssue {
+    margin: 0;
+    flex-shrink: 0;
+    font-size: 0.78rem;
+    color: var(--warning);
+}
+
+.searchHelp {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+}
+
+.searchHelp p {
+    margin: 0;
+}
+
+.searchHelp code {
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    color: var(--text-primary);
+    font-size: 0.82rem;
+    white-space: nowrap;
+}
+
+.searchHelpTable {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.searchHelpTable th {
+    padding: var(--space-xs) var(--space-sm) var(--space-xs) 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-align: left;
+    color: var(--text-muted);
+}
+
+.searchHelpTable td {
+    padding: var(--space-xs) var(--space-sm) var(--space-xs) 0;
+    border-top: 1px solid var(--glass-border);
+    vertical-align: top;
+}
+
+.searchHelpNote {
+    font-size: 0.8rem;
+    color: var(--text-muted);
 }
 
 .searchStatus {

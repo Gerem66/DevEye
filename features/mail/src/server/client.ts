@@ -1,4 +1,10 @@
-import { ImapFlow, type FetchMessageObject, type ImapFlowOptions, type ListResponse } from 'imapflow';
+import {
+    ImapFlow,
+    type FetchMessageObject,
+    type ImapFlowOptions,
+    type ListResponse,
+    type SearchObject
+} from 'imapflow';
 import nodemailer, { type Transporter } from 'nodemailer';
 import type { MailAddress, MailFolderSpecialUse, MailOAuthProvider, MailProxy } from '../contracts/domain';
 // Le garde des appels sortants, partagé par toute l'app : les serveurs IMAP,
@@ -661,40 +667,35 @@ async function fetchOlderMessagesOn(
     });
 }
 
+/** Les UID du dossier ouvert qui répondent à TOUTES les recherches, chacune passée au serveur puis croisées. */
+async function searchUidsOn(client: ImapFlow, searches: readonly SearchObject[]): Promise<number[]> {
+    let hits: number[] | null = null;
+    for (const search of searches) {
+        const found = await client.search(search, { uid: true });
+        // imapflow answers `false` when the mailbox isn't selected or the
+        // server refused the search: no result, not an empty result.
+        if (found === false) throw new Error('Recherche refusée par le serveur IMAP');
+        const current = new Set<number>(found);
+        hits = hits === null ? found : hits.filter((uid) => current.has(uid));
+        if (hits.length === 0) break;
+    }
+    return hits ?? [];
+}
+
 /**
- * UIDs matching every one of `terms`, searched by the IMAP server itself, so
- * this reaches message bodies and messages that were never synced.
- *
- * One `SEARCH` per term, intersected, rather than a single query: IMAP ANDs
- * top-level search keys, and each term has to be an OR across the fields, so
- * "all terms match, each one anywhere" is not expressible as one key set.
- * `BODY` rather than `TEXT` on purpose: `TEXT` also matches raw headers, so a
- * search would hit `Received:` chains and Message-IDs.
+ * Les UID d'un dossier qui répondent à toutes les `searches` (`search.ts` les
+ * compose), cherchés par le serveur de mail lui-même : la recherche atteint
+ * ainsi le corps des messages, et ceux qui n'ont jamais été relevés.
  */
 export async function searchMessageUids(
     credentials: MailCredentials,
     imapPath: string,
-    terms: string[],
+    searches: readonly SearchObject[],
     onTokenRefreshed?: TokenRefreshCallback
 ): Promise<number[]> {
-    if (terms.length === 0) return [];
+    if (searches.length === 0) return [];
     const auth = await resolveAuth(credentials, onTokenRefreshed);
-    return withMailbox(auth, imapPath, async (client) => {
-        let hits: number[] | null = null;
-        for (const term of terms) {
-            const found = await client.search(
-                { or: [{ subject: term }, { from: term }, { to: term }, { cc: term }, { body: term }] },
-                { uid: true }
-            );
-            // imapflow answers `false` when the mailbox isn't selected or the
-            // server refused the search: no result, not an empty result.
-            if (found === false) throw new Error('Recherche refusée par le serveur IMAP');
-            const current = new Set<number>(found);
-            hits = hits === null ? found : hits.filter((uid) => current.has(uid));
-            if (hits.length === 0) break;
-        }
-        return hits ?? [];
-    });
+    return withMailbox(auth, imapPath, (client) => searchUidsOn(client, searches));
 }
 
 /** Envelopes for an explicit set of UIDs — the follow-up to a remote search, for hits absent from the cache. */

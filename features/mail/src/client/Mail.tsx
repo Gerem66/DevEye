@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
     Button,
     ErrorNote,
@@ -30,12 +30,20 @@ import ConfirmPopup, { MAIL_CONFIRM_POPUP } from './ConfirmPopup';
 import MessageInfoPopup, { MESSAGE_INFO_POPUP } from './MessageInfoPopup';
 import MessageList from './MessageList';
 import MessagePopup from './MessagePopup';
+import SearchToolbar from './SearchToolbar';
+import { openSearchHelp } from './searchHelp';
 import { describeAccountStatus } from './accountStatus';
 import { canReconnect, providerLabel, reconnectAccount } from './oauthWindow';
 import { api, errorNote, withSettingsDefaults } from './api';
 import styles from './style.module.css';
 
-import { MAIL_MESSAGE_PAGE_SIZE, MAIL_SYNC_PROGRESS_EVENT, mailSyncProgressSchema } from '../contracts/domain';
+import {
+    MAIL_MESSAGE_PAGE_SIZE,
+    MAIL_SEARCH_QUERY_MAX_LENGTH,
+    MAIL_SYNC_PROGRESS_EVENT,
+    mailSyncProgressSchema
+} from '../contracts/domain';
+import { parseMailQuery } from '../contracts/query';
 
 import type { MailAccount, MailFolder, MailMessage, MailMessageCursor, MailMessageSummary } from '../contracts/domain';
 
@@ -158,6 +166,12 @@ export default function Mail(_props: FeatureViewProps) {
 
     /** Raw search box content. Empty = not searching; the paginated list shows instead. */
     const [search, setSearch] = useState('');
+    /** Ce que la recherche dit, dans la syntaxe de `query.ts` : ses critères, et ce qui n'a pas été compris. */
+    const parsedSearch = useMemo(() => parseMailQuery(search), [search]);
+    const searchIssue = parsedSearch.issues[0]?.message ?? null;
+    const searchBarRef = useRef<HTMLDivElement | null>(null);
+    /** Où poser le curseur une fois le champ récrit par la barre de filtres. */
+    const pendingCaretRef = useRef<number | null>(null);
     /** `null` while not searching, distinct from `[]`, which means "searched, found nothing". */
     const [searchResults, setSearchResults] = useState<MailMessageSummary[] | null>(null);
     const [searching, setSearching] = useState(false);
@@ -503,8 +517,17 @@ export default function Mail(_props: FeatureViewProps) {
         // recherche en montre une autre.
         setCheckedIds(new Set());
         const query = search.trim();
-        if (query === '' || selectedFolderId === null) {
+        const { issues, empty } = parseMailQuery(query);
+        // Rien à chercher : des blancs, ou un mot-clé qui attend encore sa valeur.
+        if ((empty && issues.length === 0) || selectedFolderId === null) {
             setSearchResults(null);
+            setSearchTruncated(false);
+            setSearching(false);
+            return;
+        }
+        // Une recherche illisible ne part pas : la ligne sous le champ dit pourquoi.
+        if (issues.length > 0) {
+            setSearchResults([]);
             setSearchTruncated(false);
             setSearching(false);
             return;
@@ -1078,12 +1101,29 @@ export default function Mail(_props: FeatureViewProps) {
         }
     }
 
+    const searchInput = (): HTMLInputElement | null => searchBarRef.current?.querySelector('input') ?? null;
+
+    /** La barre de filtres récrit le champ : le curseur suit, et la frappe continue là où le mot-clé s'arrête. */
+    function writeSearch(value: string, caret?: number): void {
+        pendingCaretRef.current = caret ?? null;
+        setSearch(value);
+    }
+
+    useLayoutEffect(() => {
+        const caret = pendingCaretRef.current;
+        if (caret === null) return;
+        pendingCaretRef.current = null;
+        const input = searchBarRef.current?.querySelector('input');
+        input?.focus();
+        input?.setSelectionRange(caret, caret);
+    }, [search]);
+
     /**
      * Driven by the query, not by the results: during the debounce and the very
      * first request there are no results yet, and keying off those would leave
      * the unfiltered folder on screen with nothing saying a search is running.
      */
-    const searchMode = search.trim() !== '';
+    const searchMode = searchIssue !== null || !parsedSearch.empty;
     const shownMessages = searchMode ? (searchResults ?? []) : messages;
 
     /**
@@ -1092,7 +1132,7 @@ export default function Mail(_props: FeatureViewProps) {
      * in a folder holding thousands reads as a complete answer.
      */
     const searchStatus = ((): string | null => {
-        if (!searchMode) return null;
+        if (!searchMode || searchIssue !== null) return null;
         if (searching || searchResults === null) return 'Recherche…';
         // The caveat is only warranted when the IMAP leg didn't run: with it,
         // the search really did cover the whole mailbox, bodies included.
@@ -1280,29 +1320,55 @@ export default function Mail(_props: FeatureViewProps) {
                     it would slide away as soon as you scrolled the results. */}
                 <div className={styles.messageColumnWrap}>
                     {selectedFolderId !== null && (
-                        <div className={styles.searchBar}>
-                            <TextInput
-                                type='search'
-                                placeholder='Rechercher : objet, expéditeur, destinataire…'
-                                aria-label='Rechercher dans ce dossier'
-                                value={search}
-                                onChange={(e) => setSearch(e.target.value)}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Escape') setSearch('');
-                                }}
-                            />
-                            {search !== '' && (
+                        <>
+                            <div className={styles.searchRow}>
+                                <div className={styles.searchBar} ref={searchBarRef}>
+                                    <TextInput
+                                        type='search'
+                                        placeholder='Rechercher : objet, expéditeur, destinataire…'
+                                        aria-label='Rechercher dans ce dossier'
+                                        maxLength={MAIL_SEARCH_QUERY_MAX_LENGTH}
+                                        invalid={searchIssue !== null}
+                                        value={search}
+                                        onChange={(e) => setSearch(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Escape') setSearch('');
+                                        }}
+                                    />
+                                    {search !== '' && (
+                                        <button
+                                            type='button'
+                                            className={`${styles.iconBtn} ${styles.searchClear}`}
+                                            title='Effacer la recherche'
+                                            aria-label='Effacer la recherche'
+                                            onClick={() => setSearch('')}
+                                        >
+                                            <span className='icon icon-x' />
+                                        </button>
+                                    )}
+                                </div>
                                 <button
                                     type='button'
-                                    className={`${styles.iconBtn} ${styles.searchClear}`}
-                                    title='Effacer la recherche'
-                                    aria-label='Effacer la recherche'
-                                    onClick={() => setSearch('')}
+                                    className={styles.iconBtn}
+                                    title='Ce qu’on peut écrire dans la recherche'
+                                    aria-label='Ce qu’on peut écrire dans la recherche'
+                                    onClick={openSearchHelp}
                                 >
-                                    <span className='icon icon-x' />
+                                    <span className='icon icon-info' />
                                 </button>
-                            )}
-                        </div>
+                            </div>
+                            <SearchToolbar
+                                value={search}
+                                onChange={writeSearch}
+                                caretAt={() => searchInput()?.selectionStart ?? search.length}
+                            />
+                        </>
+                    )}
+
+                    {searchIssue !== null && (
+                        <p className={styles.searchIssue} role='status'>
+                            {searchIssue}
+                        </p>
                     )}
 
                     {searchStatus && (

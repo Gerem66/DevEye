@@ -64,6 +64,7 @@ declare const styles: {
     readonly formRow: string;
     readonly headline: string;
     readonly hostRow: string;
+    readonly icon: string;
     readonly iconBtn: string;
     readonly imageBanner: string;
     readonly imageBannerActions: string;
@@ -130,8 +131,17 @@ declare const styles: {
     readonly providerCardTitle: string;
     readonly root: string;
     readonly searchBar: string;
+    readonly searchChip: string;
+    readonly searchChipOn: string;
     readonly searchClear: string;
+    readonly searchHelp: string;
+    readonly searchHelpNote: string;
+    readonly searchHelpTable: string;
+    readonly searchIssue: string;
+    readonly searchRow: string;
     readonly searchStatus: string;
+    readonly searchToolbar: string;
+    readonly searchToolbarSep: string;
     readonly sectionLabel: string;
     readonly selectedAccountCard: string;
     readonly selectedAccountEmail: string;

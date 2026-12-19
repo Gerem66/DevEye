@@ -397,40 +397,6 @@ export function toSettingsDTO(row: MailSettingsRow | null): MailSettings {
     };
 }
 
-/**
- * Case- and accent-insensitive form used on both sides of a search comparison:
- * French subjects are full of accents, and nobody types `Réunion` into a box.
- */
-function foldForSearch(value: string): string {
-    return value
-        .normalize('NFD')
-        .replace(/\p{Diacritic}/gu, '')
-        .toLowerCase();
-}
-
-/** Split a raw query into the terms that must *all* match. Empty when the query is only whitespace. */
-export function searchTerms(query: string): string[] {
-    return foldForSearch(query).split(/\s+/).filter(Boolean);
-}
-
-/**
- * Does this envelope match every term? The haystack is everything the cached
- * envelope knows (subject, sender, recipients, snippet) concatenated, so one
- * box searches all of them without the user choosing a field first.
- */
-export function messageMatchesTerms(message: MailMessageSummary, terms: string[]): boolean {
-    const haystack = foldForSearch(
-        [
-            message.subject,
-            message.from?.name ?? '',
-            message.from?.address ?? '',
-            ...message.to.flatMap((a) => [a.name ?? '', a.address]),
-            message.snippet
-        ].join(' ')
-    );
-    return terms.every((term) => haystack.includes(term));
-}
-
 export async function toMessageSummaryDTO(
     cipher: SdkCipher,
     row: MailMessageRow,
