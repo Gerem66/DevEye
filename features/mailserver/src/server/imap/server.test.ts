@@ -267,6 +267,31 @@ describe('imapflow contre le serveur', () => {
         assert.equal(engine.blobs.files.size, engine.repo.messages.length);
     });
 
+    it('déplace un lot en un seul MOVE, et dit l’UID d’arrivée de chacun', async () => {
+        const first = await deliver('Lot un');
+        const second = await deliver('Lot deux');
+        const c = client();
+        await c.connect();
+        const lock = await c.getMailboxLock('INBOX');
+        try {
+            const moved = await c.messageMove(`${first},${second}`, 'Archive', { uid: true });
+            assert.ok(moved && typeof moved === 'object');
+            assert.deepEqual([...(moved.uidMap?.keys() ?? [])].sort(), [first, second].sort());
+            assert.deepEqual(await c.search({ uid: `${first},${second}` }, { uid: true }), []);
+        } finally {
+            lock.release();
+        }
+        const arrived = await c.getMailboxLock('Archive');
+        try {
+            const found = await c.search({ or: [{ subject: 'Lot un' }, { subject: 'Lot deux' }] }, { uid: true });
+            assert.ok(Array.isArray(found));
+            assert.equal(found.length, 2);
+        } finally {
+            arrived.release();
+        }
+        await c.logout();
+    });
+
     it('APPEND range un message, et une session en IDLE voit ce qui arrive et ce qui part', async () => {
         const watcher = client();
         await watcher.connect();

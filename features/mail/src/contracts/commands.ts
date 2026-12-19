@@ -384,6 +384,17 @@ export const mailMessageMove = {
     output: z.object({ id: messageId })
 };
 
+/**
+ * Range dans `toFolderId` les messages cochés de `folderId`, en un seul MOVE
+ * IMAP ; ceux qui ne sont plus dans ce dossier sont ignorés. `count` est le
+ * nombre de messages partis.
+ */
+export const mailMessageMoveMany = {
+    command: 'mail.messageMoveMany' as const,
+    input: z.object({ folderId, messageIds: z.array(messageId).min(1).max(500), toFolderId: folderId }),
+    output: z.object({ count: z.number().int().nonnegative() })
+};
+
 export const mailMessageDelete = {
     command: 'mail.messageDelete' as const,
     input: z.object({ messageId }),
@@ -484,6 +495,7 @@ export const mailCommands = [
     mailMessageSetFlags,
     mailMessageSetFlagsMany,
     mailMessageMove,
+    mailMessageMoveMany,
     mailMessageDelete,
     mailAttachmentDownload,
     mailAttachmentScan,

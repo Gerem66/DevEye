@@ -18,6 +18,7 @@ import {
     mailGetSettings,
     mailMessageGet,
     mailMessageList,
+    mailMessageMoveMany,
     mailMessageSearch,
     mailMessageSetFlagsMany,
     mailOAuthFinish,
@@ -721,6 +722,55 @@ describe('mail.messageSearch', () => {
             remote: false,
             remoteError: null
         });
+    });
+});
+
+describe('mail.messageMoveMany', () => {
+    /**
+     * La boîte 8 est en pause : la moindre connexion serait refusée, ce qui
+     * prouve qu'un geste sans effet ne dérange pas le serveur de mail.
+     */
+    function mailbox(): TestContext<FakeRepo> {
+        const repo = fakeRepo();
+        repo.accountRows.push(row({ id: 8, workspace_id: 1 }), row({ id: 9, workspace_id: 1 }));
+        repo.folderRows.push(
+            folderRow(10, 8),
+            { ...folderRow(11, 8), imap_path: 'Clients', special_use: 'other' },
+            { ...folderRow(20, 9), imap_path: 'Ailleurs', special_use: 'other' }
+        );
+        repo.messageRows.push({
+            id: 30,
+            folder_id: 10,
+            uid: 5,
+            envelope_enc: JSON.stringify({ subject: 'Devis', from: null, to: [], snippet: '' }),
+            date: 1,
+            seen: 0,
+            flagged: 0,
+            answered: 0,
+            has_attachments: 0
+        });
+        return createTestContext({ repo, pausedItems: { accounts: ['8', '9'] } });
+    }
+    const move = handlerFor(mailMessageMoveMany);
+
+    it('refuse un dossier d’arrivée qui n’est pas de la même boîte', async () => {
+        await assert.rejects(
+            move(mailbox(), { folderId: 10, messageIds: [30], toFolderId: 20 }),
+            failsWith('not_found')
+        );
+    });
+
+    it('ne touche pas le serveur de mail pour un geste sans effet', async () => {
+        // Vers le dossier où ils sont déjà, puis une sélection dont plus rien n'est ici.
+        assert.deepEqual(await move(mailbox(), { folderId: 10, messageIds: [30], toFolderId: 10 }), { count: 0 });
+        assert.deepEqual(await move(mailbox(), { folderId: 10, messageIds: [999], toFolderId: 11 }), { count: 0 });
+    });
+
+    it('un vrai déplacement passe par le serveur de mail', async () => {
+        await assert.rejects(
+            move(mailbox(), { folderId: 10, messageIds: [30], toFolderId: 11 }),
+            failsWith('quota_exceeded')
+        );
     });
 });
 

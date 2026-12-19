@@ -58,6 +58,7 @@ declare const styles: {
     readonly folderRow: string;
     readonly folderRowSelected: string;
     readonly folderScroll: string;
+    readonly folderSelect: string;
     readonly folderToggle: string;
     readonly folderTree: string;
     readonly form: string;

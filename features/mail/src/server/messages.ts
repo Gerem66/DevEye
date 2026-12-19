@@ -5,6 +5,7 @@ import {
     mailMessageGet,
     mailMessageList,
     mailMessageMove,
+    mailMessageMoveMany,
     mailMessageSearch,
     mailMessageSetFlags,
     mailMessageSetFlagsMany,
@@ -18,8 +19,9 @@ import * as mailClient from './client';
 import { parseMail, sanitizeParsed, type ParsedMail } from './parse';
 import { imageSourcesFor } from './sanitize';
 import type { MailRepo } from './repo';
+import { moveCached } from './filing';
 import { matchesLocally, toImapSearches } from './search';
-import { cacheEnvelopes, refreshFolderCounts } from './sync';
+import { cacheEnvelopes, refreshFolderCounts, syncOneFolder } from './sync';
 import {
     accountCipher,
     accountOfFolder,
@@ -32,6 +34,7 @@ import {
     loadMessageChain,
     parseTrustedImageDomains,
     refreshCallback,
+    sessionFor,
     toMessageSummaryDTO,
     WRITE
 } from './_shared';
@@ -344,6 +347,41 @@ export const mailMessageMoveFeature = defineSdkFeature<
         );
         await ctx.repo.messages.moveFolder(message.id, target.id, newUid);
         return { id: message.id };
+    }
+});
+
+export const mailMessageMoveManyFeature = defineSdkFeature<
+    MailRepo,
+    typeof mailMessageMoveMany.command,
+    typeof mailMessageMoveMany.input,
+    typeof mailMessageMoveMany.output
+>({
+    ...mailMessageMoveMany,
+    access: { ...WRITE, item: accountOfFolder },
+    mutates: true,
+    handler: async (ctx, input) => {
+        const { folder, account } = await loadFolderWithAccount(ctx, input.folderId, 'write');
+        const target = await ctx.repo.folders.findById(input.toFolderId);
+        if (!target || target.account_id !== account.id) {
+            throw new FeatureError('not_found', 'Dossier d’arrivée introuvable');
+        }
+        if (target.id === folder.id) return { count: 0 };
+        await assertMailUnlocked(ctx, account.security_tier);
+        const cipher = await accountCipher(ctx, account);
+        // Comme pour un marquage en masse : la sélection de l'écran peut
+        // survivre à un message parti entre-temps, qui est alors ignoré.
+        const uids = await ctx.repo.messages.listUidsByIds(folder.id, input.messageIds);
+        if (uids.length === 0) return { count: 0 };
+        await sessionFor(ctx, account, cipher, async (session) => {
+            const uidMap = await session.moveMessages(folder.imap_path, uids, target.imap_path);
+            const left = await moveCached(ctx.repo, folder, target, uids, uidMap);
+            // Sans les UID d'arrivée, seule une relève du dossier d'arrivée dit
+            // où les messages sont : elle se fait sur la connexion déjà ouverte.
+            if (left > 0) await syncOneFolder(session, ctx.repo, cipher, target);
+            else await refreshFolderCounts(ctx.repo, target);
+            await refreshFolderCounts(ctx.repo, folder);
+        });
+        return { count: uids.length };
     }
 });
 

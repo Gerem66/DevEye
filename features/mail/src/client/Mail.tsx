@@ -30,6 +30,11 @@ import ConfirmPopup, { MAIL_CONFIRM_POPUP } from './ConfirmPopup';
 import MessageInfoPopup, { MESSAGE_INFO_POPUP } from './MessageInfoPopup';
 import MessageList from './MessageList';
 import MessagePopup from './MessagePopup';
+import MoveToFolderPopup, {
+    MOVE_TO_FOLDER_POPUP,
+    type MoveToFolderInput,
+    type MoveToFolderResult
+} from './MoveToFolderPopup';
 import SearchToolbar from './SearchToolbar';
 import { openSearchHelp } from './searchHelp';
 import { describeAccountStatus } from './accountStatus';
@@ -60,6 +65,8 @@ const BACKFILL_BATCH_SIZE = 100;
  * extra round trips (and, against Gmail/Outlook, throttling) rather than speed.
  */
 const SEARCH_DEBOUNCE_MS = 700;
+/** Le plafond de `mail.messageMoveMany` : une sélection plus large part en plusieurs envois. */
+const MOVE_BATCH_SIZE = 500;
 /** Results are shown in one go, with no paging, so this is also the ceiling. */
 const SEARCH_RESULT_LIMIT = 200;
 const ACCOUNTS_LOAD_ERROR = 'Chargement des comptes impossible.';
@@ -670,6 +677,12 @@ export default function Mail(_props: FeatureViewProps) {
         setSearchResults((prev) => (prev ? apply(prev) : prev));
     }, []);
 
+    const dropMessages = useCallback((ids: ReadonlySet<number>) => {
+        const apply = (list: MailMessageSummary[]) => list.filter((m) => !ids.has(m.id));
+        setMessages(apply);
+        setSearchResults((prev) => (prev ? apply(prev) : prev));
+    }, []);
+
     /** Le même patch de drapeaux sur plusieurs lignes, ou sur toutes (`null`). */
     const patchMessages = useCallback(
         (ids: ReadonlySet<number> | null, patch: Partial<MailMessageSummary['flags']>) => {
@@ -710,6 +723,42 @@ export default function Mail(_props: FeatureViewProps) {
             void refreshMessageHead();
             setError(errorNote(e, 'Action impossible.'));
         }
+    }
+
+    /**
+     * Les lignes cochées, rangées dans un dossier choisi ou créé pour
+     * l'occasion. Elles quittent la liste tout de suite ; sur refus, la tête
+     * de liste se relit.
+     */
+    async function moveChecked(): Promise<void> {
+        const folderId = selectedFolderIdRef.current;
+        const accountId = selectedAccountIdRef.current;
+        if (folderId === null || accountId === null || checkedIds.size === 0) return;
+        const ids = checkedIds;
+        const input: MoveToFolderInput = { count: ids.size, folders, fromFolderId: folderId };
+        const choice = await OpenPopup<MoveToFolderResult>(MOVE_TO_FOLDER_POPUP, input);
+        if (!choice) return;
+        try {
+            const toFolderId =
+                choice.kind === 'folder'
+                    ? choice.folderId
+                    : (
+                          await withSecrecy(() =>
+                              api.send('mail.folderCreate', { accountId, parentId: null, name: choice.name.trim() })
+                          )
+                      ).folder.id;
+            dropMessages(ids);
+            setCheckedIds(new Set());
+            const all = [...ids];
+            for (let at = 0; at < all.length; at += MOVE_BATCH_SIZE) {
+                const messageIds = all.slice(at, at + MOVE_BATCH_SIZE);
+                await withSecrecy(() => api.send('mail.messageMoveMany', { folderId, messageIds, toFolderId }));
+            }
+        } catch (e) {
+            void refreshMessageHead();
+            setError(errorNote(e, 'Ces messages n’ont pas pu être déplacés.'));
+        }
+        void refreshFolders();
     }
 
     /** Tout le dossier côté serveur, messages jamais relevés compris : d'où la confirmation. */
@@ -1406,6 +1455,9 @@ export default function Mail(_props: FeatureViewProps) {
                             <Button variant='ghost' icon='eye-close' onClick={() => void markChecked(false)}>
                                 Marquer non lus
                             </Button>
+                            <Button variant='ghost' icon='move-to-right' onClick={() => void moveChecked()}>
+                                Déplacer
+                            </Button>
                             <button
                                 type='button'
                                 className={styles.iconBtn}
@@ -1470,6 +1522,7 @@ export default function Mail(_props: FeatureViewProps) {
             <ConfirmPopup />
             <FolderNamePopup />
             <MessageInfoPopup />
+            <MoveToFolderPopup />
             <MessagePopup
                 open={messagePopupOpen}
                 message={selectedMessage}

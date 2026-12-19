@@ -278,6 +278,11 @@ export interface MailSession {
     renameFolder(imapPath: string, name: string): Promise<FolderPathChange>;
     /** Range le dossier sous `parentPath`, ou à la racine (`null`) : ses sous-dossiers le suivent. */
     moveFolder(imapPath: string, parentPath: string | null): Promise<FolderPathChange>;
+    /**
+     * Déplace un lot de messages en un seul MOVE. Rend l'UID que chacun prend
+     * à l'arrivée quand le serveur l'annonce (UIDPLUS), `null` sinon.
+     */
+    moveMessages(fromPath: string, uids: readonly number[], toPath: string): Promise<Map<number, number> | null>;
     deleteFolder(imapPath: string): Promise<void>;
 }
 
@@ -303,6 +308,7 @@ export async function withSession<T>(
             createFolder: async (path) => (await client.mailboxCreate(path)).path,
             renameFolder: (imapPath, name) => renameFolderOn(client, imapPath, name),
             moveFolder: (imapPath, parentPath) => moveFolderOn(client, imapPath, parentPath),
+            moveMessages: (fromPath, uids, toPath) => moveMessagesOn(client, fromPath, uids, toPath),
             deleteFolder: async (imapPath) => {
                 await client.mailboxDelete(imapPath);
             }
@@ -372,6 +378,20 @@ async function moveFolderOn(client: ImapFlow, imapPath: string, parentPath: stri
     const newPath = parent ? `${parent.path}${parent.delimiter}${entry.name}` : entry.name;
     const renamed = await client.mailboxRename(imapPath, newPath);
     return { path: renamed.newPath, delimiter: entry.delimiter };
+}
+
+async function moveMessagesOn(
+    client: ImapFlow,
+    fromPath: string,
+    uids: readonly number[],
+    toPath: string
+): Promise<Map<number, number> | null> {
+    if (uids.length === 0) return new Map();
+    return onMailbox(client, fromPath, async (client) => {
+        const moved = await client.messageMove(uids.join(','), toPath, { uid: true });
+        if (!moved) throw new Error('Déplacement impossible');
+        return moved.uidMap ?? null;
+    });
 }
 
 /** The open mailbox's state, or a clear error when the path doesn't resolve to one. */

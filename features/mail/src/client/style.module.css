@@ -149,6 +149,13 @@
     transform: translateY(-50%);
 }
 
+/* Le choix d'un dossier, et sous lui le nom du nouveau quand c'est lui qu'on choisit. */
+.folderSelect {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+}
+
 /* Les filtres, sous le champ : une ligne de puces, qui passe à la ligne en vue étroite. */
 .searchToolbar {
     display: flex;

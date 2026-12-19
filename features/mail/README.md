@@ -146,7 +146,7 @@ réglages (Contenu à l'échelle de la feature ; Général, Contenu,
 Synchronisation, Avancé et Chiffrement à celle d'un compte, Partage et
 Permissions venant de la coquille), et les commandes.
 
-`src/contracts/{domain,commands}.ts` : les schémas, et les trente-cinq
+`src/contracts/{domain,commands}.ts` : les schémas, et les trente-six
 commandes sous le préfixe `mail.` ; `src/contracts/query.ts` : la syntaxe de
 la recherche (§9), lue par l'écran comme par le serveur. `@deveye/types` ne garde que l'identité de
 la feature et les deux contrats de couplage (`MAIL_TRANSPORT_PROVIDER`,
@@ -170,8 +170,13 @@ Côté serveur (`src/server/`) :
   supprimer un dossier sur le serveur, et la liste qui retire du cache ce que
   le serveur ne liste plus),
   `messages.ts` (dont `mail.messageSetFlagsMany` : les mêmes drapeaux sur une
-  sélection ou sur tout un dossier, en un STORE), `settings.ts`, agrégés par
-  `handlers.ts` : les trente-cinq commandes ;
+  sélection ou sur tout un dossier, en un STORE, et `mail.messageMoveMany` :
+  une sélection rangée dans un autre dossier, en un MOVE), `settings.ts`, agrégés par
+  `handlers.ts` : les trente-six commandes ;
+- `filing.ts` : le cache après un déplacement fait sur le serveur de mail
+  (`moveCached` : un message dont le serveur dit l'UID d'arrivée garde sa
+  ligne, donc son corps en cache ; les autres reviennent par la relève du
+  dossier d'arrivée) ;
 - `search.ts` : une recherche analysée face à ses deux juges, l'enveloppe en
   cache (`matchesLocally`) et le serveur de mail (`toImapSearches`) ;
 - `sync.ts` (la liste des dossiers et leur arborescence, `parent_id` résolu
@@ -231,7 +236,9 @@ Côté client (`src/client/`) :
   supprimer ; `FolderNamePopup`), la recherche (son champ dans `Mail.tsx`,
   `SearchToolbar` pour les filtres à portée de clic, `searchHelp` pour l'aide
   du bouton « i »), les
-  messages (`MessageList`, dont la case de chaque ligne pour un geste en masse,
+  messages (`MessageList`, dont la case de chaque ligne pour un geste en masse :
+  marquer, ou déplacer par `MoveToFolderPopup` et son `FolderSelect`, qui
+  propose les dossiers par leur chemin et un dossier neuf à nommer sur place ;
   `MessagePane`, `MessagePopup`, `MessageInfoPopup`, `ImageSourcesPopup`,
   `ComposePopup`, `ConfirmPopup`) ;
 - les panneaux : `MailAccountSettingsPanel` (Général d'un compte : son nom,

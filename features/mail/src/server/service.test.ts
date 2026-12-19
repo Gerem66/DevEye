@@ -321,6 +321,7 @@ function fakeClient(arrivals: RemoteEnvelope[]): SyncClient & { calls: string[] 
         createFolder: unused,
         renameFolder: unused,
         moveFolder: unused,
+        moveMessages: unused,
         deleteFolder: unused
     };
     // Une passe entière tient sur la même session : c'est ce que la relève fait.
@@ -545,6 +546,7 @@ describe('la relève de fond', () => {
                     createFolder: unused,
                     renameFolder: unused,
                     moveFolder: unused,
+                    moveMessages: unused,
                     deleteFolder: unused
                 })
         };
