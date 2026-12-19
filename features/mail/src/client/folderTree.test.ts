@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import type { MailFolder } from '../contracts/domain';
-import { buildFolderTree, canNest, depthFirstIds, folderPathLabel } from './folderTree';
+import { buildFolderTree, canNest, depthFirstIds, folderPathLabel, type FolderNode } from './folderTree';
 
 function folder(id: number, parentId: number | null, over: Partial<MailFolder> = {}): MailFolder {
     return {
@@ -22,6 +22,7 @@ function folder(id: number, parentId: number | null, over: Partial<MailFolder> =
  * 1 Réception · 2 Clients (3 Dupont (5 Devis), 4 Martin) · 6 Perso
  * La liste arrive dans l'ordre du serveur, un enfant pouvant précéder son parent.
  */
+const names = (nodes: FolderNode[]): string[] => nodes.map((node) => node.folder.name);
 const FOLDERS: MailFolder[] = [
     folder(1, null, { specialUse: 'inbox' }),
     folder(3, 2),
@@ -32,8 +33,35 @@ const FOLDERS: MailFolder[] = [
 ];
 
 describe('buildFolderTree', () => {
-    it('range chaque dossier sous son parent, dans l’ordre de la liste', () => {
+    it('range chaque dossier sous son parent', () => {
         assert.deepEqual(depthFirstIds(buildFolderTree(FOLDERS)), [1, 2, 3, 5, 4, 6]);
+    });
+
+    it('lit les frères dans un ordre fixe : les rôles d’abord, puis les noms', () => {
+        const tree = buildFolderTree([
+            folder(1, null, { name: 'Zoo' }),
+            folder(2, null, { name: 'Corbeille', specialUse: 'trash' }),
+            folder(3, null, { name: 'écoles' }),
+            folder(4, null, { name: 'Dossier 10' }),
+            folder(5, null, { name: 'Réception', specialUse: 'inbox' }),
+            folder(6, null, { name: 'Dossier 2' }),
+            folder(7, null, { name: 'Brouillons', specialUse: 'drafts' }),
+            folder(8, null, { name: 'banque' }),
+            folder(9, 1, { name: 'Tigres' }),
+            folder(10, 1, { name: 'Envoyés', specialUse: 'sent' }),
+            folder(11, 1, { name: 'girafes' })
+        ]);
+        assert.deepEqual(names(tree), [
+            'Réception',
+            'Brouillons',
+            'Corbeille',
+            'banque',
+            'Dossier 2',
+            'Dossier 10',
+            'écoles',
+            'Zoo'
+        ]);
+        assert.deepEqual(names(tree.at(-1)?.children ?? []), ['Envoyés', 'girafes', 'Tigres']);
     });
 
     it('met à la racine un dossier dont le parent n’est pas listé', () => {

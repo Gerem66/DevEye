@@ -238,7 +238,8 @@ Côté client (`src/client/`) :
   `settingsTabApplies` pour ces seuls comptes, et la section « Serveur mail »
   de l'onglet Général qui y mène ;
 - l'arbre des dossiers (`FolderTree` sur `folderTree.ts` : sous-dossiers
-  décalés et repliables, et le menu ⋯ de chaque dossier : tout marquer lu,
+  décalés et repliables, les dossiers à rôle en tête puis les autres par ordre
+  alphabétique, et le menu ⋯ de chaque dossier : tout marquer lu,
   sous-dossier, ranger dans un autre, mettre à la racine, renommer, supprimer ;
   `FolderNamePopup`), la recherche (son champ dans `Mail.tsx`,
   `SearchToolbar` pour les filtres à portée de clic, `searchHelp` pour l'aide

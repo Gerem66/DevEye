@@ -1,14 +1,30 @@
-import type { MailFolder } from '../contracts/domain';
+import type { MailFolder, MailFolderSpecialUse } from '../contracts/domain';
 
 /**
  * L'arbre des dossiers d'une boîte, lu de la liste plate que le serveur rend.
- * L'ordre des frères est celui de la liste ; un dossier dont le parent n'y est
- * pas (un conteneur que le serveur de mail ne laisse pas ouvrir) est à la racine.
+ * Les frères s'y lisent dans un ordre fixe : les dossiers à rôle d'abord, puis
+ * les autres par nom. Un dossier dont le parent n'est pas dans la liste (un
+ * conteneur que le serveur de mail ne laisse pas ouvrir) est à la racine.
  */
 
 export interface FolderNode {
     folder: MailFolder;
     children: FolderNode[];
+}
+
+/** Les dossiers à rôle, dans l'ordre où ils se lisent en tête de leurs frères. */
+const ROLE_ORDER: readonly MailFolderSpecialUse[] = ['inbox', 'sent', 'drafts', 'archive', 'junk', 'trash'];
+
+function roleRank(folder: MailFolder): number {
+    const rank = ROLE_ORDER.indexOf(folder.specialUse);
+    return rank === -1 ? ROLE_ORDER.length : rank;
+}
+
+function compareNodes(a: FolderNode, b: FolderNode): number {
+    return (
+        roleRank(a.folder) - roleRank(b.folder) ||
+        a.folder.name.localeCompare(b.folder.name, 'fr', { numeric: true, sensitivity: 'base' })
+    );
 }
 
 export function buildFolderTree(folders: readonly MailFolder[]): FolderNode[] {
@@ -23,7 +39,8 @@ export function buildFolderTree(folders: readonly MailFolder[]): FolderNode[] {
         if (parent && !isWithin(folders, parent.folder.id, folder.id)) parent.children.push(node);
         else roots.push(node);
     }
-    return roots;
+    for (const node of nodes.values()) node.children.sort(compareNodes);
+    return roots.sort(compareNodes);
 }
 
 /** Le dossier `id` est-il `ancestorId`, ou rangé quelque part sous lui ? */
