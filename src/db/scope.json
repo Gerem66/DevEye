@@ -197,6 +197,10 @@
       "kind": "row",
       "reason": "L'appareil s'est authentifié par son jeton, ou la commande est passée par le contrôle d'accès à l'appareil."
     },
+    "src/db/repos/devices.ts#rotateTokenHash": {
+      "kind": "row",
+      "reason": "L'appareil s'est authentifié par son jeton, ou la commande est passée par le contrôle d'accès à l'appareil."
+    },
     "src/db/repos/devices.ts#setAgentTarget": {
       "kind": "row",
       "reason": "L'appareil s'est authentifié par son jeton, ou la commande est passée par le contrôle d'accès à l'appareil."

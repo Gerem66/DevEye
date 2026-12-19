@@ -43,13 +43,11 @@ import {
     CHAN_DATA,
     type AgentClientMessage,
     type AgentServerMessage,
-    AGENT_TOKEN_ROTATE,
-    type DeviceRow
+    AGENT_TOKEN_ROTATE
 } from '@deveye/types';
 import type { FastifyInstance } from 'fastify';
 
-import { signDeviceToken, type DeviceClaims } from '@/auth/jwt';
-import { sha256hex } from '@/Utils/hash';
+import type { DeviceClaims } from '@/auth/jwt';
 import { logger } from '@/logger';
 import { isPlanPaused } from '@/Services/planPauses';
 import { formatMoment } from '@/Services/alertCore';
@@ -96,6 +94,7 @@ import { authenticateDevice, deviceTokenOf } from './deviceAuth';
 import { readAgentFrame } from './frame';
 import { agentFrame } from './orders';
 import { notifyDeviceWorkspaces, recordAgentOffline, recordAgentOnline } from './presence';
+import { isTokenDue, reviewWhileOpen, sessionToken, type SessionTokenDeps } from './tokenRotation';
 import type { LiveHub } from '@/live/hub';
 import type { MonitorHub } from './hub';
 
@@ -117,9 +116,6 @@ function send(socket: WebSocket, deviceId: string, msg: AgentServerMessage): voi
     socket.send(agentFrame(deviceId, msg.command, msg.payload));
 }
 
-/** En dessous de ce reste de vie, le jeton est remplacé à la connexion. */
-const TOKEN_ROTATE_BELOW_SECONDS = 7 * 24 * 3600;
-
 /**
  * Un appareil que l'offre de son propriétaire tient en pause est refusé comme
  * un révoqué : l'agent réessaie de lui-même, sans rien effacer. Sauf quand son
@@ -131,8 +127,7 @@ export function admitPausedAgent(
     presented: 'current' | 'previous',
     nowSeconds: number
 ): 'deny' | 'rotate-then-close' {
-    const due = claims.exp === undefined || claims.exp - nowSeconds < TOKEN_ROTATE_BELOW_SECONDS;
-    return presented === 'previous' || due ? 'rotate-then-close' : 'deny';
+    return presented === 'previous' || isTokenDue(claims.exp, nowSeconds) ? 'rotate-then-close' : 'deny';
 }
 
 /** Le temps que l'agent sorte de sa fenêtre de config et lise le jeton, avant la fermeture. */
@@ -216,41 +211,6 @@ function dispatch(session: AgentSession, msg: AgentClientMessage): void | Promis
 }
 
 /**
- * Remplace le jeton d'un appareil à la connexion quand il approche de sa fin,
- * n'expire pas (émis avant que les jetons n'expirent), ou quand l'agent présente
- * encore l'ancien (la trame précédente s'est perdue, ou n'a pas pu être
- * enregistrée). L'ancien condensé reste accepté jusqu'à ce que l'agent
- * s'authentifie avec le nouveau : une rotation ne peut pas couper une machine.
- * Un échec ne ferme pas la socket, la connexion suivante réessaie.
- */
-async function rotateTokenIfDue(
-    db: Database,
-    socket: WebSocket,
-    device: DeviceRow,
-    claims: DeviceClaims,
-    presented: 'current' | 'previous',
-    log: { warn: (obj: unknown, msg: string) => void; info: (msg: string) => void }
-): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
-    const due = claims.exp === undefined || claims.exp - now < TOKEN_ROTATE_BELOW_SECONDS;
-    try {
-        if (presented === 'current' && !due) {
-            if (device.token_hash_prev) await db.devices.clearPreviousTokenHash(device.id);
-            return;
-        }
-        const token = await signDeviceToken(device.id, claims.oid);
-        // L'agent tient toujours le jeton qu'il vient de présenter : c'est lui qui
-        // doit rester valable, que ce soit le courant ou déjà le précédent.
-        const stillHeld = presented === 'current' ? device.token_hash : device.token_hash_prev;
-        await db.devices.setTokenHashes(device.id, sha256hex(token), stillHeld);
-        send(socket, device.id, { command: AGENT_TOKEN_ROTATE, payload: { token } });
-        log.info('Device token rotated');
-    } catch (err) {
-        log.warn({ err }, 'Device token rotation failed (socket kept open)');
-    }
-}
-
-/**
  * Agent <-> server WebSocket. Authenticated with a device token; streams metric
  * batches which are persisted and fanned out to subscribed user sockets. This
  * module owns the socket *lifecycle* (auth, connect, dispatch); the per-message
@@ -287,20 +247,31 @@ export async function registerAgentWS(
 
         const presentedToken = deviceTokenOf(req);
         if (!presentedToken) return deny();
-        const authenticated = await authenticateDevice(db, presentedToken.token);
+        const authenticated = await authenticateDevice(db, presentedToken.token, { renewsLapsed: true });
         if (!authenticated) return deny();
         const { device, claims, presented } = authenticated;
         if (device.status === 'archived') return deny();
         // Réappairé et pas encore approuvé : ni config, ni hooks, ni ordres. Ce
         // code dit à l'agent de réessayer court au lieu de reculer comme un refusé.
         if (device.status === 'pending') return socket.close(AGENT_CLOSE_PENDING_APPROVAL);
+        const tokenOf = (log: SessionTokenDeps['log']) =>
+            sessionToken(
+                {
+                    devices: db.devices,
+                    send: (token) => send(socket, device.id, { command: AGENT_TOKEN_ROTATE, payload: { token } }),
+                    log
+                },
+                device,
+                claims,
+                presented
+            );
         if (device.status === 'active' && isPlanPaused('devices.agents', device.id)) {
             if (admitPausedAgent(claims, presented, Math.floor(Date.now() / 1000)) === 'deny') return deny();
             // L'agent ne lit une rotation qu'une fois sa config reçue. Aucun
             // gestionnaire n'est branché : ce qu'il envoie d'ici là est ignoré.
             const pausedLog = logger.child({ deviceId: device.id, ownerId: claims.oid });
             send(socket, device.id, { command: AGENT_CONFIG, payload: await agentConfigFor(db, device) });
-            await rotateTokenIfDue(db, socket, device, claims, presented, pausedLog);
+            await tokenOf(pausedLog).settle();
             setTimeout(() => socket.close(1012), PAUSED_ROTATION_GRACE_MS).unref();
             return;
         }
@@ -353,7 +324,10 @@ export async function registerAgentWS(
             } catch (err) {
                 reqLogger.warn({ err }, 'Pause bookkeeping failed (socket kept open)');
             }
-            await rotateTokenIfDue(db, socket, device, claims, presented, reqLogger);
+            // Une pause sans terme garde cette session ouverte aussi longtemps qu'elle dure.
+            const token = tokenOf(reqLogger);
+            await token.settle();
+            reviewWhileOpen(socket, token);
             await notifyDeviceWorkspaces(db, live, deviceId);
             if (device.paused_at === null) {
                 audit.record({
@@ -387,7 +361,9 @@ export async function registerAgentWS(
             const wasOnlineInHub = hub.isOnline(deviceId);
             hub.agentOnline(deviceId, socket);
             send(socket, deviceId, { command: AGENT_CONFIG, payload: await agentConfigFor(db, device) });
-            await rotateTokenIfDue(db, socket, device, claims, presented, reqLogger);
+            const token = tokenOf(reqLogger);
+            await token.settle();
+            reviewWhileOpen(socket, token);
             // Les modules (CloudSync) poussent leurs assignations et rattrapent
             // le retard éventuel.
             void Promise.resolve(hooks.onAgentConnect(deviceId)).catch((err: unknown) => {

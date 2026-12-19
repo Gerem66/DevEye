@@ -694,8 +694,11 @@ serveur contrôle ce que chaque machine lui a permis**, à ceci près.
   Le `http://` en clair est refusé hors de la machine elle-même, sauf choix
   explicite à l'enrôlement (`--insecure-plaintext`), que l'interface signale. Le
   jeton voyage dans l'en-tête `Authorization`, jamais dans l'URL ; il expire à 30
-  jours et le serveur le remplace à une connexion dans ses sept derniers jours
-  (`token_hash_prev` garde l'ancien valable tant que le nouveau n'a pas servi).
+  jours et le serveur le remplace dans ses sept derniers jours, à une connexion
+  ou sur la session restée ouverte (`token_hash_prev` garde l'ancien valable
+  tant que le nouveau n'a pas servi). Un jeton expiré est refusé, sauf s'il est
+  encore le jeton courant d'une machine vue depuis moins de sept jours : il est
+  alors remplacé aussitôt.
   Tout refus ferme la socket
   du même `1008` : une sonde n'apprend rien. Seul un agent qui présente un jeton
   valide pour un appareil en attente d'approbation reçoit `4001`, qui lui dit de

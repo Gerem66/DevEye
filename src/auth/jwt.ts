@@ -1,6 +1,6 @@
 import { env } from '@/Utils/Env';
 import { randomUUID } from 'crypto';
-import { SignJWT, errors as joseErrors, jwtVerify } from 'jose';
+import { SignJWT, errors as joseErrors, jwtVerify, type JWTPayload } from 'jose';
 
 /** Tous nos jetons sont signés HS256 ; rien d'autre n'est accepté à la vérification. */
 const JWT_ALGORITHMS = ['HS256'];
@@ -81,7 +81,7 @@ export interface DeviceClaims {
     exp?: number;
 }
 
-/** A device token lives this long; the server replaces it at connection once it nears the end (`agent/ws.ts`). */
+/** A device token lives this long; the server replaces it once it nears the end (`agent/tokenRotation.ts`). */
 export const DEVICE_TOKEN_TTL_SECONDS = 30 * 24 * 3600;
 
 /** Device token. Revocation is enforced via DB status + token hash; expiry bounds what a leaked copy is worth. */
@@ -96,17 +96,43 @@ export async function signDeviceToken(deviceId: string, ownerId: number): Promis
         .sign(deviceSecret);
 }
 
+const DEVICE_TOKEN_RULES = { issuer, audience: 'deveye-agent', algorithms: JWT_ALGORITHMS };
+
+function deviceClaimsOf(payload: JWTPayload): DeviceClaims | null {
+    if (typeof payload.sub !== 'string' || typeof payload.oid !== 'number') return null;
+    return { sub: payload.sub, oid: payload.oid, exp: payload.exp };
+}
+
 export async function verifyDeviceToken(token: string): Promise<DeviceClaims | null> {
     try {
-        const { payload } = await jwtVerify(token, deviceSecret, {
-            issuer,
-            audience: 'deveye-agent',
-            algorithms: JWT_ALGORITHMS
-        });
-        if (typeof payload.sub !== 'string' || typeof payload.oid !== 'number') return null;
-        return { sub: payload.sub, oid: payload.oid, exp: payload.exp };
+        return deviceClaimsOf((await jwtVerify(token, deviceSecret, DEVICE_TOKEN_RULES)).payload);
     } catch {
         return null;
+    }
+}
+
+/**
+ * Les revendications d'un jeton d'appareil authentique dont seule l'échéance
+ * est passée ; `null` pour tout autre, valide compris. Ce n'est pas une
+ * acceptation : l'appelant, qui connaît l'appareil, dit si elle se rattrape.
+ */
+export async function verifyLapsedDeviceToken(token: string): Promise<DeviceClaims | null> {
+    try {
+        await jwtVerify(token, deviceSecret, DEVICE_TOKEN_RULES);
+        return null;
+    } catch (e) {
+        if (!(e instanceof joseErrors.JWTExpired) || typeof e.payload.exp !== 'number') return null;
+        try {
+            // Revérifié à un instant où il valait encore : toutes les autres règles s'appliquent.
+            const stillValid = new Date((e.payload.exp - 1) * 1000);
+            const { payload } = await jwtVerify(token, deviceSecret, {
+                ...DEVICE_TOKEN_RULES,
+                currentDate: stillValid
+            });
+            return deviceClaimsOf(payload);
+        } catch {
+            return null;
+        }
     }
 }
 

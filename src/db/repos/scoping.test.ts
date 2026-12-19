@@ -301,6 +301,7 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
                 ]
             },
             setTokenHashes: { args: ['d', 'c', null] },
+            rotateTokenHash: { args: ['d', 'e', 'c', null] },
             clearPreviousTokenHash: { args: ['d'] },
             touchSeen: { args: ['d', 0] },
             setPause: { args: ['d', 0, null] },

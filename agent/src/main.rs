@@ -684,6 +684,13 @@ fn status() {
     println!();
     status_section("Status");
     status_row("Running", &running_text);
+    // A live process says nothing of its link: a refused agent runs for days.
+    if let Some(live) = running.as_ref().and_then(|s| live_status::of_pid(s.pid)) {
+        status_row(
+            "Connection",
+            &connection_text(live.conn, live_status::now_secs()),
+        );
+    }
     if let Some(pause) = pause::current() {
         status_row("Paused", &pause_text(&pause));
     }
@@ -781,6 +788,29 @@ fn pause_text(pause: &pause::Pause) -> String {
     }
 }
 
+/// `status`: where the running agent stands with its server.
+fn connection_text(conn: live_status::Conn, now: u64) -> String {
+    use live_status::Conn;
+    match conn {
+        Conn::Connecting => "connecting…".to_string(),
+        Conn::Connected => "connected".to_string(),
+        Conn::PendingApproval => {
+            "waiting for approval in DevEye (Appareils, Agent popup)".to_string()
+        }
+        Conn::Rejected => {
+            "refused by the server: run `deveye-agent link` again on this machine".to_string()
+        }
+        Conn::Offline { retry_at } => match retry_at.checked_sub(now).filter(|&secs| secs > 0) {
+            Some(secs) => format!(
+                "offline, retrying in {}",
+                pause::describe(std::time::Duration::from_secs(secs))
+            ),
+            None => "offline, retrying…".to_string(),
+        },
+        Conn::Paused { .. } => "paused, control session only".to_string(),
+    }
+}
+
 /// The `--for` value as the user typed it, back from seconds.
 fn duration_arg(duration: Option<std::time::Duration>) -> String {
     duration.map_or_else(String::new, |d| format!("{}s", d.as_secs()))
@@ -852,6 +882,21 @@ mod tests {
             assert_eq!(cli.instance.as_deref(), Some("nas"));
         }
         assert!(Cli::try_parse_from(["deveye-agent", "--instance", "../x", "status"]).is_err());
+    }
+
+    #[test]
+    fn status_tells_a_running_agent_from_a_connected_one() {
+        use live_status::Conn;
+        let text = |conn| connection_text(conn, 100);
+        assert_eq!(text(Conn::Connected), "connected");
+        assert!(text(Conn::Rejected).contains("deveye-agent link"));
+        assert!(text(Conn::PendingApproval).contains("approval"));
+        assert_eq!(
+            text(Conn::Offline { retry_at: 112 }),
+            "offline, retrying in 12 s"
+        );
+        assert_eq!(text(Conn::Offline { retry_at: 100 }), "offline, retrying…");
+        assert!(text(Conn::Paused { until: None }).starts_with("paused"));
     }
 
     #[test]

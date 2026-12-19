@@ -35,6 +35,12 @@ export interface DevicesRepo {
      * à l'enrôlement : l'ancien jeton d'une machine réappairée ne vaut plus rien).
      */
     setTokenHashes(id: string, current: string, previous: string | null): Promise<void>;
+    /**
+     * Remplace le condensé courant tant qu'il vaut encore `expected`, et garde
+     * `previous` accepté. Faux quand il a changé entre-temps (machine reliée de
+     * nouveau, archivée) : une rotation n'écrase jamais un jeton posé depuis.
+     */
+    rotateTokenHash(id: string, expected: string, current: string, previous: string | null): Promise<boolean>;
     /** L'agent s'est authentifié avec le jeton courant : l'ancien peut tomber. */
     clearPreviousTokenHash(id: string): Promise<void>;
     touchSeen(id: string, lastSeen: number): Promise<void>;
@@ -148,6 +154,13 @@ export function devicesRepo(pool: Q): DevicesRepo {
                 previous,
                 id
             ]);
+        },
+        async rotateTokenHash(id, expected, current, previous) {
+            const res = await pool.query(
+                'UPDATE devices SET token_hash = ?, token_hash_prev = ? WHERE id = ? AND token_hash = ?',
+                [current, previous, id, expected]
+            );
+            return res.rowCount === 1;
         },
         async clearPreviousTokenHash(id) {
             await pool.query('UPDATE devices SET token_hash_prev = NULL WHERE id = ? AND token_hash_prev IS NOT NULL', [

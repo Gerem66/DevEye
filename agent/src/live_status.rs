@@ -238,6 +238,14 @@ pub fn read_all() -> Vec<LiveStatus> {
         .collect()
 }
 
+/// What the agent running as `pid` publishes, if it is still writing it.
+pub fn of_pid(pid: u32) -> Option<LiveStatus> {
+    let now = now_secs();
+    read_all()
+        .into_iter()
+        .find(|status| status.pid == pid && status.is_fresh(now))
+}
+
 /// A per-user agent's status file, in the `deveye` folder of its account
 /// (Unix): `status.json`, `status-<instance>.json`.
 const FILE_PREFIX: &str = "status";
