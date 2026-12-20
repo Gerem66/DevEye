@@ -67,6 +67,8 @@ const COMMAND_PREFIX_TOPIC: Record<string, LiveTopic | null> = {
     // Le courrier qui passe bat un sujet secondaire (`mailserverFlow`), par le moteur : celui-ci ne sert
     // qu'aux écritures d'un membre.
     mailserver: 'mailserver',
+    // Une clé posée ou transmise change ce que chaque membre de l'espace peut ouvrir.
+    memberKeys: 'workspace',
     notes: 'notes',
     notify: 'notify',
     // Une projection change ce qui est visible dans deux espaces, une

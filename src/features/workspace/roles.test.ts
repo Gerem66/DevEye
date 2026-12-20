@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { FeatureAccess, WorkspaceFeatureGrant, WorkspaceRoleRow } from '@deveye/types';
 
+import { memoryMemberKeys } from '@/db/repos/memberKeys.fake';
 import { workspaceFeatureAccessSetFeature } from './roles';
 
 function row(id: number, features: WorkspaceFeatureGrant[], allFeatures = false): WorkspaceRoleRow {
@@ -42,7 +43,8 @@ async function featureAccessSet(
                 setFeatures: async (id: number, _workspaceId: number, features: WorkspaceFeatureGrant[]) => {
                     writes.set(id, features);
                 }
-            }
+            },
+            memberKeys: memoryMemberKeys().memberKeys
         },
         audit: () => {}
     } as never;

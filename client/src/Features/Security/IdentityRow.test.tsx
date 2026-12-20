@@ -19,7 +19,11 @@ const ring = (identity: Keyring['identity']): Keyring => ({
     retiring: [],
     draining: false
 });
-const readable = ring({ publicKey: 'A'.repeat(43), fingerprint: FINGERPRINT });
+const readable = ring({
+    publicKey: 'A'.repeat(43),
+    fingerprint: FINGERPRINT,
+    open: () => Promise.reject(new Error('la paire de papier ne s’ouvre pas'))
+});
 
 interface Paper {
     /** Ce que l'onglet tient déjà. */

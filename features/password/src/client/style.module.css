@@ -22,6 +22,12 @@
     min-width: 0;
 }
 
+.headerActions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+}
+
 .title {
     font-size: 1.5rem;
     font-weight: 700;

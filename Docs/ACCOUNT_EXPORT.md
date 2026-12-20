@@ -77,6 +77,11 @@ lignes d'un projet confidentiel sont laissées au navigateur.
 - Là où le serveur garde la clé (un espace partagé, un compte sans chiffrement
   par mot de passe), il ouvre ces cellules comme les autres : tout est dans
   l'archive, et il n'y a pas de second fichier.
+- Une fonctionnalité d'un espace partagé passée de bout en bout
+  ([SECURITY_MODEL.md](./SECURITY_MODEL.md#les-clés-des-membres)) n'est sous
+  aucune clé que le serveur garde : ses cellules sont écrites `null` dans
+  l'archive et comptées de la même façon. Le fichier compagnon ne les porte
+  pas, il ne couvre que l'espace personnel.
 - Pour un compte chiffré par mot de passe, il ne le peut pas. La cellule est
   écrite `null` dans l'archive, comptée (`browserOnly` dans `export.json`, une
   ligne dans `LISEZMOI.txt`), et le navigateur prend le relais : il demande ces

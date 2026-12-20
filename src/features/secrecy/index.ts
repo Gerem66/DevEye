@@ -1,4 +1,5 @@
 import {
+    maybeFeatureDescriptor,
     secrecyDisable,
     secrecyEnable,
     secrecyHold,
@@ -8,6 +9,7 @@ import {
     secrecyStatus,
     secrecyTouch,
     secrecyUnlock,
+    type FeatureId,
     type RecoveryMaterial,
     type SecrecyStatus
 } from '@deveye/types';
@@ -16,6 +18,7 @@ import { checkPasswordProof } from '@/auth/passwordScheme';
 import { clearAttempts, guardAttempt, recordFailedAttempt, type AttemptScope } from '@/Services/attempts';
 import { addWrappedClientKey, holdClientKeys, setRecoveryCopies } from '@/Services/clientKeys';
 import { addIdentity, announceIdentity, dropIdentity, setIdentityRecoveryCopy } from '@/Services/identityKeys';
+import { forgetCopiesOf, soleHoldings } from '@/Services/memberKeys';
 import { WrongSecretError, type RecoveryInput } from '@/Services/SecretKeyService';
 import {
     DEFAULT_DEK_GRACE_MS,
@@ -236,6 +239,22 @@ export const secrecyEnableFeature: FeatureDefinition<
     }
 });
 
+/**
+ * Sans chiffrement par mot de passe, un compte n'a plus de paire de clés, donc
+ * plus d'exemplaire des clés qu'on lui a transmises. S'il était seul à en tenir
+ * une, ce qu'elle scelle ne s'ouvrirait plus pour personne.
+ */
+async function assertNotSoleHolder(ctx: FeatureContext): Promise<void> {
+    const [sole] = await soleHoldings(ctx.db, ctx.userId);
+    if (!sole) return;
+    const workspace = await ctx.db.workspaces.findById(sole.workspaceId);
+    const label = maybeFeatureDescriptor(sole.feature as FeatureId)?.label ?? sole.feature;
+    throw new FeatureError(
+        'conflict',
+        `Vous êtes le seul membre à détenir la clé de « ${label} » dans l’espace « ${workspace?.name ?? ''} » : sans chiffrement par mot de passe, plus personne ne pourrait l’ouvrir. Un autre membre doit d’abord la recevoir.`
+    );
+}
+
 export const secrecyDisableFeature: FeatureDefinition<
     typeof secrecyDisable.command,
     typeof secrecyDisable.input,
@@ -249,12 +268,14 @@ export const secrecyDisableFeature: FeatureDefinition<
         if (!ctx.secretKeys.isPasswordWrapped(row)) {
             throw new FeatureError('conflict', "Le chiffrement par mot de passe n'est pas activé");
         }
+        await assertNotSoleHolder(ctx);
         // Qui rend ses données à la clé du serveur prouve d'abord qu'il sait les lire.
         const dek = dekBySessionKey(ctx, row, input.sessionKey, 'secrecy.disable');
         await ctx.db.transaction(async (tx) => {
             await tx.userSecretKeys.setWrap(ctx.userId, ctx.secretKeys.serverWrap(ctx.userId, dek));
             await holdClientKeys(tx, ctx.crypt, ctx.userId, input.clientKeys);
             await dropIdentity(tx, ctx.userId);
+            await forgetCopiesOf(tx, ctx.userId);
         });
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
         wrapModeChanged(ctx);

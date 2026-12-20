@@ -5,6 +5,7 @@ import { invalidateAccess } from '../_access';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
 import { moduleItems } from '../_sdk/register';
 import { detachLinks } from '../sharing/_shared';
+import { rightsChanged } from '@/Services/memberKeys';
 import { schedulePlanReconcile, workspacePauses } from '@/Services/planPauses';
 import { createOpenCipher } from '@/Services/SecureStore';
 
@@ -105,6 +106,7 @@ export const workspaceLeaveFeature: FeatureDefinition<
         await ctx.db.hiddenNotices.forgetMember(ctx.userId, ctx.workspaceId);
         await clearFavoriteIfPointingAt(ctx, ctx.userId, ctx.workspaceId);
         invalidateAccess();
+        await rightsChanged(ctx.db, ctx.live, ctx.workspaceId);
         // Sa place revient au membre en pause arrivé le plus tôt.
         schedulePlanReconcile(ctx.workspace.ownerUserId);
         ctx.live?.evict(ctx.workspaceId, ctx.userId);
@@ -138,6 +140,7 @@ export const workspaceRemoveMemberFeature: FeatureDefinition<
         // connexion viserait un espace auquel il n'a plus accès.
         await clearFavoriteIfPointingAt(ctx, input.userId, ctx.workspaceId);
         invalidateAccess();
+        await rightsChanged(ctx.db, ctx.live, ctx.workspaceId);
         schedulePlanReconcile(ctx.workspace.ownerUserId);
         ctx.live?.evict(ctx.workspaceId, input.userId);
         // Miroir de l'ajout : assis dans un autre espace, l'exclu ne recevrait

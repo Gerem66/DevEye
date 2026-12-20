@@ -22,6 +22,7 @@ import { authKeyOfPassword, hashAuthKey, setAuthSalt } from '@/auth/authKey';
 import type { Database } from '@/db';
 import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
 import { memoryIdentityKeys } from '@/db/repos/identityKeys.fake';
+import { memoryMemberKeys } from '@/db/repos/memberKeys.fake';
 import type { WrapState } from '@/db/repos/userSecretKeys';
 import Encryption from '@/Services/Encryption';
 import { clearAttempts } from '@/Services/attempts';
@@ -94,6 +95,7 @@ function setup(row: UserSecretKeyRow) {
     const audits: string[] = [];
     const clientKeys = memoryClientKeys();
     const identities = memoryIdentityKeys();
+    const sealed = memoryMemberKeys();
     const db = {
         userSecretKeys: {
             get: async () => stored,
@@ -123,6 +125,11 @@ function setup(row: UserSecretKeyRow) {
         },
         userClientKeys: clientKeys.userClientKeys,
         userIdentityKeys: identities.userIdentityKeys,
+        memberKeys: sealed.memberKeys,
+        workspaces: {
+            findById: async (id: number) => ({ id, name: 'Atelier', owner_user_id: userId, kind: 'shared' })
+        },
+        workspaceRoles: { listByWorkspace: async () => [], memberRoles: async () => [] },
         users: {
             findById: async () => ({
                 id: 1,
@@ -136,7 +143,8 @@ function setup(row: UserSecretKeyRow) {
             const before = {
                 stored,
                 keys: clientKeys.users.map((k) => ({ ...k })),
-                identities: identities.rows.map((r) => ({ ...r }))
+                identities: identities.rows.map((r) => ({ ...r })),
+                copies: [...sealed.copies]
             };
             try {
                 return await fn(db);
@@ -144,6 +152,7 @@ function setup(row: UserSecretKeyRow) {
                 stored = before.stored;
                 clientKeys.users.splice(0, clientKeys.users.length, ...before.keys);
                 identities.rows.splice(0, identities.rows.length, ...before.identities);
+                sealed.copies.splice(0, sealed.copies.length, ...before.copies);
                 throw e;
             }
         }
@@ -171,7 +180,8 @@ function setup(row: UserSecretKeyRow) {
         store,
         clientKeys: clientKeys.users,
         clientKeysOf,
-        identities: identities.rows
+        identities: identities.rows,
+        sealed
     };
 }
 
@@ -402,6 +412,34 @@ describe('secrecy.disable', () => {
         await sameKey(sent.made.key, await importHeldKey(deviceCrypto, keys[1].held ?? ''));
         // La moitié privée de la paire n'est pas au serveur de la garder.
         assert.deepEqual(account.identities, []);
+    });
+
+    it('se refuse au seul détenteur de la clé d’un coffre partagé, et retire son exemplaire dès qu’un autre la tient', async () => {
+        const account = await serverAccount(205);
+        const sent = await enabling(205, false);
+        await secrecyEnableFeature.handler(account.ctx, sent.input);
+        const { memberKeys, copies } = account.sealed;
+        await memberKeys.seal(40, 'password', 205);
+        const keyId = (await memberKeys.insertKey(40, 'password', 2, 205)) ?? 0;
+        const copy = { key_id: keyId, workspace_id: 40, sealed: 'M1', sender_key: 'clé', sealed_by: 205 };
+        await memberKeys.insertCopy({ ...copy, user_id: 205 });
+
+        const key = await surrenderClientKey(deviceCrypto, { userId: 205, kid: 2 }, sent.device.kek, sent.made.wrapped);
+        const input = { sessionKey: sent.device.sessionKey, clientKeys: [{ kid: 2, key }] };
+        await assert.rejects(secrecyDisableFeature.handler(account.ctx, input), (error: unknown) => {
+            assert.ok(error instanceof FeatureError && error.code === 'conflict');
+            assert.match(error.message, /seul membre à détenir la clé de « Mots de passe » dans l’espace « Atelier »/);
+            return true;
+        });
+        assert.equal(account.row().wrap_mode, 'password');
+        assert.equal(copies.length, 1);
+
+        await memberKeys.insertCopy({ ...copy, user_id: 206 });
+        await secrecyDisableFeature.handler(account.ctx, input);
+        assert.deepEqual(
+            copies.map((c) => c.user_id),
+            [206]
+        );
     });
 });
 

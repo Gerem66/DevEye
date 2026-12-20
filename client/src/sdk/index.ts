@@ -8,6 +8,7 @@ import { useEffect, useRef, type ChangeEvent } from 'react';
 
 import { ws, type SendOptions } from '@/api/ws';
 import { clientCiphers } from '@/keys/ciphers';
+import { useClientKey as useClientKeyOf } from '@/keys/useClientKey';
 import { useLiveSegment } from '@/live/useLiveSegment';
 import { startTeleport, type LiveSegmentKind } from '@/stores/live';
 import { putHandedFile } from '@/stores/handoff';
@@ -20,7 +21,7 @@ export type { LiveSegmentKind };
 /** The change event of a text input, for handlers typed by hand. */
 export type InputChange = ChangeEvent<HTMLInputElement>;
 import type { FeatureManifest, ManifestCommand } from '@deveye/types/sdk';
-import type { ClientCipher } from '@deveye/types/sdk/client';
+import type { ClientCipher, ClientKeyStatus } from '@deveye/types/sdk/client';
 import type { z, ZodType } from 'zod';
 
 // ── Le kit d'interface ─────────────────────────────────────────────────────
@@ -144,6 +145,11 @@ export { default as ReadOnlyNotice } from '@/Components/FeatureSettings/ReadOnly
 export { default as ServerHeldNote } from '@/Components/ServerHeldNote';
 /** Là où l'écran montre ce que le navigateur chiffre : la phrase qui conseille le https, sur une page servie en http. */
 export { default as PlainHttpNotice } from '@/Components/PlainHttpNotice';
+/** Autour de la vue d'une fonctionnalité qui se chiffre de bout en bout : ce qui manque quand la clé n'est pas là. */
+export { default as ClientKeyGate } from '@/Components/ClientKeyGate';
+/** La phrase qui dit qui peut lire ce que le navigateur chiffre ici. */
+export { default as ClientProtectionNote } from '@/Components/ClientProtectionNote';
+export { ClientKeyUnavailableError } from '@/keys/cipher';
 export { default as SecurityTierChoice } from '@/Components/SecurityTierChoice';
 export type { SecurityTier, SecurityTierChoiceProps } from '@/Components/SecurityTierChoice';
 /** Le bandeau de ce qui ne prévient personne, et le bouton vers son onglet Notifications. */
@@ -301,6 +307,17 @@ export type { SecrecyState } from '@/stores/secrecy';
  * interroge un tiers lent ; par défaut c'est le délai du socket. `onProgress`
  * reçoit l'avancement que le handler rapporte, et chaque trame relance le délai.
  */
+/**
+ * Où en est l'onglet avec la clé de l'étage navigateur d'un module, tenu à
+ * jour. `ensure` rend le chiffre comme `featureApi(manifest).clientCipher()`.
+ */
+export function useClientKey(
+    manifest: Pick<FeatureManifest, 'id'>,
+    opts?: { scope?: 'workspace' | 'account' }
+): { status: ClientKeyStatus | null; cipher: ClientCipher | null; ensure: () => Promise<ClientCipher> } {
+    return useClientKeyOf(manifest.id, opts?.scope ?? 'workspace');
+}
+
 export function featureApi<const M extends FeatureManifest>(manifest: M) {
     // Le corps de `commandsApi`, répété plutôt que délégué : passer par
     // `manifest.commands` élargirait le type au contrat générique et perdrait le

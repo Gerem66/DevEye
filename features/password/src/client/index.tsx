@@ -3,7 +3,7 @@ import type { FeatureClient } from '@deveye/types/sdk/client';
 import Password from './Password';
 import PasswordWidget from './PasswordWidget';
 
-/** Pas de `settingsPanels` : le coffre n'a rien à régler. */
+/** Pas de `settingsPanels` : le seul onglet du coffre, Chiffrement, est rendu par la coquille. */
 export const clientEntry: FeatureClient = {
     Widget: PasswordWidget,
     Full: Password,

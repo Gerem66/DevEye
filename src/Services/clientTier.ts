@@ -85,6 +85,27 @@ export async function tierKeysOf(db: Database, crypt: Encryption, scope: TierSco
     };
 }
 
+/**
+ * Les clés de l'étage d'une fonctionnalité dans un espace : celles de l'espace
+ * ({@link tierKeysOf}), sauf là où elle est scellée de bout en bout. Sa clé
+ * courante est alors celle que ses membres se transmettent, que le serveur ne
+ * garde pas ; celles de l'espace n'y servent plus qu'à relire ce qui attend
+ * d'être rescellé.
+ */
+export async function featureTierKeysOf(
+    db: Database,
+    crypt: Encryption,
+    scope: TierScope,
+    feature: string
+): Promise<TierKeys> {
+    const keys = await tierKeysOf(db, crypt, scope);
+    if (scope.kind !== 'shared') return keys;
+    const sealed = (await db.memberKeys.keys(scope.id)).filter((k) => k.feature === feature);
+    const current = sealed.find((k) => k.state === 'current');
+    if (!current) return keys;
+    return { current: current.kid, kids: new Set([...keys.kids, ...sealed.map((k) => k.kid)]), held: keys.held };
+}
+
 /** Le chiffre d'une fonctionnalité sous la clé courante, quand le serveur la garde ; `null` sinon. */
 export function heldCipher(keys: TierKeys, feature: string): CellCipher | null {
     if (keys.current === null || !keys.held.has(keys.current)) return null;
@@ -465,8 +486,9 @@ export interface ConversionTally {
  * Amène à l'étage navigateur les cellules d'une colonne restées sous un étage
  * du serveur, partout où le serveur garde la clé : il lit des deux côtés. Les
  * espaces personnels des comptes chiffrés par mot de passe restent à leur
- * appareil, qui s'en charge au premier déverrouillage. `only` borne la passe à
- * ces espaces.
+ * appareil, qui s'en charge au premier déverrouillage, comme une fonctionnalité
+ * scellée de bout en bout reste à celui d'un membre qui en détient la clé.
+ * `only` borne la passe à ces espaces.
  *
  * Une clé d'espace qui ne s'ouvre pas lève ; une cellule qui ne s'ouvre pas est
  * laissée et comptée. Rejouable : ce qui est converti ne l'est pas deux fois.
@@ -491,7 +513,7 @@ export async function convertHeldCell(
         const workspace = await db.workspaces.findById(Number(id));
         if (!workspace) continue;
         const scope: TierScope = { id: workspace.id, kind: workspace.kind, ownerUserId: workspace.owner_user_id };
-        const cipher = heldCipher(await tierKeysOf(db, crypt, scope), cell.feature);
+        const cipher = heldCipher(await featureTierKeysOf(db, crypt, scope, cell.feature), cell.feature);
         let source: Cipher | null;
         try {
             source =

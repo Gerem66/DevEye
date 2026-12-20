@@ -1,7 +1,7 @@
 import { fromHex, fromUtf8, sealedKid, toHex, utf8 } from '@deveye/types/crypto';
-import type { ClientCipher } from '@deveye/types/sdk/client';
+import type { ClientCipher, ClientKeyProtection, ClientKeyStatus } from '@deveye/types/sdk/client';
 
-import type { CipherSource } from '@/keys/cipher';
+import { ClientKeyUnavailableError, type CipherSource } from '@/keys/cipher';
 
 /**
  * L'étage navigateur des tests de composants, qui n'ont pas de vraie
@@ -32,15 +32,17 @@ export function readPaperCell(feature: string, label: string, blob: string): str
 }
 
 export interface PaperCiphers {
-    /** Ce que `cipher.zeroKnowledge` répond. */
-    zeroKnowledge: boolean;
+    /** Ce que `cipher.protection` répond. */
+    protection: ClientKeyProtection;
     /** `false` : l'onglet n'a pas les clés, un chiffre demandé sans invite revient `null`. */
     held: boolean;
+    /** La clé attend un autre membre, ou ne peut pas être confiée à ce compte : aucun chiffre ne sort. */
+    unavailable: Extract<ClientKeyStatus, { state: 'waiting' | 'blocked' }> | null;
     /** Combien de chiffres ont été demandés avec invite. */
     asked: number;
 }
 
-export function paperCipherSource(state: PaperCiphers): Pick<CipherSource, 'cipher' | 'peek' | 'accountOn'> {
+export function paperCipherSource(state: PaperCiphers): Pick<CipherSource, 'cipher' | 'peek' | 'look' | 'accountOn'> {
     const cipher = (feature: string): ClientCipher => ({
         seal: async (plain, label) => paperCell(feature, label, plain),
         tryOpen: async (blob, label) => readPaperCell(feature, label, blob),
@@ -49,14 +51,23 @@ export function paperCipherSource(state: PaperCiphers): Pick<CipherSource, 'ciph
             if (plain === null) throw new Error('cellule de papier illisible');
             return plain;
         },
-        zeroKnowledge: state.zeroKnowledge
+        protection: state.protection
     });
     return {
         async cipher(feature) {
             state.asked += 1;
+            if (state.unavailable) throw new ClientKeyUnavailableError(state.unavailable);
             return cipher(feature);
         },
-        peek: async (feature) => (state.held ? cipher(feature) : null),
+        peek: async (feature) => (state.held && !state.unavailable ? cipher(feature) : null),
+        async look(feature) {
+            if (state.unavailable) return { status: state.unavailable, cipher: null };
+            if (!state.held) return { status: { state: 'locked' }, cipher: null };
+            return {
+                status: { state: 'ready', protection: state.protection, kid: 1, rotating: false },
+                cipher: cipher(feature)
+            };
+        },
         async accountOn(_instanceId, feature) {
             state.asked += 1;
             return cipher(feature);

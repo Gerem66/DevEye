@@ -1,5 +1,5 @@
 import type { CommandInput, CommandOutput } from '@deveye/types';
-import { cellCipher, type CellCipher, type CryptoProvider } from '@deveye/types/crypto';
+import { cellCipher, resealStaleCells, type CellCipher, type CryptoProvider } from '@deveye/types/crypto';
 
 import type { Keyring } from './ring';
 
@@ -11,10 +11,6 @@ export interface SettleConnection {
 }
 
 const refusedAs = (e: unknown, code: string): boolean => (e as { code?: unknown } | null)?.code === code;
-
-/** Un envoi reste loin de la taille d'une trame, quelle que soit la page reçue. */
-const SEND_CELLS = 200;
-const SEND_CHARS = 1_500_000;
 
 /**
  * Amène sous la clé courante du compte ce qui n'y est pas encore dans son
@@ -45,29 +41,11 @@ export async function settleAccountTier(
             return cipher;
         };
         try {
-            let after: string | undefined;
-            do {
-                const page = await conn.send('clientKeys.stale', after === undefined ? {} : { after });
-                let batch: { ref: string; sealed: string }[] = [];
-                let chars = 0;
-                const flush = async (): Promise<void> => {
-                    if (batch.length === 0) return;
-                    await conn.send('clientKeys.reseal', { ticket: page.ticket, cells: batch });
-                    batch = [];
-                    chars = 0;
-                };
-                for (const cell of page.cells) {
-                    const cipher = cipherOf(cell.feature);
-                    const plain = cell.plain ?? (cell.sealed ? await cipher.tryOpen(cell.sealed, cell.label) : null);
-                    if (plain === null) continue;
-                    const sealed = await cipher.seal(plain, cell.label);
-                    if (batch.length >= SEND_CELLS || chars + sealed.length > SEND_CHARS) await flush();
-                    batch.push({ ref: cell.ref, sealed });
-                    chars += sealed.length;
-                }
-                await flush();
-                after = page.next ?? undefined;
-            } while (after !== undefined);
+            await resealStaleCells(
+                cipherOf,
+                (after) => conn.send('clientKeys.stale', after === undefined ? {} : { after }),
+                (ticket, cells) => conn.send('clientKeys.reseal', { ticket, cells })
+            );
         } catch (e) {
             if (!refusedAs(e, 'locked') && !refusedAs(e, 'conflict')) throw e;
             settled = false;

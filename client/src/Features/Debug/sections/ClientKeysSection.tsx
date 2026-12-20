@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { maybeFeatureDescriptor, type FeatureId } from '@deveye/types';
 import { openSealed, seal } from '@deveye/types/crypto';
 
 import { ws } from '@/api/ws';
@@ -7,7 +8,8 @@ import { cryptoProvider } from '@/crypto/provider';
 import { keyAgent } from '@/keys/agent';
 import type { KeyAgent, KeySource } from '@/keys/keyAgent';
 import type { Keyring } from '@/keys/ring';
-import { getActiveInstanceId } from '@/stores/workspace';
+import { useResourceVersion } from '@/stores/invalidation';
+import { getActiveInstanceId, useActiveWorkspace } from '@/stores/workspace';
 import styles from '../Debug.module.css';
 
 const SOURCE: Record<KeySource, string> = {
@@ -43,11 +45,44 @@ function pendingText({ legacy, stale }: Pending): string {
         .join(', ');
 }
 
+/** Une fonctionnalité de l'espace actif chiffrée de bout en bout, vue de ce compte. */
+interface SealedFeature {
+    feature: string;
+    current: number;
+    /** Ce compte a son exemplaire de la clé courante. */
+    mine: boolean;
+    holders: number;
+    stale: number;
+}
+
+const askSealed = async (): Promise<SealedFeature[]> =>
+    (await ws.send('memberKeys.mine', {})).features.map((f) => ({
+        feature: f.feature,
+        current: f.current,
+        mine: f.copies.some((copy) => copy.kid === f.current),
+        holders: f.holders.length,
+        stale: f.stale
+    }));
+
+function holderText(mine: boolean, holders: number): string {
+    if (!mine) return `ce compte l’attend de ${holders} membre${holders > 1 ? 's' : ''}`;
+    const others = holders - 1;
+    if (others === 0) return 'ce compte est seul à en avoir un exemplaire';
+    return `ce compte en a un exemplaire, comme ${others} autre${others > 1 ? 's' : ''}`;
+}
+
+function sealedText({ current, mine, holders, stale }: SealedFeature): string {
+    const parts = [`n° ${current}`, holderText(mine, holders)];
+    if (stale > 0) parts.push(`${stale} cellule${stale > 1 ? 's' : ''} à passer sous cette clé`);
+    return parts.join(', ');
+}
+
 interface Props {
     agent?: Pick<KeyAgent, 'keyring' | 'held' | 'forget' | 'subscribe'>;
     instanceId?: () => number | null;
     probe?: (ring: Keyring) => Promise<boolean>;
     pending?: () => Promise<Pending>;
+    sealed?: () => Promise<SealedFeature[]>;
 }
 
 /**
@@ -59,7 +94,8 @@ export default function ClientKeysSection({
     agent = keyAgent,
     instanceId = getActiveInstanceId,
     probe = roundTrip,
-    pending = askPending
+    pending = askPending,
+    sealed = askSealed
 }: Props) {
     const held = useSyncExternalStore(agent.subscribe, () => agent.held(instanceId()));
     const [busy, setBusy] = useState(false);
@@ -107,6 +143,21 @@ export default function ClientKeysSection({
             clearTimeout(again);
         };
     }, [ring, pending]);
+
+    // Les clés que les membres de l'espace actif se transmettent : relues quand l'espace change, ici ou chez un autre.
+    const workspaceId = useActiveWorkspace()?.id ?? null;
+    const sealedVersion = useResourceVersion('memberKeys.mine');
+    const [endToEnd, setEndToEnd] = useState<SealedFeature[]>([]);
+    useEffect(() => {
+        let cancelled = false;
+        void sealed().then(
+            (features) => !cancelled && setEndToEnd(features),
+            () => !cancelled && setEndToEnd([])
+        );
+        return () => {
+            cancelled = true;
+        };
+    }, [sealed, workspaceId, sealedVersion]);
 
     return (
         <section className={styles.section}>
@@ -187,6 +238,19 @@ export default function ClientKeysSection({
                                     )}
                                 </>
                             )}
+                            {endToEnd.map((entry) => (
+                                <tr key={entry.feature}>
+                                    <td>
+                                        Clé des membres :{' '}
+                                        {maybeFeatureDescriptor(entry.feature as FeatureId)?.label ?? entry.feature}
+                                    </td>
+                                    <td>
+                                        <span className={entry.mine ? undefined : styles.failed}>
+                                            {sealedText(entry)}
+                                        </span>
+                                    </td>
+                                </tr>
+                            ))}
                             {held && works !== null && (
                                 <tr>
                                     <td>Sceller puis rouvrir sous la clé courante</td>

@@ -9,6 +9,7 @@ import {
 } from '@deveye/types';
 
 import type { ReceivedInvitationRow } from '@/db/repos/workspaceInvitations';
+import { rightsChanged } from '@/Services/memberKeys';
 import { invalidateAccess, roleExceeds } from '../_access';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
 import { assertCoreLimit } from '../_quota';
@@ -185,6 +186,7 @@ export const workspaceAcceptInviteFeature: FeatureDefinition<
                 await ctx.db.workspaceRoles.assign(ctx.userId, target.id, invitation.role_id);
             }
             invalidateAccess();
+            await rightsChanged(ctx.db, ctx.live, target.id);
         }
         await ctx.db.workspaceInvitations.remove(invitation.id, target.id);
         ctx.live?.changed(target.id, ['workspace'], ctx.userId);

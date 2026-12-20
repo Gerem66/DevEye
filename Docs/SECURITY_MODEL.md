@@ -19,20 +19,24 @@ n'envoie que des clés qu'il en tire (voir « Authentification », qui dit aussi
 la seule exception, un compte d'avant). L'étage
 ouvert (ce qu'une tâche de fond doit servir sans personne devant l'écran :
 relevés, identifiants d'infrastructure, CloudSync) reste lisible par un serveur
-vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Deux
+vivant, quoi qu'il arrive, comme tout ce que contient un espace partagé. Trois
 exceptions : un partage CloudSync **chiffré de bout en bout**, dont seuls les
-appareils ont la clé (voir la section CloudSync), et l'**étage navigateur**, ce
+appareils ont la clé (voir la section CloudSync), l'**étage navigateur**, ce
 que le navigateur scelle lui-même sous une clé que le serveur ne reçoit pas
 (le coffre de mots de passe, les notes privées, les projets confidentiels et
 les signatures gardées de l'atelier PDF, voir
-[L'étage navigateur](#létage-navigateur)).
+[L'étage navigateur](#létage-navigateur)), et, dans un espace partagé, une
+fonctionnalité que ses membres ont **passée de bout en bout** : sa clé ne va
+que d'un navigateur à l'autre (le coffre de mots de passe, voir
+[Les clés des membres](#les-clés-des-membres)).
 
 L'étage de session n'est donc pas du « zero knowledge » : le mot promet un
 serveur qui ne reçoit jamais de quoi lire, et celui-ci reçoit la clé qui ouvre
 cet étage. Ce qu'il garantit se dit autrement : illisible dans la base de
 données, et tant que la session est verrouillée. L'étage navigateur, lui, tient
 la promesse dans un espace personnel dont le compte a activé le chiffrement par
-mot de passe, et nulle part ailleurs : dans un espace partagé, et pour un
+mot de passe, et dans un espace partagé pour une fonctionnalité passée de bout
+en bout. Nulle part ailleurs : dans un espace partagé sans cela, et pour un
 compte sans chiffrement par mot de passe, le serveur garde une copie de la clé.
 Un partage CloudSync créé de
 bout en bout la tient aussi pour ses contenus : sa clé ne quitte pas
@@ -247,7 +251,9 @@ clé         = 32 octets tirés dans le navigateur, emballés par clientKek (`K1
   (`workspace_client_keys`) : le serveur tire la clé, la garde scellée sous sa
   propre clé (`escrow`, usage `client-key`) et la remet à qui y a droit
   (`clientKeys.mine`, `clientKeys.workspace`). Le navigateur fait le même
-  travail, la promesse n'est pas la même : le serveur saurait lire.
+  travail, la promesse n'est pas la même : le serveur saurait lire. Une
+  fonctionnalité d'un espace partagé peut quitter cette clé pour une clé que
+  le serveur ne garde pas : voir [Les clés des membres](#les-clés-des-membres).
 - **Activer** le chiffrement par mot de passe tire une clé neuve dans le
   navigateur ; celle que le serveur gardait passe en retrait. **Désactiver**
   remet les clés au serveur, qui les garde désormais.
@@ -297,7 +303,9 @@ Limites à connaître :
 
 Ce pour quoi un autre compte chiffre : une paire X25519 par compte. Seul un
 compte chiffré par mot de passe en a une, le serveur n'ayant pas à garder la
-moitié privée de quelqu'un.
+moitié privée de quelqu'un. Elle sert à recevoir et à transmettre la clé d'une
+fonctionnalité passée de bout en bout dans un espace partagé
+([Les clés des membres](#les-clés-des-membres)).
 
 ```
 paire       = X25519, tirée dans le navigateur
@@ -332,7 +340,9 @@ empreinte   = 100 premiers bits de SHA-256("deveye/identity-key/v1" ‖ clé pub
   calculée dans leur navigateur sur la clé reçue. Une paire qui naît ou qui
   part se relit chez eux sans recharger.
 - **Dans l'onglet** : la clé privée est effacée dès l'empreinte relue ;
-  l'onglet ne garde que la clé publique et l'empreinte.
+  l'onglet ne garde que la clé publique et l'empreinte. Il la rouvre par la clé
+  tirée du mot de passe chaque fois qu'il ouvre ou scelle un exemplaire d'une
+  clé des membres, et l'efface aussitôt.
 
 Limites à connaître :
 
@@ -341,8 +351,6 @@ Limites à connaître :
   empreintes par un autre canal que DevEye le révèle. Aucun navigateur ne
   retient l'empreinte qu'il a déjà vue pour un compte : une clé qui change ne
   s'annonce pas.
-- Rien n'est scellé pour cette clé : ce que contient un espace partagé reste
-  sous une clé que le serveur garde.
 
 ## L'étage navigateur
 
@@ -363,8 +371,10 @@ d'historique (voir [Projets](#projets--létage-choisi-par-lutilisateur)).
   par mot de passe : le navigateur seul. La clé n'existe qu'emballée par une
   clé tirée du mot de passe, que le serveur ne reçoit pas. Dans un espace
   partagé, et pour un compte sans chiffrement par mot de passe : le serveur
-  garde une copie de la clé, donc il saurait lire. L'écran du coffre dit
-  lequel des deux cas s'applique.
+  garde une copie de la clé, donc il saurait lire. Dans un espace partagé dont
+  la fonctionnalité est passée de bout en bout : les membres qui en détiennent
+  la clé, et eux seuls ([Les clés des membres](#les-clés-des-membres)). L'écran
+  du coffre dit lequel de ces cas s'applique.
 - **Une cellule** est liée à la fonctionnalité qui la possède et à ce qu'elle y
   porte (`<module>/<nom>`, authentifié avec le contenu) : recopiée dans la
   colonne d'un autre module, elle ne s'ouvre pas. Rien ne la lie à sa ligne.
@@ -422,6 +432,98 @@ Limites à connaître, en plus de celles des clés du navigateur :
   que le navigateur calcule à sa place, comme l'horodatage des sous-tâches et
   les lignes d'historique d'un projet confidentiel : un navigateur modifié n'y
   trompe que son propre compte.
+
+## Les clés des membres
+
+Dans un espace partagé, l'étage navigateur d'une fonctionnalité est sous une
+clé de l'espace, que le serveur garde. Un membre peut la passer **de bout en
+bout** : sa clé est alors tirée par un navigateur, et le serveur n'en range que
+des exemplaires scellés, un par membre, qu'il ne sait pas ouvrir. Un module
+l'accepte par son manifeste (`clientTier.memberKeys`) ; le coffre de mots de
+passe le fait.
+
+```
+clé           = 32 octets tirés dans le navigateur, par espace, fonctionnalité et génération (`kid`)
+exemplaire    = `M1.<clé publique éphémère | nonce | clé scellée | tag>`, pour un membre
+clé du sceau  = HKDF(X25519(éphémère, destinataire) ‖ X25519(expéditeur, destinataire))
+lié à         = espace, fonctionnalité, génération, destinataire, et les trois clés publiques
+```
+
+- **Où elles sont** : `workspace_sealed_features` (la fonctionnalité scellée,
+  par qui, depuis quand, et depuis quand sa clé est à renouveler),
+  `workspace_feature_keys` (les générations de la clé : leur rang `kid` est
+  pris dans la même suite que les clés de l'espace, un rang n'y désigne jamais
+  deux clés) et `workspace_member_keys` (l'exemplaire de chaque membre, avec la
+  clé publique de qui l'a scellé). Aucune de ces tables ne porte la clé.
+- **Le sceau est authentifié.** Sa clé vient de deux échanges avec la clé
+  publique du destinataire : l'un avec une clé tirée pour ce sceau, l'autre
+  avec la paire de l'expéditeur. Un exemplaire qui s'ouvre a donc été scellé
+  par qui tient la moitié privée de la clé d'expéditeur rangée avec lui : le
+  serveur n'en tient aucune, et ne peut pas glisser une clé de son choix au
+  nom d'un membre. Déplacé vers un autre espace, une autre fonctionnalité, une
+  autre génération ou un autre membre, un exemplaire ne s'ouvre pas
+  (`@deveye/types/crypto`, `memberKeys.ts`).
+- **Activer** (`memberKeys.enable`, onglet « Chiffrement » des réglages de la
+  fonctionnalité) demande de gérer l'espace, d'écrire dans la fonctionnalité,
+  d'avoir un compte chiffré par mot de passe et une session déverrouillée. Le
+  navigateur tire la clé et la scelle pour lui seul. Dès cet instant le serveur
+  refuse (`conflict`) toute cellule de la fonctionnalité scellée sous une autre
+  clé (`ctx.clientTier.assertFresh`, `featureTierKeysOf`). Ce chiffrement ne se
+  retire pas.
+- **Convertir.** Ce qui était sous la clé de l'espace y reste jusqu'à ce que
+  le navigateur d'un détenteur qui peut écrire le rescelle (`memberKeys.stale`,
+  `memberKeys.reseal` : par pages, sous un droit de réécrire qui expire au bout
+  de cinq minutes). Il le fait à l'activation, et tout détenteur reprend une
+  conversion interrompue en ouvrant la fonctionnalité. D'ici là le serveur sait
+  encore ouvrir les cellules qui restent : l'écran ne dit « de bout en bout »
+  qu'une fois leur nombre à zéro.
+- **Transmettre.** Un membre qui a le droit d'ouvrir la fonctionnalité et une
+  paire de clés **attend** ; sans paire de clés, donc sans chiffrement par mot
+  de passe, il est **bloqué** : rien ne peut être scellé pour lui. Le
+  navigateur de tout détenteur transmet la clé à ceux qui attendent
+  (`memberKeys.pending`, `memberKeys.grant`) dès qu'il ouvre ses propres clés :
+  au déverrouillage, à la reconnexion, au changement d'espace, et quand le
+  serveur lui annonce qu'un membre attend (une paire de clés qui naît, un rôle
+  qui ouvre la fonctionnalité, une invitation acceptée), où qu'il soit assis.
+  Pour un détenteur réglé « à chaque action », la transmission part avec le
+  geste qui lui fait saisir son mot de passe ; si la session s'est déjà
+  reverrouillée, elle attend le geste suivant, ou un autre détenteur. Celui qui
+  reçoit l'apprend sans recharger s'il a la fonctionnalité sous les yeux.
+- **Perdre le droit** (rôle changé, membre retiré, espace quitté, compte
+  supprimé) : le serveur retire l'exemplaire du membre et note la clé « à
+  renouveler », ce que l'onglet « Chiffrement » affiche
+  (`src/Services/memberKeys.ts`). La clé elle-même ne change pas.
+- **Perdre sa paire de clés** (chiffrement par mot de passe désactivé, mot de
+  passe oublié sans code qui la couvre) : les exemplaires du compte sont
+  retirés. Il attend de nouveau avec sa paire suivante, ou reste bloqué sans
+  elle. Désactiver le chiffrement par mot de passe est refusé à qui est seul à
+  détenir la clé d'une fonctionnalité : plus personne ne pourrait l'ouvrir.
+- **À l'écran** : un membre qui attend, ou qui est bloqué, voit à la place de
+  la fonctionnalité ce qui lui manque et qui détient la clé (`ClientKeyGate`).
+  L'onglet « Chiffrement » nomme, pour qui lit la fonctionnalité, les membres
+  qui détiennent la clé, ceux qui l'attendent et ceux qui ne peuvent pas la
+  recevoir.
+
+Limites à connaître, en plus de celles de l'étage navigateur :
+
+- Le serveur distribue les clés publiques. Il peut en substituer une au premier
+  contact et se faire transmettre la clé à la place d'un membre : seules les
+  empreintes comparées hors de DevEye le révèlent
+  ([La paire de clés d'un compte](#la-paire-de-clés-dun-compte)).
+- Lire et écrire restent tranchés par le serveur. Un lecteur tient la même clé
+  qu'un rédacteur : c'est son rôle, vérifié par le serveur, qui lui refuse
+  d'écrire.
+- Un ancien membre garde ce qu'il a lu. Tant que la clé n'est pas renouvelée,
+  il ouvrirait aussi, s'il l'a gardée, ce qu'une copie de la base lui
+  livrerait ; le serveur, lui, ne lui remet plus rien.
+- Si tous les détenteurs perdent leur mot de passe et leur code de
+  récupération, le contenu est perdu pour tout le monde. Qui est seul à détenir
+  une clé le lit dans l'onglet « Chiffrement ».
+- Une sauvegarde de la base antérieure à l'activation, ou à la fin de la
+  conversion, garde le contenu sous la clé de l'espace, que le serveur ouvre.
+- Le serveur sait qui détient la clé, qui l'attend, et depuis quand.
+- L'export du compte n'ouvre pas ces cellules
+  ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#le-fichier-compagnon)).
 
 ## La DEK prêtée à une exportation
 

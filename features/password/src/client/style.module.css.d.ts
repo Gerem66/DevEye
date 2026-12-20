@@ -21,6 +21,7 @@ declare const styles: {
     readonly generatorWarning: string;
     readonly generatorWrap: string;
     readonly header: string;
+    readonly headerActions: string;
     readonly headerBand: string;
     readonly headerText: string;
     readonly icon: string;

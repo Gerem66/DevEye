@@ -2,6 +2,7 @@ import type { Database } from '@/db';
 import type { LiveTransport } from '@/live/hub';
 import { logger } from '@/logger';
 import { accountDeletedMail } from '@/Services/accountMails';
+import { markDeparture } from '@/Services/memberKeys';
 import { forgetSessionsOf } from '@/Services/SecureStore';
 import { forgetStepUpsOf } from '@/Services/stepUp';
 import { serverMail } from '@/Services/serverMail';
@@ -38,6 +39,8 @@ export async function deleteUserEverywhere(
 
     // Ses signalements perdent ce qui le désigne ; leur partie technique reste.
     await db.feedback.anonymizeAllOf(userId, Math.floor(Date.now() / 1000));
+    // Avant la cascade, qui emporte ses exemplaires : les clés qu'il a tenues sont à renouveler.
+    await markDeparture(db, userId);
     await db.users.delete(userId);
     invalidateAccess();
     forgetSessionsOf(userId);

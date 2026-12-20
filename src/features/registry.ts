@@ -11,6 +11,7 @@ import { domainFeatures } from './domain';
 import { sharingFeatures } from './sharing';
 import { clientKeysFeatures } from './clientKeys';
 import { identityFeatures } from './identity';
+import { memberKeysFeatures } from './memberKeys';
 import { secrecyFeatures } from './secrecy';
 import { loginChecksFeatures } from './loginChecks';
 import { stepUpFeatures } from './stepup';
@@ -101,6 +102,7 @@ export const featureHandlers: ReadonlyArray<FeatureDefinition<string, any, any>>
     ...secrecyFeatures,
     ...clientKeysFeatures,
     ...identityFeatures,
+    ...memberKeysFeatures,
     ...logsFeatures,
     ...feedbackFeatures,
     ...adminFeatures,

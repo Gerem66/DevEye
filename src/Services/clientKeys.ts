@@ -167,6 +167,18 @@ export async function recoveryCopies(
     );
 }
 
+/**
+ * Le rang libre suivant dans un espace partagé. Sa clé et celles de ses
+ * fonctionnalités scellées de bout en bout se partagent une seule suite : une
+ * cellule ne dit sa clé que par son rang.
+ */
+export async function nextWorkspaceKid(
+    db: Pick<Database, 'workspaceClientKeys' | 'memberKeys'>,
+    workspaceId: number
+): Promise<number> {
+    return nextKid([...(await db.workspaceClientKeys.list(workspaceId)), ...(await db.memberKeys.keys(workspaceId))]);
+}
+
 /** Les clés d'un espace partagé, que le serveur tire et garde pour ses membres. */
 export async function listWorkspaceClientKeys(
     db: Database,
@@ -176,7 +188,7 @@ export async function listWorkspaceClientKeys(
     let rows = await db.workspaceClientKeys.list(workspaceId);
     if (!rows.some((r) => r.state === 'current')) {
         const raw = crypto.randomBytes(KEY_BYTES);
-        await db.workspaceClientKeys.insertHeld(workspaceId, nextKid(rows), (rowId) =>
+        await db.workspaceClientKeys.insertHeld(workspaceId, await nextWorkspaceKid(db, workspaceId), (rowId) =>
             crypt.sealFor('client-key', raw, workspaceClientKeyContext(rowId))
         );
         raw.fill(0);

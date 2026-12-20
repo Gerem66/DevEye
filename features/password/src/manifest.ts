@@ -5,8 +5,9 @@ import type { FeatureManifest } from '@deveye/types/sdk';
 
 /**
  * Le descriptif (intitulé, icône, `shareTier: 'never'`) vient du registre
- * publié ; le manifest n'ajoute que ce que le registre ne porte pas. Pas
- * d'onglet de réglages : le coffre n'a rien à régler.
+ * publié ; le manifest n'ajoute que ce que le registre ne porte pas. Son seul
+ * onglet de réglages, Chiffrement, est celui que la coquille pose dans un
+ * espace partagé pour `clientTier.memberKeys`.
  */
 const descriptor = featureDescriptor('password');
 
@@ -18,5 +19,7 @@ export const manifest = {
      * la liste masquée de l'écran, ravivés par le sujet `password`.
      */
     resources: ['password.count', 'password.list'],
+    // Dans un espace partagé, le coffre peut passer sous une clé que seuls ses membres détiennent.
+    clientTier: { memberKeys: true },
     commands: passwordCommands
 } satisfies FeatureManifest;

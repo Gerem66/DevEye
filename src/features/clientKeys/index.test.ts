@@ -5,6 +5,7 @@ import { importHeldKey, newClientKey, openSealed, seal } from '@deveye/types/cry
 
 import type { Database } from '@/db';
 import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
+import { memoryMemberKeys } from '@/db/repos/memberKeys.fake';
 import Encryption from '@/Services/Encryption';
 import { deviceCrypto, deviceKeys, freshKdf } from '@/Services/debug/e2e/device';
 import { FeatureError, type FeatureContext } from '../_define';
@@ -21,6 +22,7 @@ function account(options: { wrapped: boolean; unlocked?: boolean; shared?: boole
     const db = {
         userClientKeys: keys.userClientKeys,
         workspaceClientKeys: keys.workspaceClientKeys,
+        memberKeys: memoryMemberKeys().memberKeys,
         transaction: <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db)
     } as unknown as Database;
     const ctx = {

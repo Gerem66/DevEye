@@ -135,6 +135,10 @@
       "columns": ["email", "username"],
       "reason": "Une adresse ou un pseudo ne désigne qu'un compte."
     },
+    "workspace_member_keys": {
+      "columns": ["user_id"],
+      "reason": "Les exemplaires d'un compte le suivent dans tous ses espaces, et partent avec sa paire de clés."
+    },
     "workspace_members": {
       "columns": ["user_id"],
       "reason": "Les espaces d'un compte : l'appartenance se lit par le compte comme par l'espace."

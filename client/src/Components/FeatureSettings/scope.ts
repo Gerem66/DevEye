@@ -65,6 +65,7 @@ export type SettingsSectionId =
     | 'notifications'
     | 'sync'
     | 'encryption'
+    | 'memberKeys'
     | 'projects'
     | 'sharing'
     | 'permissions'

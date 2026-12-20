@@ -4,6 +4,7 @@ import { importHeldKey, newClientKey, openSealed, seal, surrenderClientKey, type
 
 import type { Database } from '@/db';
 import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
+import { memoryMemberKeys } from '@/db/repos/memberKeys.fake';
 import { FeatureError } from '@/features/_define';
 import {
     addWrappedClientKey,
@@ -29,7 +30,8 @@ const K1 = (letter: string): string => `K1.${letter.repeat(80)}`;
 
 function setup() {
     const memory = memoryClientKeys();
-    return { ...memory, db: memory as unknown as Database };
+    const sealed = memoryMemberKeys();
+    return { ...memory, sealed, db: { ...memory, memberKeys: sealed.memberKeys } as unknown as Database };
 }
 
 async function sameKey(expected: AesKey, actual: AesKey): Promise<void> {

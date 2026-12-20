@@ -14,6 +14,7 @@ import { getActiveWorkspaceId, useActiveWorkspace, useWorkspacePermissions } fro
 import DomainsSection from './sections/DomainsSection';
 import NotificationsSection from './sections/NotificationsSection';
 import ItemPermissionsSection from './sections/ItemPermissionsSection';
+import MemberKeysSection from './sections/MemberKeysSection';
 import ProjectsSection from './sections/ProjectsSection';
 import SharingSection from './sections/SharingSection';
 import { flashKey, onFlash } from './flash';
@@ -204,6 +205,11 @@ function useFeatureSections(scope: SettingsScope | null): SectionDef[] {
                     sections.push({ id: tab.id, label: tab.label, icon: tab.icon ?? 'settings' });
                 }
             }
+            // Qui détient la clé de la fonctionnalité dans cet espace : un
+            // espace personnel est sous les clés de son compte.
+            if (scope.kind === 'feature' && isShared && manifest.clientTier?.memberKeys) {
+                sections.push({ id: 'memberKeys', label: 'Chiffrement', icon: 'lock' });
+            }
             if (
                 descriptor.notifies &&
                 (scope.kind === 'feature' || (descriptor.hasItems && descriptor.notifications?.perItem !== false))
@@ -237,7 +243,8 @@ const GENERIC_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
     'projects',
     'sharing',
     'permissions',
-    'domains'
+    'domains',
+    'memberKeys'
 ]);
 
 export interface FeatureSettingsDialogProps {
@@ -392,6 +399,9 @@ export function FeatureSettingsDialog({ open, onClose, scope, initialSection, on
                             )}
                             {current === 'domains' && scope.kind === 'feature' && !isSystemScope(scope) && (
                                 <DomainsSection scope={scope} />
+                            )}
+                            {current === 'memberKeys' && scope.kind === 'feature' && !isSystemScope(scope) && (
+                                <MemberKeysSection scope={scope} />
                             )}
                             {current && !GENERIC_SECTIONS.has(current) && !isSystemScope(scope) && (
                                 <ModulePanel scope={scope} section={current} close={onClose} gone={gone} />

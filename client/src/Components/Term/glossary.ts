@@ -25,6 +25,14 @@ export const GLOSSARY = {
             'Sans code de récupération, un mot de passe oublié rend ces données définitivement illisibles.'
         ]
     },
+    endToEnd: {
+        title: 'Chiffré de bout en bout',
+        body: [
+            'Dans un espace partagé, ces données sont chiffrées avec une clé que seuls détiennent les membres qui y ont accès. Chacun en reçoit un exemplaire chiffré pour sa clé de compte, que seul son mot de passe ouvre : le serveur range ces exemplaires sans pouvoir en ouvrir aucun.',
+            'La clé passe d’un membre à l’autre : celui qui la détient la transmet aux nouveaux venus dès qu’il déverrouille sa session. Un membre dont le compte n’est pas chiffré par mot de passe ne peut pas la recevoir.',
+            'Trois limites. C’est le serveur qui annonce à votre navigateur la clé de compte de chaque membre : comparez les empreintes de vive voix pour vérifier qu’il n’a pas mis la sienne à la place. Un ancien membre garde ce qu’il a déjà lu. Et si tous les membres qui détiennent la clé perdent leur mot de passe et leur code de récupération, ces données sont perdues pour tout le monde.'
+        ]
+    },
     deviceKey: {
         title: 'Clé de la machine',
         body: [

@@ -12,6 +12,7 @@ import {
 } from '@deveye/types';
 import type { WorkspaceCapability, WorkspaceFeatureGrant, WorkspaceRole, WorkspaceRoleRow } from '@deveye/types';
 
+import { rightsChanged } from '@/Services/memberKeys';
 import { invalidateAccess, roleExceeds } from '../_access';
 import { validateGrantExtras } from '../_sdk/register';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
@@ -126,6 +127,7 @@ export const workspaceRoleUpdateFeature: FeatureDefinition<
 
         // Les droits de tous ceux qui portent ce rôle viennent de changer.
         invalidateAccess();
+        await rightsChanged(ctx.db, ctx.live, ctx.workspaceId);
         await ctx.live?.resync(ctx.db, ctx.workspaceId);
 
         ctx.audit({
@@ -226,6 +228,7 @@ export const workspaceFeatureAccessSetFeature: FeatureDefinition<
 
         if (changed.length > 0) {
             invalidateAccess();
+            await rightsChanged(ctx.db, ctx.live, ctx.workspaceId);
             await ctx.live?.resync(ctx.db, ctx.workspaceId);
             ctx.audit({
                 action: 'workspace.role.update',
@@ -270,6 +273,7 @@ export const workspaceAssignRoleFeature: FeatureDefinition<
 
         await ctx.db.workspaceRoles.assign(input.userId, ctx.workspaceId, input.roleId);
         invalidateAccess();
+        await rightsChanged(ctx.db, ctx.live, ctx.workspaceId);
         await ctx.live?.resync(ctx.db, ctx.workspaceId);
 
         ctx.audit({

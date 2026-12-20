@@ -184,7 +184,7 @@ class FakeSocket {
  * réponse ne suivait pas son schéma.
  */
 export function fakeServer(): FakeServer {
-    const ciphers: PaperCiphers = { zeroKnowledge: false, held: true, asked: 0 };
+    const ciphers: PaperCiphers = { protection: 'escrowed', held: true, unavailable: null, asked: 0 };
     let restoreCiphers = (): void => undefined;
 
     beforeEach(() => {
@@ -192,7 +192,7 @@ export function fakeServer(): FakeServer {
         received = [];
         problems = [];
         resetWorkspace();
-        Object.assign(ciphers, { zeroKnowledge: false, held: true, asked: 0 });
+        Object.assign(ciphers, { protection: 'escrowed', held: true, unavailable: null, asked: 0 });
         restoreCiphers = replaceCipherSource(paperCipherSource(ciphers));
         globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
     });

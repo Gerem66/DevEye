@@ -197,6 +197,12 @@ export function registerModules(installed: readonly InstalledFeatureModule[]): v
         if (sealedProblem) throw new Error(`Module « ${manifest.id} » : ${sealedProblem}`);
         const cellsProblem = clientCellsProblem(mod.server);
         if (cellsProblem) throw new Error(`Module « ${manifest.id} » : ${cellsProblem}`);
+        // Sans cellule déclarée, l'app ne saurait ni convertir ni compter ce que la clé des membres scelle.
+        if (manifest.clientTier?.memberKeys && (mod.server.clientTier?.cells ?? []).length === 0) {
+            throw new Error(
+                `Module « ${manifest.id} » : clientTier.memberKeys exige des cellules dans server.clientTier`
+            );
+        }
         const debugProblem = debugEntriesProblem(mod);
         if (debugProblem) throw new Error(`Module « ${manifest.id} » : ${debugProblem}`);
         if (manifest.accountEntry?.signupHint) {

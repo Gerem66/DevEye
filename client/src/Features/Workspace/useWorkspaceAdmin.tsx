@@ -68,8 +68,10 @@ export function useWorkspaceAdmin() {
      *
      * Miroir de l'`invalidateAccess()` du serveur : ces deux commandes-là, et
      * elles seules, peuvent redéfinir les droits d'un membre déjà en place.
+     * Un membre à qui une fonctionnalité chiffrée de bout en bout vient de
+     * s'ouvrir en attend la clé : l'onglet qui la détient la lui transmet.
      */
-    const grantsChanged = (): void => invalidate('workspace.activate');
+    const grantsChanged = (): void => invalidate('workspace.activate', 'memberKeys.mine', 'memberKeys.status');
 
     const loadRoles = useCallback(async () => {
         try {

@@ -6,13 +6,15 @@ import { cryptoProvider } from '@/crypto/provider';
 import { enablePasswordEncryption, type AccountConnection } from './account';
 import { derive, fakeAccount, proofs, type FakeAccount } from './account.fake';
 import { createCipherSource, type CipherSource } from './cipher';
+import type { MemberKeyConnection } from './memberKeys';
 import { loadKeyring, type KeyConnection, type Keyring, type WorkspaceKeyring } from './ring';
 import type { SettleConnection } from './settle';
 
 const provider = await cryptoProvider();
 
-const conn = (account: FakeAccount): AccountConnection & KeyConnection & SettleConnection =>
-    account as unknown as AccountConnection & KeyConnection & SettleConnection;
+type Conn = AccountConnection & KeyConnection & SettleConnection & MemberKeyConnection;
+
+const conn = (account: FakeAccount): Conn => account as unknown as Conn;
 
 interface Bench {
     source: CipherSource;
@@ -51,7 +53,9 @@ function bench(
             activeInstance: () => null,
             activeWorkspace: () => workspace,
             connectionFor: () => conn(account),
-            recoveryLags: async () => state.recoveryLags
+            recoveryLags: async () => state.recoveryLags,
+            sealable: () => false,
+            passwordEncryption: () => true
         })
     };
     return state;
@@ -78,7 +82,7 @@ describe('le chiffre remis à un module', () => {
         const account = fakeAccount();
         const b = bench(account, PERSONAL);
         b.ring = await loadKeyring(provider, conn(account), null);
-        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, false);
+        assert.equal((await b.source.cipher('password', 'workspace')).protection, 'escrowed');
     });
 
     it('le dit pour un compte chiffré par mot de passe, une fois plus rien sous l’ancienne clé', async () => {
@@ -97,7 +101,7 @@ describe('le chiffre remis à un module', () => {
         b.ring = await loadKeyring(provider, conn(account), keys.kek);
 
         const cipher = await b.source.cipher('password', 'workspace');
-        assert.equal(cipher.zeroKnowledge, true);
+        assert.equal(cipher.protection, 'zeroKnowledge');
         assert.equal(await cipher.open(account.cells[0].sealed ?? '', 'entry'), 'ancienne');
         assert.equal(account.keys.length, 1);
         assert.equal(b.refreshed, 1);
@@ -111,9 +115,9 @@ describe('le chiffre remis à un module', () => {
         b.ring = await loadKeyring(provider, conn(account), keys.kek);
 
         account.unlocked = false;
-        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, false);
+        assert.equal((await b.source.cipher('password', 'workspace')).protection, 'escrowed');
         account.unlocked = true;
-        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, true);
+        assert.equal((await b.source.cipher('password', 'workspace')).protection, 'zeroKnowledge');
         assert.equal(account.cells[0].legacy, null);
     });
 
@@ -126,13 +130,13 @@ describe('le chiffre remis à un module', () => {
         account.sent.length = 0;
 
         b.recoveryLags = true;
-        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, false);
+        assert.equal((await b.source.cipher('password', 'workspace')).protection, 'escrowed');
         assert.equal(account.cells[0].legacy, 'd’avant');
         assert.deepEqual(account.sent, []);
 
         // Le code est noté : la passe suivante convertit.
         b.recoveryLags = false;
-        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, true);
+        assert.equal((await b.source.cipher('password', 'workspace')).protection, 'zeroKnowledge');
         assert.equal(account.cells[0].legacy, null);
     });
 
@@ -147,7 +151,7 @@ describe('le chiffre remis à un module', () => {
         const inSpace = await b.source.cipher('password', 'workspace');
         const sealed = await inSpace.seal('du coffre partagé', 'entry');
         assert.match(sealed, /^S1\.4\./);
-        assert.equal(inSpace.zeroKnowledge, false);
+        assert.equal(inSpace.protection, 'escrowed');
         assert.deepEqual(account.sent, []);
 
         const mine = await b.source.cipher('pdf', 'account');
@@ -173,7 +177,7 @@ describe('le chiffre remis à un module', () => {
         b.ring = await loadKeyring(provider, conn(account), keys.kek);
         b.source.warm();
         // La même passe que celle d'un module qui demanderait son chiffre : il l'attend, sans la refaire.
-        assert.equal((await b.source.cipher('password', 'workspace')).zeroKnowledge, true);
+        assert.equal((await b.source.cipher('password', 'workspace')).protection, 'zeroKnowledge');
         assert.equal(account.keys.length, 1);
         assert.equal(account.sent.filter(([command]) => command === 'clientKeys.stale').length, 1);
     });

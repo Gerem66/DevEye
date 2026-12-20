@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Button,
+    ClientKeyGate,
+    ClientKeyUnavailableError,
+    ClientProtectionNote,
+    FeatureSettingsButton,
     PlainHttpNotice,
-    Term,
     copyText,
     errorNote,
     ErrorNote,
@@ -20,6 +23,7 @@ import {
 } from 'deveye-sdk-client';
 import type { FeatureViewProps } from '@deveye/types/sdk/client';
 import type { PasswordEntry } from '../contracts/domain';
+import { manifest } from '../manifest';
 
 import { api } from './api';
 import { maskEntry, openEntry, openVault, sealEntry, type RowPassword } from './entries';
@@ -31,15 +35,11 @@ import styles from './style.module.css';
 const COPY_FAILED = 'Impossible de copier le mot de passe.';
 const OPEN_FAILED = 'Cette entrée ne s’ouvre pas avec les clés de ce navigateur.';
 
-/** Ce que la liste n'a pas pu montrer, et ce que le serveur sait lire du coffre. */
+/** Ce que la liste n'a pas pu montrer. */
 interface VaultState {
     unreadable: number;
     waiting: number;
-    zeroKnowledge: boolean;
 }
-
-/** Ce cas s'écrit avec son terme du glossaire, pas en chaîne. */
-const ZERO_KNOWLEDGE = Symbol('zero knowledge');
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n > 1 ? many : one}`;
 
@@ -74,17 +74,16 @@ function Password({ closeFeature }: FeatureViewProps) {
                 const opened = await openVault(cipher, res.entries);
                 cells.current = opened.sealed;
                 setAllPasswords(opened.entries);
-                setVault({
-                    unreadable: opened.unreadable,
-                    waiting: opened.waiting,
-                    zeroKnowledge: cipher.zeroKnowledge
-                });
+                setVault({ unreadable: opened.unreadable, waiting: opened.waiting });
                 setLoadError(null);
             } catch (e) {
                 // L'invite refermée sans mot de passe (`UnlockCancelledError`) :
                 // rien à montrer, on ferme plutôt que de laisser une vue vide.
                 if (e instanceof UnlockCancelledError) closeFeatureRef.current();
-                else setLoadError(errorNote(e, 'Les mots de passe n’ont pas pu être chargés.'));
+                // La clé vient de passer aux mains des membres : la porte du coffre prend la place de la liste.
+                else if (!(e instanceof ClientKeyUnavailableError)) {
+                    setLoadError(errorNote(e, 'Les mots de passe n’ont pas pu être chargés.'));
+                }
             } finally {
                 setLoaded(true);
             }
@@ -149,7 +148,7 @@ function Password({ closeFeature }: FeatureViewProps) {
             if (cancelled) return;
             cells.current = opened.sealed;
             setAllPasswords(opened.entries);
-            setVault({ unreadable: opened.unreadable, waiting: opened.waiting, zeroKnowledge: cipher.zeroKnowledge });
+            setVault({ unreadable: opened.unreadable, waiting: opened.waiting });
         })().catch((e: unknown) => {
             const note = errorNote(e, 'Les mots de passe n’ont pas pu être relus.');
             if (!cancelled && note.code !== 'locked') setLoadError(note);
@@ -305,18 +304,6 @@ function Password({ closeFeature }: FeatureViewProps) {
 
     const visibleCategories = Object.keys(categories).filter((c) => categories[c].length > 0);
 
-    // Le serveur ne garde aucune clé du coffre que dans un espace personnel
-    // dont le compte a activé le chiffrement par mot de passe.
-    const whoReads =
-        workspace?.kind === 'shared'
-            ? 'Coffre d’un espace partagé : ses membres y accèdent, et le serveur garde de quoi le lire.'
-            : !enabled
-              ? 'Le chiffrement par mot de passe n’est pas activé (Sécurité) : le serveur garde de quoi lire ce coffre.'
-              : vault === null
-                ? null
-                : vault.zeroKnowledge
-                  ? ZERO_KNOWLEDGE
-                  : 'Ce coffre finit de passer sous la clé de ce navigateur : d’ici là, le serveur garde de quoi en lire une partie.';
     const hidden = [
         vault && vault.unreadable > 0
             ? `${plural(vault.unreadable, 'entrée ne s’ouvre pas', 'entrées ne s’ouvrent pas')} avec les clés de ce navigateur : leur clé s’est perdue avec un mot de passe oublié.`
@@ -336,14 +323,7 @@ function Password({ closeFeature }: FeatureViewProps) {
                             {allPasswords.length} entrée{allPasswords.length !== 1 ? 's' : ''} enregistrée
                             {allPasswords.length !== 1 ? 's' : ''}
                         </p>
-                        {whoReads === ZERO_KNOWLEDGE ? (
-                            <p className={styles.subtitle}>
-                                <Term id='browserEncryption'>Chiffré dans votre navigateur</Term> : le serveur ne peut
-                                pas lire ce coffre.
-                            </p>
-                        ) : (
-                            whoReads && <p className={styles.subtitle}>{whoReads}</p>
-                        )}
+                        <ClientProtectionNote manifest={manifest} what='ce coffre' className={styles.subtitle} />
                         <PlainHttpNotice className={styles.subtitle} />
                         {hidden.map((line) => (
                             <p key={line} className={styles.subtitle}>
@@ -351,9 +331,12 @@ function Password({ closeFeature }: FeatureViewProps) {
                             </p>
                         ))}
                     </div>
-                    <Button icon='plus' onClick={() => void openEditPopup(null)}>
-                        Ajouter
-                    </Button>
+                    <div className={styles.headerActions}>
+                        <FeatureSettingsButton scope={{ kind: 'feature', feature: 'password' }} />
+                        <Button icon='plus' onClick={() => void openEditPopup(null)}>
+                            Ajouter
+                        </Button>
+                    </div>
                 </header>
             </StickyHeader>
 
@@ -418,4 +401,16 @@ function Password({ closeFeature }: FeatureViewProps) {
     );
 }
 
-export default Password;
+/**
+ * Dans un espace partagé dont le coffre est chiffré de bout en bout, la liste
+ * ne se monte que pour qui en détient la clé.
+ */
+function PasswordGate(props: FeatureViewProps) {
+    return (
+        <ClientKeyGate manifest={manifest} what='ce coffre'>
+            <Password {...props} />
+        </ClientKeyGate>
+    );
+}
+
+export default PasswordGate;

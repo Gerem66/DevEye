@@ -21,6 +21,7 @@ import argon2 from 'argon2';
 import { verifyPassword } from '@/auth/argon';
 import type { UserClientKeyRow } from '@/db/repos/clientKeys';
 import { memoryIdentityKeys } from '@/db/repos/identityKeys.fake';
+import { memoryMemberKeys } from '@/db/repos/memberKeys.fake';
 import type { UserIdentityKeyRow } from '@/db/repos/identityKeys';
 import type { PasswordResetRow } from '@/db/repos/passwordResets';
 import type { WrapState } from '@/db/repos/userSecretKeys';
@@ -131,6 +132,7 @@ function harness(options: {
     const clientKeys: UserClientKeyRow[] = [...(options.clientKeys ?? [])];
     const identities = memoryIdentityKeys();
     identities.rows.push(...(options.identities ?? []));
+    const sealed = memoryMemberKeys();
     const resets: PasswordResetRow[] = [];
     const sent: MailMessage[] = [];
     const warnings: { url?: string }[] = [];
@@ -167,6 +169,7 @@ function harness(options: {
             }
         },
         userIdentityKeys: identities.userIdentityKeys,
+        memberKeys: sealed.memberKeys,
         passwordResets: {
             replace: async (userId: number, tokenHash: string, expiresAt: number) => {
                 const at = resets.findIndex((r) => r.user_id === userId);
@@ -197,6 +200,7 @@ function harness(options: {
                 keyRows: new Map(keyRows),
                 clientKeys: clientKeys.map((k) => ({ ...k })),
                 identities: identities.rows.map((r) => ({ ...r })),
+                copies: [...sealed.copies],
                 resets: [...resets]
             };
             try {
@@ -207,6 +211,7 @@ function harness(options: {
                 for (const [id, row] of before.keyRows) keyRows.set(id, row);
                 clientKeys.splice(0, clientKeys.length, ...before.clientKeys);
                 identities.rows.splice(0, identities.rows.length, ...before.identities);
+                sealed.copies.splice(0, sealed.copies.length, ...before.copies);
                 resets.splice(0, resets.length, ...before.resets);
                 throw e;
             }
@@ -233,6 +238,7 @@ function harness(options: {
         keyRows,
         clientKeys,
         identities: identities.rows,
+        sealed,
         resets,
         sent,
         warnings,
@@ -540,6 +546,17 @@ describe('la réinitialisation du mot de passe', () => {
             wrapped: pair.wrapped,
             recovery_wrapped: pair.recoveryWrapped ?? null
         });
+        // Il détient la clé d'un coffre d'espace partagé, scellée pour cette paire.
+        await account.h.sealed.memberKeys.seal(40, 'password', userId);
+        const keyId = (await account.h.sealed.memberKeys.insertKey(40, 'password', 2, userId)) ?? 0;
+        await account.h.sealed.memberKeys.insertCopy({
+            key_id: keyId,
+            workspace_id: 40,
+            user_id: userId,
+            sealed: 'M1',
+            sender_key: pair.publicKey,
+            sealed_by: userId
+        });
         return { ...account, pair };
     }
 
@@ -587,6 +604,8 @@ describe('la réinitialisation du mot de passe', () => {
             const opened = await openIdentity(deviceCrypto, 7, { kek, copy }, { publicKey: pair.publicKey, wrapped });
             assert.equal(Buffer.from(opened.publicKey).toString('base64url'), pair.publicKey);
         }
+        // La paire est la même : son exemplaire de la clé du coffre s'ouvre toujours.
+        assert.equal(h.sealed.copies.length, 1);
     });
 
     it('retire la paire de clés que le code ne couvrait pas, et refuse qu’on en envoie une', async () => {
@@ -607,6 +626,8 @@ describe('la réinitialisation du mot de passe', () => {
         const done = await h.service.complete({ token, ...sent.input });
         assert.equal(done.ok && done.lostIdentity, true);
         assert.deepEqual(h.identities, []);
+        // Scellé pour la paire perdue, son exemplaire de la clé du coffre ne s'ouvrirait plus.
+        assert.deepEqual(h.sealed.copies, []);
     });
 
     it('prévient un compte chiffré sans code qu’il ne peut pas être réinitialisé', async () => {

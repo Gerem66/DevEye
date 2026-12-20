@@ -8,6 +8,7 @@ import type { Database } from '@/db';
 import { assertAttemptAllowed, clearAttempts, recordFailedAttempt } from '@/Services/attempts';
 import { recoveryCopies, restoreClientKeys } from '@/Services/clientKeys';
 import { identityRecoveryCopy, restoreIdentity } from '@/Services/identityKeys';
+import { forgetCopiesOf } from '@/Services/memberKeys';
 import type Encryption from '@/Services/Encryption';
 import type { Mailer } from '@/Services/mailer';
 import { renderAccountMail } from '@/Services/mailLayout';
@@ -28,7 +29,13 @@ interface ResetLogger {
 export interface PasswordResetDeps {
     db: Pick<
         Database,
-        'users' | 'userSecretKeys' | 'userClientKeys' | 'userIdentityKeys' | 'passwordResets' | 'transaction'
+        | 'users'
+        | 'userSecretKeys'
+        | 'userClientKeys'
+        | 'userIdentityKeys'
+        | 'memberKeys'
+        | 'passwordResets'
+        | 'transaction'
     >;
     crypt: Encryption;
     mailer: Mailer;
@@ -245,6 +252,8 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
                     await tx.users.setAuthKeyHash(user.id, authKeyHash);
                     lost = (await restoreClientKeys(tx, user.id, clientKeys ?? [])).lost;
                     lostIdentity = (await restoreIdentity(tx, user.id, identity)).lost;
+                    // Scellés pour la paire qui vient de se perdre, ses exemplaires ne s'ouvrent plus.
+                    if (lostIdentity) await forgetCopiesOf(tx, user.id);
                     return true;
                 });
                 if (!done) return { ok: false, reason: 'not_found' };

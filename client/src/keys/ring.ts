@@ -8,7 +8,8 @@ import {
     openClientKey,
     openIdentity,
     type AesKey,
-    type CryptoProvider
+    type CryptoProvider,
+    type X25519KeyPair
 } from '@deveye/types/crypto';
 
 /** Ce qu'il faut d'une socket pour tenir les clés du navigateur d'un compte, sa paire de clés, et celles d'un espace partagé. */
@@ -51,6 +52,8 @@ export interface KeyringIdentity {
     /** La clé publique, en base64url. */
     publicKey: string;
     fingerprint: string;
+    /** Rouvre la paire le temps d'un geste. À l'appelant d'effacer la moitié privée dès qu'il a fini. */
+    open(): Promise<X25519KeyPair>;
 }
 
 /** Les clés du navigateur d'un compte, ouvertes dans cet onglet. */
@@ -117,12 +120,15 @@ async function ownIdentity(
         const { identity } = await conn.send('identity.mine', {});
         if (identity) {
             try {
-                const pair = await openIdentity(provider, userId, { kek, copy: 'password' }, identity);
+                const open = (): Promise<X25519KeyPair> =>
+                    openIdentity(provider, userId, { kek, copy: 'password' }, identity);
+                const pair = await open();
                 pair.privateKey.fill(0);
                 return {
                     publicKey: identity.publicKey,
                     fingerprint: await identityFingerprint(provider, pair.publicKey),
-                    recoveryCopy: identity.recoveryCopy
+                    recoveryCopy: identity.recoveryCopy,
+                    open
                 };
             } catch (e) {
                 if (e instanceof CryptoFailure && e.reason !== 'unsupported') return null;
@@ -178,7 +184,11 @@ export async function loadKeyring(
                 keys: open,
                 held: current.held !== null,
                 uncovered: wrapped.some((k) => !k.recoveryCopy) || identity?.recoveryCopy === false,
-                identity: identity && { publicKey: identity.publicKey, fingerprint: identity.fingerprint },
+                identity: identity && {
+                    publicKey: identity.publicKey,
+                    fingerprint: identity.fingerprint,
+                    open: identity.open
+                },
                 retiring: retiring.map((k) => k.kid),
                 draining: retiring.some((k) => k.held !== null)
             };

@@ -79,6 +79,9 @@ export type ResourceKey =
     | 'user.invitations'
     /** Les clés publiques des membres de l'espace : une paire qui naît ou qui part s'annonce par compte. */
     | 'identity.members'
+    /** Les clés que les membres de l'espace se transmettent : ce que l'onglet en tient, et l'état d'une fonctionnalité dans ses réglages. */
+    | 'memberKeys.mine'
+    | 'memberKeys.status'
     /** La page Utilisateurs : les comptes du site. */
     | 'admin.userList'
     | 'admin.maintenanceGet'
@@ -177,7 +180,9 @@ const TOPIC_KEYS: Partial<Record<LiveTopic, ResourceKey[]>> = {
         'workspace.session',
         'workspace.invitations',
         'user.invitations',
-        'identity.members'
+        'identity.members',
+        'memberKeys.mine',
+        'memberKeys.status'
     ],
     /* L'accueil ou l'apparence de l'espace : `workspace.activate` seule, sans recharger la session. */
     home: ['workspace.activate'],

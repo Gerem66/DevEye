@@ -71,6 +71,14 @@ const ACCESS_EXEMPT = new Set([
     'clientKeys.workspace',
     // Une clé publique va à tout membre de l'espace : c'est pour lui qu'on scelle.
     'identity.members',
+    // Ce qu'un membre tient des clés de bout en bout de l'espace : le handler ne
+    // rend que les fonctionnalités auxquelles son rôle lui donne droit.
+    'memberKeys.mine',
+    // Chaque handler ouvre sur `ctx.assertFeature(input.feature, ...)`.
+    'memberKeys.status',
+    'memberKeys.grant',
+    'memberKeys.stale',
+    'memberKeys.reseal',
     // Chaque handler ouvre sur `ctx.assertFeature(input.feature, ...)`.
     'domain.list',
     'domain.add',

@@ -89,16 +89,32 @@ test('enregistre une entrée scellée : le serveur ne reçoit que sa cellule', a
 
 test('dit que le serveur ne peut pas lire le coffre, là où le chiffre le dit', async () => {
     server.on('secrecy.status', () => ({ status: ENCRYPTED }));
-    server.ciphers.zeroKnowledge = true;
+    server.ciphers.protection = 'zeroKnowledge';
     await mount([{ id: 1, sealed: cell(GITHUB) }]);
-    await screen.findByText(/le serveur ne peut\s+pas lire ce coffre/);
+    await screen.findByText(/le serveur ne peut pas lire le\s+contenu de ce coffre/);
     assert.ok(screen.getByText('Chiffré dans votre navigateur'));
 });
 
 test('dans un espace partagé, dit que le serveur garde de quoi lire', async () => {
-    server.on('clientKeys.workspace', () => ({ keys: [] }));
     await mount([{ id: 1, sealed: cell(GITHUB) }], 'shared');
-    await screen.findByText(/Coffre d’un espace partagé/);
+    await screen.findByText(/Les membres de cet espace partagé accèdent au contenu de ce coffre/);
+});
+
+test('chiffré de bout en bout, le dit, et liste comme ailleurs', async () => {
+    server.ciphers.protection = 'endToEnd';
+    await mount([{ id: 1, sealed: cell(GITHUB) }], 'shared');
+    await screen.findByText('GitHub');
+    await screen.findByText(/seuls les membres qui détiennent la clé de ce coffre/);
+});
+
+test('ne liste rien tant qu’aucun membre n’a transmis la clé, et le dit à la place', async () => {
+    server.ciphers.unavailable = { state: 'waiting', since: 1_700_000_000, holders: [2] };
+    const { closed } = await mount([{ id: 1, sealed: cell(GITHUB) }], 'shared');
+    await screen.findByRole('heading', { name: 'En attente de la clé' });
+    assert.ok(!screen.queryByText('GitHub'));
+    assert.deepEqual(vault.calls('password.list'), []);
+    assert.equal(server.ciphers.asked, 0);
+    assert.deepEqual(closed, []);
 });
 
 test('compte ce qui ne s’ouvre pas, sans le montrer', async () => {

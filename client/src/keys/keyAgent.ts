@@ -60,6 +60,12 @@ export interface KeyAgent {
     /** Ce que l'onglet tient pour cette instance, sans rien ouvrir. Le même objet tant que rien n'a changé. */
     held(instanceId: number | null): HeldKeys | null;
     subscribe(fn: () => void): () => void;
+    /**
+     * Prévenu chaque fois qu'un mot de passe, ou un autre onglet, vient
+     * d'ouvrir les clés d'une instance, y compris quand l'onglet n'en garde
+     * rien.
+     */
+    onAdopt(fn: (instanceId: number | null, ring: Keyring) => void): () => void;
 }
 
 export interface HeldKeys {
@@ -98,6 +104,7 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
     const slots = new Map<number | null, Slot>();
     const shared = new Map<string, Promise<WorkspaceKeyring>>();
     const listeners = new Set<() => void>();
+    const adopters = new Set<(instanceId: number | null, ring: Keyring) => void>();
     const asking = new Map<string, (kek: AesKey) => void>();
     /** « À chaque action » : les clés qu'une saisie vient d'ouvrir, pour la seule demande qui l'attendait. */
     let passing: { instanceId: number | null; ring: Keyring } | null = null;
@@ -158,6 +165,7 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
             slots.set(instanceId, { held: { ring, source }, kek });
             emit();
         }
+        for (const fn of adopters) fn(instanceId, ring);
         return ring;
     }
 
@@ -253,6 +261,10 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
         subscribe(fn) {
             listeners.add(fn);
             return () => listeners.delete(fn);
+        },
+        onAdopt(fn) {
+            adopters.add(fn);
+            return () => adopters.delete(fn);
         }
     };
 }

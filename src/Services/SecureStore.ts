@@ -147,7 +147,7 @@ function liveDek(sessionId: string): Buffer | null {
 }
 
 /** True if the DEK is currently live, without sliding the grace window. */
-function hasLiveDek(sessionId: string): boolean {
+export function hasLiveDek(sessionId: string): boolean {
     const entry = sessionDeks.get(sessionId);
     if (!entry) return false;
     if (isExpired(entry, Date.now())) {

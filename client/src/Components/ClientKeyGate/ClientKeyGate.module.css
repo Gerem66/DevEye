@@ -1,0 +1,35 @@
+.gate {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-sm);
+    flex: 1;
+    max-width: 520px;
+    margin: 0 auto;
+    padding: var(--space-xl) var(--space-md);
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+    line-height: 1.55;
+    text-align: center;
+}
+
+.gate p {
+    margin: 0;
+}
+
+.icon {
+    font-size: 2rem;
+    color: var(--text-muted);
+}
+
+.title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.holders {
+    color: var(--text-muted);
+}

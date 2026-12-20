@@ -13,7 +13,7 @@ import {
 import { sealedKid } from '@deveye/types/crypto';
 
 import type { Database } from '@/db';
-import { isHeld, openHeld, tierKeysOf, type ClientCell, type TierKeys } from '@/Services/clientTier';
+import { featureTierKeysOf, isHeld, openHeld, type ClientCell, type TierKeys } from '@/Services/clientTier';
 import type Encryption from '@/Services/Encryption';
 import { cipherOfTier, createOpenCipher, type Cipher } from '@/Services/SecureStore';
 import { phoneContext } from '@/Services/sealContexts';
@@ -321,14 +321,15 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
         workspaceId === personal?.id ? req.guarded : openCipher(workspaceId);
     const opener = (workspaceId: number) => async (blob: string) =>
         (await openCipher(workspaceId).tryDecrypt(blob)) ?? (await guardedOf(workspaceId).tryDecrypt(blob));
-    const tiers = new Map<number, Promise<TierKeys>>();
-    /** Les clés de l'étage navigateur d'un espace du titulaire, lues une fois. */
-    const tierOf = (workspaceId: number): Promise<TierKeys> => {
-        let tier = tiers.get(workspaceId);
+    const tiers = new Map<string, Promise<TierKeys>>();
+    /** Les clés de l'étage navigateur d'une fonctionnalité dans un espace du titulaire, lues une fois. */
+    const tierOf = (workspaceId: number, feature: string): Promise<TierKeys> => {
+        const id = `${workspaceId}:${feature}`;
+        let tier = tiers.get(id);
         if (!tier) {
             const kind = owned.find((w) => w.id === workspaceId)?.kind ?? 'personal';
-            tier = tierKeysOf(db, host.crypt, { id: workspaceId, kind, ownerUserId: req.userId });
-            tiers.set(workspaceId, tier);
+            tier = featureTierKeysOf(db, host.crypt, { id: workspaceId, kind, ownerUserId: req.userId }, feature);
+            tiers.set(id, tier);
         }
         return tier;
     };
@@ -366,7 +367,7 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
         const base = opener(workspaceId);
         // Une cellule de l'étage navigateur s'ouvre par la clé que le serveur en garde, s'il en garde une.
         const cells = host.clientCells.filter((c) => c.feature === report.id && c.table === table);
-        const tier = cells.length > 0 ? await tierOf(workspaceId) : null;
+        const tier = cells.length > 0 ? await tierOf(workspaceId, report.id) : null;
         await rows(
             `${root}/${spec.file}`,
             exportTableRows(

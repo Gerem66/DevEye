@@ -33,6 +33,7 @@ import {
     type WorkspaceClientKeysRepo
 } from './repos/clientKeys';
 import { userIdentityKeysRepo, type UserIdentityKeysRepo } from './repos/identityKeys';
+import { memberKeysRepo, type MemberKeysRepo } from './repos/memberKeys';
 import { usersRepo, type UsersRepo } from './repos/users';
 import {
     workspaceMembersRepo,
@@ -89,6 +90,8 @@ export interface Database {
     userSecretKeys: UserSecretKeysRepo;
     userClientKeys: UserClientKeysRepo;
     userIdentityKeys: UserIdentityKeysRepo;
+    /** Les clés des fonctionnalités d'un espace partagé passées de bout en bout. */
+    memberKeys: MemberKeysRepo;
     /** Le magasin clé-valeur des modules de features (SDK). */
     featureDomains: FeatureDomainsRepo;
     featureKv: FeatureKvRepo;
@@ -152,6 +155,7 @@ export function databaseOn(q: Queryable, begin: BeginTransaction): Database {
         userSecretKeys: userSecretKeysRepo(q),
         userClientKeys: userClientKeysRepo(q),
         userIdentityKeys: userIdentityKeysRepo(q),
+        memberKeys: memberKeysRepo(q),
         featureDomains: featureDomainsRepo(q),
         featureKv: featureKvRepo(q),
         itemSharing: itemSharingRepo(q),

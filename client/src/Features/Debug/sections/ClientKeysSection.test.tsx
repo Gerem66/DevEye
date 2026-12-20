@@ -19,7 +19,11 @@ const ring = (over: Partial<Keyring> = {}): Keyring => ({
     ]),
     held: false,
     uncovered: false,
-    identity: { publicKey: 'A'.repeat(43), fingerprint: '3TJW-KUUD-UZU3-PAFD-ESGT' },
+    identity: {
+        publicKey: 'A'.repeat(43),
+        fingerprint: '3TJW-KUUD-UZU3-PAFD-ESGT',
+        open: () => Promise.reject(new Error('la paire de papier ne s’ouvre pas'))
+    },
     retiring: [1],
     draining: false,
     ...over
@@ -118,6 +122,29 @@ test('une clé sans copie sous le code, et une clé qui ne rouvre pas ce qu’el
     assert.equal(cell('Trousseau'), 'Reçu d’un autre onglet de la session');
     assert.equal(cell('Copie sous le code de récupération'), 'Il en manque');
     assert.equal(cell('Paire de clés du compte'), 'Absente ou illisible');
+});
+
+test('les clés que les membres de l’espace se transmettent se lisent sans ouvrir le trousseau', async () => {
+    render(
+        <ClientKeysSection
+            agent={agent(ring())}
+            instanceId={instanceId}
+            sealed={() =>
+                Promise.resolve([
+                    { feature: 'password', current: 3, mine: true, holders: 1, stale: 2 },
+                    { feature: 'x-inconnue', current: 5, mine: false, holders: 2, stale: 0 }
+                ])
+            }
+        />
+    );
+
+    assert.ok(await screen.findByText(/^Clé des membres : Mots de passe/));
+    assert.equal(
+        cell('Clé des membres : Mots de passe'),
+        'n° 3, ce compte est seul à en avoir un exemplaire, 2 cellules à passer sous cette clé'
+    );
+    assert.equal(cell('Clé des membres : x-inconnue'), 'n° 5, ce compte l’attend de 2 membres');
+    assert.equal(cell('Trousseau'), 'Fermé dans cet onglet');
 });
 
 test('« Oublier » referme le trousseau de l’onglet', async () => {

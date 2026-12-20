@@ -186,6 +186,31 @@ describe('l’agent de clés', () => {
         assert.equal(one.agent.held(null), null);
     });
 
+    it('remet le trousseau ouvert par un mot de passe à qui l’attend, même sans le garder', async () => {
+        const account = await encrypted();
+        const one = tab(account, null);
+        const seen: (number | null)[] = [];
+        const off = one.agent.onAdopt((instanceId, ring) => seen.push(instanceId, ring.current));
+
+        const ring = await one.agent.keyring();
+        assert.deepEqual(seen, [null, ring.current]);
+
+        one.agent.forget(null);
+        one.singleUse = true;
+        await one.agent.keyring();
+        assert.equal(seen.length, 4);
+
+        off();
+        await one.agent.keyring();
+        assert.equal(seen.length, 4);
+        // Des clés que le serveur garde ne s'adoptent pas : rien ne les a ouvertes.
+        const held = tab(fakeAccount(), null);
+        let adopted = 0;
+        held.agent.onAdopt(() => (adopted += 1));
+        await held.agent.keyring();
+        assert.equal(adopted, 0);
+    });
+
     it('prévient ses abonnés quand il prend ou lâche des clés', async () => {
         const account = fakeAccount();
         const one = tab(account, null);

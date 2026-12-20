@@ -430,10 +430,14 @@ clientTier: {
 ```
 
 - **Le chiffre** (`ClientCipher`) : `seal`, `open`, `tryOpen`, et
-  `zeroKnowledge`, vrai seulement quand le serveur ne garde aucune copie de la
-  clé (espace personnel, chiffrement par mot de passe activé, plus rien sous
-  une clé en retrait). Un écran ne dit « le serveur ne peut pas lire » que sur
-  ce booléen. `clientCipher()` ouvre l'invite du mot de passe quand l'onglet n'a
+  `protection`, qui dit qui d'autre pourrait ouvrir ce qu'il scelle.
+  `escrowed` : le serveur garde une copie de la clé. `zeroKnowledge` : espace
+  personnel, chiffrement par mot de passe activé, plus rien sous une clé en
+  retrait. `endToEnd` : espace partagé dont la fonctionnalité est passée de
+  bout en bout, plus rien sous la clé de l'espace. Un écran ne dit « le
+  serveur ne peut pas lire » que sur les deux derniers, et le plus simple est
+  de poser `ClientProtectionNote`, qui écrit la phrase juste dans les trois
+  cas. `clientCipher()` ouvre l'invite du mot de passe quand l'onglet n'a
   pas les clés, et lève `UnlockCancelledError` si elle est refermée ;
   `peekClientCipher()` ne demande jamais rien et rend `null` à la place : pour
   ce qui se relit sur le geste de quelqu'un d'autre. `{ scope: 'account' }`
@@ -464,6 +468,21 @@ clientTier: {
   Le module n'écrit rien de plus. L'hôte refuse au démarrage un arbre qui
   annonce `tier.client` sans cellule déclarée, et une cellule que l'arbre
   voudrait expurger (`redact`).
+- **De bout en bout dans un espace partagé** : `clientTier: { memberKeys: true }`
+  dans le manifeste (refusé à un module `accountOnly`, et sans cellule
+  déclarée côté serveur). L'hôte ajoute alors un onglet « Chiffrement » aux
+  réglages de la fonctionnalité dans un espace partagé, où un membre qui gère
+  l'espace la scelle sous une clé que ses membres se transmettent
+  ([SECURITY_MODEL.md](./SECURITY_MODEL.md#les-clés-des-membres)). Le module
+  n'écrit rien de la cryptographie ; il lui revient deux choses. Sa vue passe
+  sous `ClientKeyGate` (`<ClientKeyGate manifest={manifest} what='ce coffre'>`),
+  qui prend sa place tant que ce compte ne peut pas ouvrir la clé et dit ce qui
+  lui manque. Et `clientCipher()` peut lever `ClientKeyUnavailableError`
+  (`status` : `waiting` ou `blocked`) : aucun geste de l'onglet n'ouvrira la
+  clé, ce n'est ni une panne ni une invite refermée. `useClientKey(manifest)`
+  rend l'état (`ready`, `locked`, `waiting`, `blocked`) tenu à jour, le chiffre
+  quand l'onglet le tient déjà, et `ensure()`, qui demande le mot de passe au
+  besoin.
 - **Ce que le navigateur calcule** se partage par les contrats : une fonction
   pure du module (`digestNote` des Notes) sert au serveur pour ce qu'il lit et
   au client pour ce qu'il ouvre, et les deux listes se ressemblent.
@@ -923,9 +942,10 @@ test('la commande affichée suit le code reçu', async () => {
   l'appelant est propriétaire ; sans cet appel, aucun espace n'est actif et
   `useActiveWorkspace()` rend `null`.
 - `server.ciphers` règle l'étage navigateur du test, qui n'a pas de vraie
-  cryptographie : `zeroKnowledge` (ce que le chiffre dit du serveur), `held`
-  (l'onglet tient-il ses clés), et `asked`, le nombre de chiffres demandés avec
-  invite.
+  cryptographie : `protection` (ce que le chiffre dit du serveur), `held`
+  (l'onglet tient-il ses clés), `unavailable` (l'état `waiting` ou `blocked`
+  d'une clé que ce compte n'ouvre pas, `null` sinon), et `asked`, le nombre de
+  chiffres demandés avec invite.
 - Les éléments se cherchent comme une personne les trouve : par rôle et par
   nom (`getByRole('button', { name: 'Copier la commande' })`), pas par classe.
 - Jamais un élément du DOM dans `assert.equal` ou `deepEqual` : à l'échec, Node
