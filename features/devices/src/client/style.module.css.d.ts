@@ -359,6 +359,7 @@ declare const styles: {
     readonly terminalExit: string;
     readonly terminalExitActions: string;
     readonly terminalHost: string;
+    readonly terminalMount: string;
     readonly terminalSealed: string;
     readonly terminalWrap: string;
     readonly timeline: string;

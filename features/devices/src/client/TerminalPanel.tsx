@@ -236,7 +236,9 @@ export function TerminalPanel({ deviceId, onClose }: { deviceId: string; onClose
                     variant='ghost'
                 />
             </div>
-            <div className={styles.terminalHost} ref={containerRef} />
+            <div className={styles.terminalHost}>
+                <div className={styles.terminalMount} ref={containerRef} />
+            </div>
             <ErrorNote note={failure}>{endActions}</ErrorNote>
             {exited && (
                 <div className={styles.terminalExit}>

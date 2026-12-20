@@ -2795,6 +2795,11 @@
     padding: var(--space-sm);
     overflow: hidden;
 }
+/* FitAddon taille le terminal sur la boîte entière de son parent : avec une
+   marge intérieure ou une bordure, l'écran déborde sur la barre de défilement. */
+.terminalMount {
+    height: 100%;
+}
 .terminalExit {
     display: flex;
     align-items: center;
