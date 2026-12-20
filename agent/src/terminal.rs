@@ -3,10 +3,13 @@
 //! typed, what the shell writes, a resize and the end travel sealed: the
 //! server relays them and reads none.
 //!
-//! Each session pairs two OS threads with the async session loop:
-//! - a **reader** thread pumps PTY output into a tokio channel (`TermEvent`),
-//!   one read per credit of the channel: a browser that does not keep up
-//!   leaves the output in the PTY, where it slows the shell down,
+//! Each session pairs three OS threads with the async session loop:
+//! - a **reader** thread pumps PTY output into a [`Backlog`], and waits once
+//!   a frame's worth is there: a browser that does not keep up leaves the
+//!   output in the PTY, where it slows the shell down,
+//! - a **framer** thread hands the backlog to the loop (`TermEvent`), one
+//!   piece per credit of the channel: a lone echo leaves at once, a flood
+//!   leaves in full frames,
 //! - a **writer** thread drains keystrokes from a std channel into the PTY,
 //!   and says when each piece is written: its credit goes back only then.
 //!
@@ -17,13 +20,14 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::mpsc as std_mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::mpsc::Sender;
 
-use crate::channels::{Applied, Channels, Credits};
+use crate::channels::{Applied, Channels, Credits, FRAME_BYTES};
 
 /// What a session reports to the loop, which seals it for the browser.
 pub enum TermEvent {
@@ -83,6 +87,79 @@ pub fn exit_message(code: Option<i32>, error: Option<&str>) -> Vec<u8> {
     let mut out = vec![TAG_EXIT];
     out.extend_from_slice(serde_json::Value::Object(body).to_string().as_bytes());
     out
+}
+
+/// The most of the shell's output one frame carries, next to its tag (mirrors
+/// `TERMINAL_PIECE_BYTES`).
+const PIECE_BYTES: usize = FRAME_BYTES - 1;
+
+/// A frame that is not full leaves no sooner than this after the one before:
+/// a browser spends about as long on a frame of a few bytes as on a full one.
+const FRAME_SPACING: Duration = Duration::from_millis(5);
+
+/// What the shell wrote and no frame carries yet.
+#[derive(Default)]
+struct Backlog {
+    pending: Mutex<Pending>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct Pending {
+    bytes: Vec<u8>,
+    /// The shell wrote its last, or nothing reads the backlog any more.
+    over: bool,
+}
+
+impl Backlog {
+    /// Adds what was read, once less than a frame's worth waits. `false`:
+    /// nothing reads the backlog any more.
+    fn push(&self, data: &[u8]) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        while pending.bytes.len() >= PIECE_BYTES && !pending.over {
+            pending = self.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+        }
+        if pending.over {
+            return false;
+        }
+        pending.bytes.extend_from_slice(data);
+        self.wake.notify_all();
+        true
+    }
+
+    /// The next piece, waiting for it: a full one at once, a shorter one from
+    /// `not_before` on. `None`: the shell wrote its last and all of it left.
+    fn take(&self, not_before: Option<Instant>) -> Option<Vec<u8>> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        while pending.bytes.len() < PIECE_BYTES && !pending.over {
+            if pending.bytes.is_empty() {
+                pending = self.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            let hold = not_before
+                .map(|at| at.saturating_duration_since(Instant::now()))
+                .unwrap_or_default();
+            if hold.is_zero() {
+                break;
+            }
+            let waited = self.wake.wait_timeout(pending, hold);
+            pending = waited.unwrap_or_else(|e| e.into_inner()).0;
+        }
+        if pending.bytes.is_empty() {
+            return None;
+        }
+        let len = pending.bytes.len().min(PIECE_BYTES);
+        let piece = pending.bytes.drain(..len).collect();
+        self.wake.notify_all();
+        Some(piece)
+    }
+
+    /// Ends the backlog: what waits still leaves, nothing more comes in.
+    fn end(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.over = true;
+        self.wake.notify_all();
+    }
 }
 
 struct Session {
@@ -158,7 +235,7 @@ impl TermManager {
     }
 
     /// Spawn a PTY running `shell` for `channel_id` and start pumping I/O,
-    /// one read per credit.
+    /// one frame per credit.
     fn spawn(
         &mut self,
         channel_id: String,
@@ -186,26 +263,38 @@ impl TermManager {
         let mut reader = pair.master.try_clone_reader().context("lecteur PTY")?;
         let mut writer = pair.master.take_writer().context("écrivain PTY")?;
 
-        // Reader thread → async loop. The credit is taken before the read: the
-        // one in hand when the shell exits carries the last frame.
+        let backlog = Arc::new(Backlog::default());
+        let read_into = backlog.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                if !read_into.push(&buf[..n]) {
+                    break;
+                }
+            }
+            read_into.end();
+        });
+
+        // Framer thread → async loop. The credit is taken before the piece:
+        // the one in hand when the shell exits carries the last frame.
         let tx = self.tx.clone();
         let id_out = channel_id.clone();
         std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
+            let mut not_before = None;
             while credits.take() {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let ev = TermEvent::Output {
-                            channel_id: id_out.clone(),
-                            data: buf[..n].to_vec(),
-                        };
-                        if tx.blocking_send(ev).is_err() {
-                            break;
-                        }
-                    }
+                let Some(data) = backlog.take(not_before) else {
+                    break;
+                };
+                not_before = Some(Instant::now() + FRAME_SPACING);
+                let ev = TermEvent::Output {
+                    channel_id: id_out.clone(),
+                    data,
+                };
+                if tx.blocking_send(ev).is_err() {
+                    break;
                 }
             }
+            backlog.end();
             let _ = tx.blocking_send(TermEvent::Exit {
                 channel_id: id_out,
                 code: None,
@@ -262,7 +351,7 @@ impl TermManager {
     }
 
     /// Kill and forget a session. Dropping it ends the writer thread; killing the
-    /// child makes the reader hit EOF and end too.
+    /// child makes the reader hit EOF, which ends the framer too.
     pub fn close(&mut self, channel_id: &str) {
         if let Some(mut s) = self.sessions.remove(channel_id) {
             let _ = s.child.kill();
@@ -523,5 +612,110 @@ mod tests {
         assert!(shown.contains("deveye-ok"), "{shown}");
         terminals.close(CHANNEL);
         assert!(channels.close(CHANNEL));
+    }
+
+    #[test]
+    fn what_the_shell_writes_waits_together_for_its_frame() {
+        let backlog = Backlog::default();
+        assert!(backlog.push(b"one "));
+        assert!(backlog.push(b"two "));
+        assert!(backlog.push(b"three"));
+        assert_eq!(backlog.take(None).unwrap(), b"one two three");
+
+        // More than a frame's worth leaves in frames, the full one first.
+        assert!(backlog.push(&vec![b'a'; PIECE_BYTES - 1]));
+        assert!(backlog.push(b"bcd"));
+        let full = backlog.take(Some(Instant::now() + Duration::from_secs(3600)));
+        assert_eq!(full.unwrap().len(), PIECE_BYTES);
+        backlog.end();
+        assert_eq!(backlog.take(None).unwrap(), b"cd");
+        assert_eq!(backlog.take(None), None);
+        assert!(!backlog.push(b"too late"));
+    }
+
+    #[test]
+    fn a_short_piece_leaves_no_sooner_than_asked() {
+        let backlog = Backlog::default();
+        assert!(backlog.push(b"echo"));
+        let started = Instant::now();
+        let hold = Duration::from_millis(40);
+        assert_eq!(backlog.take(Some(started + hold)).unwrap(), b"echo");
+        assert!(started.elapsed() >= hold);
+
+        // A time already past holds nothing back.
+        assert!(backlog.push(b"key"));
+        assert_eq!(backlog.take(Some(started)).unwrap(), b"key");
+    }
+
+    #[test]
+    fn the_reader_waits_while_a_frame_is_due() {
+        let backlog = Arc::new(Backlog::default());
+        assert!(backlog.push(&vec![b'a'; PIECE_BYTES]));
+        let reader = backlog.clone();
+        let pushed = std::thread::spawn(move || reader.push(b"more"));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!pushed.is_finished(), "a full backlog takes nothing more");
+        assert_eq!(backlog.take(None).unwrap().len(), PIECE_BYTES);
+        assert!(pushed.join().unwrap());
+        assert_eq!(backlog.take(None).unwrap(), b"more");
+
+        // Whoever stops reading the backlog lets the reader go.
+        assert!(backlog.push(&vec![b'a'; PIECE_BYTES]));
+        let reader = backlog.clone();
+        let pushed = std::thread::spawn(move || reader.push(b"more"));
+        backlog.end();
+        assert!(!pushed.join().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_flood_arrives_whole_in_frames_larger_than_a_read() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let mut terminals = TermManager::new(tx);
+        let mut channels = Channels::new(DEVICE, Some(device()));
+        let (_, message) = opening(80, 24, None);
+        let fields = clear_fields(80, 24, None);
+        let read = channels
+            .read(CHANNEL, "term.open", &fields, &message)
+            .unwrap();
+        let (_, credits) = channels.accept(CHANNEL, read, b"").unwrap();
+        terminals
+            .spawn(
+                CHANNEL.into(),
+                80,
+                24,
+                CommandBuilder::new("/bin/sh"),
+                credits,
+            )
+            .unwrap();
+        assert_eq!(
+            terminals.apply(CHANNEL, b"\x00seq 1 60000; exit\n"),
+            Applied::Queued
+        );
+
+        let mut shown = Vec::new();
+        let mut largest = 0;
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(60), rx.recv())
+                .await
+                .expect("the shell answers in time")
+                .expect("the session reports its end");
+            match event {
+                TermEvent::Output { data, .. } => {
+                    assert!(data.len() <= PIECE_BYTES);
+                    assert!(channels
+                        .seal(CHANNEL, &output_message(&data), false)
+                        .is_some());
+                    largest = largest.max(data.len());
+                    shown.extend_from_slice(&data);
+                    channels.credit(CHANNEL, 1);
+                }
+                TermEvent::Wrote { .. } => {}
+                TermEvent::Exit { .. } => break,
+            }
+        }
+        let counted: String = (1..=60000).map(|n| format!("{n}\r\n")).collect();
+        assert!(String::from_utf8_lossy(&shown).contains(&counted));
+        assert!(largest > 8192, "largest piece: {largest} bytes");
+        terminals.close(CHANNEL);
     }
 }

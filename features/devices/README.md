@@ -448,6 +448,22 @@ Statuts (`devices.status`) : `pending`, `active`, `pending_deletion`,
 - **« Matériel »** : l'inventaire seul. Les interfaces virtuelles et la boucle
   locale sont repliées derrière un bouton quand des interfaces physiques
   existent.
+- **« Explorateur de fichiers »** (`FilesPanel.tsx`) : chaque geste ouvre son
+  canal chiffré vers la machine (`deviceFiles` du SDK). Un envoi se lit
+  tranche par tranche. Un téléchargement s'amasse par segments de 32 Mio que
+  le navigateur écrit dans son stockage privé (OPFS,
+  `client/src/agentChannel/downloadSink.ts`) : le fichier rendu se relit
+  depuis le disque, sans jamais tenir entier en mémoire. Ses segments restent
+  une demi-heure, le temps que le navigateur le copie dans ses
+  téléchargements, puis partent ; ceux d'un onglet fermé partent à la visite
+  suivante. Là où ce stockage manque (instance en `http`, navigation privée,
+  quota du navigateur atteint), les segments restent en mémoire, et un
+  fichier de plusieurs gigaoctets peut échouer.
+- **« Terminal distant »** (`TerminalPanel.tsx`) : xterm sur un canal chiffré.
+  L'agent regroupe ce que le shell écrit : une frappe isolée revient
+  aussitôt, un flot part en trames pleines, et la machine n'écrit pas plus
+  vite que l'écran n'affiche, puisque son crédit ne revient qu'une fois la
+  trame prise par xterm.
 - **« Mises à jour système »** (`PackagesPanel.tsx`) : le total, puis un
   tableau sans en-tête des outils que DevEye pilote, système puis
   applications, avec leur compte et une case à cocher. Ceux qu'il reconnaît

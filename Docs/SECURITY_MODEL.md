@@ -918,9 +918,9 @@ disque réunis, et contre un opérateur qui lit. Ce que ça ne protège pas :
   chiffrement de bout en bout sur le web. L'agent, lui, n'exécute pas de code
   venu du serveur pour ce chiffrement, et aucune clé ne lui parvient sans
   avoir été scellée par un navigateur ;
-- un **serveur actif** qui substitue la clé publique d'un appareil : le
-  navigateur scelle le secret pour la clé que le serveur lui rend, sans
-  empreinte à comparer sur la machine.
+- un **serveur actif** qui substitue la clé publique d'un appareil avant que
+  quelqu'un ait comparé son empreinte sur la machine : le navigateur scelle le
+  secret pour la clé que le serveur lui rend.
 
 Ce que l'utilisateur perd : les sauvegardes (le module Sauvegardes ne
 propose pas ces partages), l'export de compte (une note à la place des
@@ -1328,12 +1328,15 @@ Au sens strict, celui où ni la clé ni le clair ne lui parviennent :
   Convertisseur, donc par le serveur. Les signatures gardées sur le compte
   sont à l'étage navigateur : hors de portée du serveur pour un compte chiffré
   par mot de passe, sous une clé qu'il garde sinon.
-- **Ce qui se tape et s'affiche dans un terminal distant, et ce que
-  l'explorateur de fichiers lit ou écrit sur une machine** (listes,
-  recherches, octets d'un fichier), scellés entre le navigateur et l'agent de
-  la machine (voir [L'agent](#lagent)). La machine, le compte, la taille de
-  la fenêtre, les chemins, le moment et le volume restent visibles, et la
-  garantie tient à la clé de la machine : elle se compare sur la machine.
+- **Ce qui se tape et s'affiche dans un terminal distant, ce que
+  l'explorateur de fichiers lit ou écrit sur une machine, et les journaux
+  qu'on y lit** (listes, recherches, octets d'un fichier, source, filtre et
+  lignes d'un journal), scellés entre le navigateur et l'agent de la machine
+  (voir [L'agent](#lagent)). La machine, le genre de demande, le compte, la
+  taille de la fenêtre, les chemins, le moment et le volume restent visibles.
+  La garantie porte sur la session de l'utilisateur, et tient à la clé de la
+  machine, qui se compare sur la machine : un serveur compromis peut toujours
+  ouvrir une session à lui, dans ce que la politique de la machine permet.
 - **Le moyen de paiement**, saisi chez le prestataire de paiement.
 - **Le coffre de mots de passe d'un espace personnel, les notes privées, les
   projets confidentiels et les signatures gardées de l'atelier PDF**, quand le

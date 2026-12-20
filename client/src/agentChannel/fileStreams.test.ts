@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { STREAM_PIECE_BYTES, streamMessage, type FileListing } from '@deveye/types';
+import { AGENT_FILES_DOWNLOAD, STREAM_PIECE_BYTES, streamMessage, type FileListing } from '@deveye/types';
 
 import { fileStreams, type FileCommand } from './fileStreams';
+import { exchangeStream } from './streams';
 import type { AgentChannel, AgentChannelRequest } from './transport';
 
 /**
@@ -141,6 +142,47 @@ describe('les fichiers d’une machine par un canal', () => {
         assert.deepEqual([...new Uint8Array(await blob.arrayBuffer())], [1, 2, 3, 4, 5, 6]);
         assert.deepEqual(progress, [3, 3, 4, 6]);
         assert.equal(opened[0].request.kind, 'files.download');
+    });
+
+    it('une pièce retient la suivante tant qu’elle n’est pas prise, et fait échouer le flux si elle ne s’écrit pas', async () => {
+        const stream = (answer: (request: AgentChannelRequest) => Promise<void>) => {
+            let closed = false;
+            const deps = {
+                async openChannel(request: AgentChannelRequest): Promise<AgentChannel> {
+                    queueMicrotask(() => void answer(request));
+                    return { send: async () => undefined, close: () => void (closed = true) };
+                },
+                deviceError: (message: string) => new DeviceError(message)
+            };
+            return { deps, closed: () => closed };
+        };
+        const order = {
+            deviceId: DEVICE,
+            kind: AGENT_FILES_DOWNLOAD,
+            clear: ['/x'],
+            open: async () => ({ answer: 'a' })
+        };
+
+        let take = (): void => undefined;
+        const steps: string[] = [];
+        const held = stream(async (request) => {
+            const first = Promise.resolve(request.onMessage(streamMessage.piece(Uint8Array.of(1)), false));
+            void first.then(() => steps.push('pièce prise'));
+            await new Promise((turn) => setImmediate(turn));
+            steps.push('la machine attend son crédit');
+            take();
+            await first;
+            await request.onMessage(streamMessage.end(), true);
+        });
+        await exchangeStream(held.deps, order, { onPiece: () => new Promise<void>((done) => (take = done)) });
+        assert.deepEqual(steps, ['la machine attend son crédit', 'pièce prise']);
+
+        const full = stream(async (request) => {
+            await request.onMessage(streamMessage.piece(Uint8Array.of(1)), false);
+        });
+        const refused = exchangeStream(full.deps, order, { onPiece: () => Promise.reject(new Error('disque plein')) });
+        await assert.rejects(refused, /disque plein/);
+        assert.equal(full.closed(), true);
     });
 
     it('un envoi part tranche par tranche, finit par sa fin, et attend le verdict de la machine', async () => {

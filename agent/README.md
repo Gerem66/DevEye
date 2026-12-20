@@ -684,11 +684,13 @@ short is told from one that ended: an upload is written beside its destination
 and put in place only once received whole. A terminal's size and account and
 a file order's path travel in clear, bound to the handshake: relayed with
 other values, the order opens nothing. A log order carries nothing in clear.
-Two limits. The server still signs the
+Three limits. The server still signs the
 order, so a compromised server can open a session of its own, within what the
 policy above allows, and it keeps two orders of its own in clear, which
 backups use: reading a folder (`files.archive`) and writing a file
-(`files.upload`). And a
+(`files.upload`). It still learns which machine is reached, what kind of
+order it is, the account of a terminal, the path of a file order, and how
+much passes and when. And a
 browser that never compared this machine's key cannot tell a substituted one:
 `deveye-agent status` prints it as `Device key`, the same twenty characters
 DevEye shows on the device.

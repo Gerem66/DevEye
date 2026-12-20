@@ -16,6 +16,7 @@ import {
     type FileUsageEntry
 } from '@deveye/types';
 
+import { downloadSink } from './downloadSink';
 import { exchangeStream, readDocument, type StreamDeps, type StreamOrder } from './streams';
 
 /**
@@ -79,19 +80,28 @@ export function fileStreams(deps: FileStreamDeps) {
                 (v) => fileSearchResultSchema.safeParse(v)
             ),
 
-        /** Un fichier de la machine, ou un dossier en archive `.tar.gz` qu'elle construit à la volée. */
+        /**
+         * Un fichier de la machine, ou un dossier en archive `.tar.gz` qu'elle
+         * construit à la volée. Au-delà d'un segment, ce qui arrive s'écrit sur
+         * le disque du navigateur : le fichier ne tient jamais entier en mémoire.
+         */
         async download(deviceId: string, path: string, options: TransferOptions = {}): Promise<Blob> {
-            const pieces: Uint8Array[] = [];
+            const sink = downloadSink();
             let done = 0;
-            await exchangeStream(deps, order('agent.filesDownload', deviceId, path), {
-                signal: options.signal,
-                onPiece(bytes) {
-                    pieces.push(bytes);
-                    done += bytes.length;
-                    options.onProgress?.(done, null);
-                }
-            });
-            return new Blob(pieces as BlobPart[]);
+            try {
+                await exchangeStream(deps, order('agent.filesDownload', deviceId, path), {
+                    signal: options.signal,
+                    async onPiece(bytes) {
+                        await sink.write(bytes);
+                        done += bytes.length;
+                        options.onProgress?.(done, null);
+                    }
+                });
+            } catch (e) {
+                sink.discard();
+                throw e;
+            }
+            return sink.finish();
         },
 
         /**

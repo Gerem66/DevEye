@@ -31,7 +31,8 @@ export function exchangeStream(
     deps: StreamDeps,
     order: StreamOrder,
     options: {
-        onPiece(bytes: Uint8Array): void;
+        /** Une promesse retient la pièce suivante jusqu'à ce qu'elle se résolve ; rejetée, elle fait échouer le flux. */
+        onPiece(bytes: Uint8Array): void | Promise<void>;
         feed?(channel: AgentChannel): Promise<void>;
         signal?: AbortSignal;
     }
@@ -47,6 +48,7 @@ export function exchangeStream(
             if (error) reject(error);
             else resolve();
         };
+        const failed = (e: unknown): void => settle(e instanceof Error ? e : new Error(String(e)));
         const onAbort = (): void => settle(deps.deviceError('Demande interrompue.'));
         if (options.signal?.aborted) return onAbort();
         options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -56,18 +58,15 @@ export function exchangeStream(
             onMessage(plain) {
                 const message = streamMessage.read(plain);
                 if (message === null) return settle(deps.deviceError(GARBLED));
-                if (message.kind === 'piece') return options.onPiece(message.bytes);
+                if (message.kind === 'piece') return Promise.resolve(options.onPiece(message.bytes)).catch(failed);
                 settle(message.end.error ? deps.deviceError(message.end.error) : null);
             },
             onClose: (error) => settle(deps.deviceError(error ?? CUT))
-        }).then(
-            (opened) => {
-                if (settled) return opened.close();
-                channel = opened;
-                options.feed?.(opened).catch((e: unknown) => settle(e instanceof Error ? e : new Error(String(e))));
-            },
-            (e: unknown) => settle(e instanceof Error ? e : new Error(String(e)))
-        );
+        }).then((opened) => {
+            if (settled) return opened.close();
+            channel = opened;
+            options.feed?.(opened).catch(failed);
+        }, failed);
     });
 }
 

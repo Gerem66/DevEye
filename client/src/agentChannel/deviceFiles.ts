@@ -1,4 +1,5 @@
 import { ws, WsError } from '@/api/ws';
+import { sweepDownloads } from './downloadSink';
 import { fileStreams } from './fileStreams';
 import { openAgentChannel } from './open';
 
@@ -14,3 +15,6 @@ export const deviceFiles = fileStreams({
     send: (command, input) => ws.send(command, input),
     deviceError: (message) => new WsError('conflict', message)
 });
+
+// Ce qu'un onglet fermé a laissé d'un téléchargement part à la visite suivante.
+void sweepDownloads();
