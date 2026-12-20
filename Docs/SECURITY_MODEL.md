@@ -638,7 +638,8 @@ serveur contrôle ce que chaque machine lui a permis**, à ceci près.
   CloudSync, un appairage) exige en plus la double authentification et un code
   de l'application saisi dans CETTE session depuis moins que le délai choisi
   par le compte (15 min par défaut, de 1 à 480), glissant à chaque action, au
-  plus 12 h d'affilée (`src/features/stepup`, `assertStepUp`). La règle est par
+  plus 12 h d'affilée (`src/features/stepup`, `assertStepUp`). Le code qui a
+  ouvert la session compte : on ne le redonne pas en arrivant. La règle est par
   personne : un membre sans double authentification voit les machines, il ne
   les pilote pas. Regarder (mesures, état, processus, inventaire Docker) ne
   demande rien, et une tâche de fond (sauvegarde, déploiement) non plus : la

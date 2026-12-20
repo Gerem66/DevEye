@@ -25,6 +25,7 @@ import { refKeys } from '@/Services/refKeys';
 import { phoneContext } from '@/Services/sealContexts';
 import { serverMail } from '@/Services/serverMail';
 import { sms, SmsQuotaError } from '@/Services/sms';
+import { rememberStepUp } from '@/Services/stepUp';
 import { totpContext } from '@/Services/sealContexts';
 import { hashBackupCode, verifyTotp } from '@/Services/Totp';
 import { sha256hex } from '@/Utils/hash';
@@ -242,6 +243,9 @@ export async function loginRoutes(app: FastifyInstance, { db, crypt, audit }: Lo
         const bundle = await loadUserBundle(db, user.id);
         if (!bundle) return reply.code(500).send(err('internal', 'Unable to load user'));
         const { sessionId, tokens } = await issueSession(reply, db, user.id, authTransport(req));
+        // Le code de l'application vient d'ouvrir cette session : le redemander
+        // aussitôt pour piloter une machine ne prouverait rien de plus.
+        if (opts.passed.includes('totp')) rememberStepUp(sessionId, user.id);
         await db.loginHistory.record({
             userId: user.id,
             sessionId,

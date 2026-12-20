@@ -1,9 +1,9 @@
 /**
  * La confirmation qui ouvre le pilotage des machines : un code d'application
- * saisi dans CETTE session. En mémoire, par session : un cookie volé n'hérite
- * pas de celle d'un autre onglet du compte, et un redémarrage du serveur la
- * redemande. La fenêtre glisse à chaque action sur une machine, sous un plafond
- * que rien ne prolonge.
+ * saisi dans CETTE session, pour l'ouvrir ou à l'invite. En mémoire, par
+ * session : un cookie volé n'hérite pas de celle d'un autre onglet du compte,
+ * et un redémarrage du serveur la redemande. La fenêtre glisse à chaque action
+ * sur une machine, sous un plafond que rien ne prolonge.
  */
 
 /** Une session confirmée ne pilote jamais plus longtemps, même active sans relâche. */

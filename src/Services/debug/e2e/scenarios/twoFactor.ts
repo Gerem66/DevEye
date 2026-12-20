@@ -44,8 +44,9 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * La double authentification : activée par un code, exigée à la connexion,
- * redemandée avant de piloter une machine, coupée par un code de secours.
+ * La double authentification : activée par un code, demandée avant de piloter
+ * une machine, exigée à la connexion où son code vaut confirmation, coupée par
+ * un code de secours.
  */
 export const twoFactor: E2eScenario = {
     id: 'core.twoFactor',
@@ -74,6 +75,21 @@ export const twoFactor: E2eScenario = {
                 });
                 check(status.enabled, 'La double authentification ne s’est pas activée');
                 ctx.state.set('enabledAt', Date.now());
+            }
+        },
+        {
+            label: 'Appairer une machine demande un code',
+            run: async (ctx) => {
+                const refusal = await pairingRefusal(ctx.accounts[0]);
+                check(refusal?.twoFactor === true, 'L’appairage n’a pas demandé de code');
+            }
+        },
+        {
+            label: 'Un code de secours confirme, l’appairage passe',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                await account.client.send('stepup.confirm', { code: setupOf(ctx).backupCodes[1] });
+                check((await pairingRefusal(account)) === null, 'L’appairage est resté refusé après le code');
             }
         },
         {
@@ -107,18 +123,9 @@ export const twoFactor: E2eScenario = {
             }
         },
         {
-            label: 'Appairer une machine redemande un code',
+            label: 'Le code de la connexion vaut confirmation',
             run: async (ctx) => {
-                const refusal = await pairingRefusal(ctx.accounts[0]);
-                check(refusal?.twoFactor === true, 'L’appairage n’a pas redemandé de code');
-            }
-        },
-        {
-            label: 'Un code de secours confirme, l’appairage passe',
-            run: async (ctx) => {
-                const [account] = ctx.accounts;
-                await account.client.send('stepup.confirm', { code: setupOf(ctx).backupCodes[1] });
-                check((await pairingRefusal(account)) === null, 'L’appairage est resté refusé après le code');
+                check((await pairingRefusal(ctx.accounts[0])) === null, 'L’appairage a redemandé un code');
             }
         },
         {
