@@ -33,6 +33,14 @@ export const GLOSSARY = {
             'Une clé qui change est normale après une réinstallation de l’agent. Sans cela, quelqu’un peut se faire passer pour la machine : comparez avant de lui confier quoi que ce soit.'
         ]
     },
+    accountKey: {
+        title: 'Clé de compte',
+        body: [
+            'Un compte qui a activé le chiffrement par mot de passe possède une paire de clés. La moitié privée est chiffrée dans son navigateur par une clé tirée de son mot de passe : le serveur la range sans pouvoir l’ouvrir. La moitié publique est remise aux membres de ses espaces partagés : elle sert à chiffrer pour ce compte ce que lui seul saura ouvrir.',
+            'Les vingt caractères affichés résument cette clé. Chacun lit les siens dans « Sécurité », et ceux des autres sous leur nom dans les réglages d’un espace partagé. Comparez-les de vive voix, ou par un autre moyen que DevEye : s’ils sont identiques des deux côtés, la clé est bien celle de la personne, et pas une clé que le serveur aurait mise à sa place.',
+            'Elle reste la même quand le mot de passe ou le code de récupération change. Elle change si le chiffrement par mot de passe est désactivé puis réactivé, ou si le compte est retrouvé avec un code de récupération qui ne la couvrait pas.'
+        ]
+    },
     deviceChannel: {
         title: 'Chiffré jusqu’à la machine',
         body: [

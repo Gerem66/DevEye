@@ -27,6 +27,7 @@ import {
     type UserSecurity
 } from '@deveye/types';
 import type { FeatureProps } from '../types';
+import { IdentityRow } from './IdentityRow';
 import { EmailCheckRow, LoginHistoryRow, SmsCheckRow, TrustedBrowsersRow } from './LoginChecks';
 import { MinutesEditor } from './MinutesEditor';
 import Reveal from '@/Components/Reveal';
@@ -583,6 +584,9 @@ export default function Security({ user: _user, workspace: _ws }: FeatureProps) 
                                     {hasRecovery ? 'Régénérer' : 'Créer'}
                                 </Button>
                             </Row>
+                        </Reveal>
+                        <Reveal open={encryptionEnabled}>
+                            <IdentityRow />
                         </Reveal>
                     </Section>
 

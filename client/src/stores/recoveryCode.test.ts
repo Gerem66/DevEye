@@ -22,6 +22,7 @@ const ring = (uncovered: boolean): Keyring => ({
     keys: new Map(),
     held: false,
     uncovered,
+    identity: null,
     retiring: [],
     draining: false
 });

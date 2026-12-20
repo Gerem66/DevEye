@@ -1,16 +1,21 @@
 import type { CommandInput, CommandOutput } from '@deveye/types';
 import {
     CryptoFailure,
+    identityFingerprint,
     importHeldKey,
     newClientKey,
+    newIdentity,
     openClientKey,
+    openIdentity,
     type AesKey,
     type CryptoProvider
 } from '@deveye/types/crypto';
 
-/** Ce qu'il faut d'une socket pour tenir les clés du navigateur d'un compte, et celles d'un espace partagé. */
+/** Ce qu'il faut d'une socket pour tenir les clés du navigateur d'un compte, sa paire de clés, et celles d'un espace partagé. */
 export interface KeyConnection {
-    send<N extends 'clientKeys.mine' | 'clientKeys.create' | 'clientKeys.workspace'>(
+    send<
+        N extends 'clientKeys.mine' | 'clientKeys.create' | 'clientKeys.workspace' | 'identity.mine' | 'identity.create'
+    >(
         command: N,
         input: CommandInput<N>,
         opts?: { workspaceId?: number }
@@ -37,6 +42,17 @@ export async function loadWorkspaceKeyring(
     return { current: current.kid, keys: open };
 }
 
+/**
+ * La paire de clés du compte, telle que cet onglet l'a relue sur la moitié
+ * privée qu'il vient d'ouvrir : l'empreinte ne doit rien à la clé publique que
+ * le serveur annonce.
+ */
+export interface KeyringIdentity {
+    /** La clé publique, en base64url. */
+    publicKey: string;
+    fingerprint: string;
+}
+
 /** Les clés du navigateur d'un compte, ouvertes dans cet onglet. */
 export interface Keyring {
     userId: number;
@@ -46,8 +62,14 @@ export interface Keyring {
     keys: ReadonlyMap<number, AesKey>;
     /** Le serveur garde une copie de la clé courante : il saurait lire ce qu'elle scelle. */
     held: boolean;
-    /** Une clé emballée n'a pas de copie sous le code de récupération : un mot de passe oublié la perdrait. */
+    /** Une clé emballée, ou la paire de clés, n'a pas de copie sous le code de récupération : un mot de passe oublié la perdrait. */
     uncovered: boolean;
+    /**
+     * La paire de clés du compte. `null` sans chiffrement par mot de passe, et
+     * quand celle que le serveur rend ne s'ouvre pas ou n'est pas celle qu'il
+     * annonce.
+     */
+    identity: KeyringIdentity | null;
     /** Les clés en retrait : ce qu'elles scellent attend d'être rescellé sous la courante. */
     retiring: readonly number[];
     /** Le serveur garde une copie d'une clé en retrait : ce qu'elle scelle encore lui reste lisible. */
@@ -79,6 +101,46 @@ async function opened(
 }
 
 /**
+ * La paire de clés d'un compte chiffré par mot de passe, relue par la clé tirée
+ * de ce mot de passe. Un compte chiffré avant que ces paires existent n'en a
+ * pas : l'appareil la tire ici, sans copie sous un code de récupération qu'il
+ * ne connaît pas. Une session que le serveur tient pour verrouillée ne peut
+ * pas la poser : ce sera pour le prochain déverrouillage.
+ */
+async function ownIdentity(
+    provider: CryptoProvider,
+    conn: KeyConnection,
+    userId: number,
+    kek: AesKey
+): Promise<(KeyringIdentity & { recoveryCopy: boolean }) | null> {
+    for (let attempt = 0; ; attempt += 1) {
+        const { identity } = await conn.send('identity.mine', {});
+        if (identity) {
+            try {
+                const pair = await openIdentity(provider, userId, { kek, copy: 'password' }, identity);
+                pair.privateKey.fill(0);
+                return {
+                    publicKey: identity.publicKey,
+                    fingerprint: await identityFingerprint(provider, pair.publicKey),
+                    recoveryCopy: identity.recoveryCopy
+                };
+            } catch (e) {
+                if (e instanceof CryptoFailure && e.reason !== 'unsupported') return null;
+                throw e;
+            }
+        }
+        try {
+            await conn.send('identity.create', await newIdentity(provider, userId, kek));
+        } catch (e) {
+            if (refusedAs(e, 'locked')) return null;
+            if (!refusedAs(e, 'conflict')) throw e;
+            // Un autre onglet l'a tirée au même instant : on relit, une fois.
+            if (attempt > 0) return null;
+        }
+    }
+}
+
+/**
  * Ouvre les clés du navigateur du compte derrière `conn`. `kek` est la clé
  * tirée de son mot de passe ; sans elle, seules les clés que le serveur garde
  * s'ouvrent, et le trousseau d'un compte chiffré par mot de passe revient
@@ -86,7 +148,8 @@ async function opened(
  *
  * Un compte chiffré avant que ces clés existent n'en a aucune : l'appareil
  * tire la première ici. Un autre onglet a pu le faire au même instant (le
- * serveur répond `conflict`) : on relit, une fois.
+ * serveur répond `conflict`) : on relit, une fois. Sa paire de clés suit le
+ * même chemin ({@link ownIdentity}).
  */
 export async function loadKeyring(
     provider: CryptoProvider,
@@ -108,12 +171,14 @@ export async function loadKeyring(
         const current = keys.find((k) => k.state === 'current');
         if (current) {
             const retiring = keys.filter((k) => k.state === 'retiring');
+            const identity = kek && current.held === null ? await ownIdentity(provider, conn, userId, kek) : null;
             return {
                 userId,
                 current: current.kid,
                 keys: open,
                 held: current.held !== null,
-                uncovered: wrapped.some((k) => !k.recoveryCopy),
+                uncovered: wrapped.some((k) => !k.recoveryCopy) || identity?.recoveryCopy === false,
+                identity: identity && { publicKey: identity.publicKey, fingerprint: identity.fingerprint },
                 retiring: retiring.map((k) => k.kid),
                 draining: retiring.some((k) => k.held !== null)
             };

@@ -137,6 +137,24 @@
     white-space: nowrap;
 }
 
+/* La clé d'un membre, sous son adresse : on la compare avec celle qu'il lit chez lui. */
+.rowKey {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-sm);
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.fingerprint {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+    user-select: all;
+}
+
 /* Ce qu'un départ emporte, listé sous la phrase de la confirmation. */
 .lossList {
     margin: var(--space-sm) 0 0;

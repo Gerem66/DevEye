@@ -360,3 +360,120 @@ describe('le trousseau', () => {
         assert.deepEqual([ring?.current, ring?.held, ring?.uncovered, account.keys.length], [1, false, true, 1]);
     });
 });
+
+describe('la paire de clés du compte', () => {
+    const fingerprintOf = async (account: FakeAccount, password: string): Promise<string | undefined> =>
+        (await ringOf(account, password)).ring.identity?.fingerprint;
+    /** Relue par une fonction : le compilateur tient pour `null` ce qu'un test vient d'y poser. */
+    const storedIn = (account: FakeAccount): FakeAccount['identity'] => account.identity;
+
+    it('naît avec le chiffrement, sous le mot de passe et sous le code, et se relit pareil d’un autre onglet', async () => {
+        const { account } = await encrypted();
+        assert.match(account.identity?.wrapped ?? '', /^I1\./);
+        assert.match(account.identity?.recoveryWrapped ?? '', /^I1\./);
+
+        const first = await fingerprintOf(account, account.password);
+        assert.match(first ?? '', /^[A-HJ-NP-Z2-9]{4}(-[A-HJ-NP-Z2-9]{4}){4}$/);
+        assert.equal(await fingerprintOf(account, account.password), first);
+        // Lue une seule fois à l'ouverture, jamais refaite.
+        assert.ok(account.sent.every(([command]) => command !== 'identity.create'));
+    });
+
+    it('n’existe pas pour un compte sans chiffrement par mot de passe', async () => {
+        const account = fakeAccount();
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), null);
+        assert.equal(ring?.identity, null);
+        assert.ok(account.sent.every(([command]) => command !== 'identity.mine'));
+    });
+
+    it('garde son empreinte au changement de mot de passe, au code refait, et au mot de passe oublié', async () => {
+        const { account, code } = await encrypted();
+        const before = await fingerprintOf(account, account.password);
+
+        const next = 'un autre mot de passe';
+        await changeAccountPassword(
+            conn(account),
+            { current: account.password, next },
+            (request) => account.changePassword(request),
+            derive,
+            proofs
+        );
+        assert.equal(await fingerprintOf(account, next), before);
+
+        const { keys } = await ringOf(account, next);
+        const renewal = await prepareRecoveryCode(conn(account), keys, derive);
+        await renewal.commit();
+        assert.notEqual(renewal.code, code);
+        assert.equal(await fingerprintOf(account, next), before);
+
+        const found = 'mot de passe retrouvé';
+        const material = await passwordResetMaterial(account.resetOpen(), renewal.code, found, derive);
+        await account.resetComplete({ authKey: authKeyOf(found), ...material.request });
+        const { ring } = await ringOf(account, found);
+        assert.deepEqual([ring.identity?.fingerprint, ring.uncovered], [before, false]);
+    });
+
+    it('se perd avec un code qui ne la couvrait pas : l’appareil en tire une autre', async () => {
+        const { account } = await encrypted(false);
+        const before = await fingerprintOf(account, account.password);
+        account.recovery = 'legacy';
+        account.legacyCode = 'ABCD-EFGH-IJKL-MNOP';
+
+        const password = 'nouveau mot de passe';
+        const material = await passwordResetMaterial(account.resetOpen(), 'ABCD-EFGH-IJKL-MNOP', password, derive);
+        assert.equal(material.request.identity, undefined);
+        await account.resetComplete({ authKey: authKeyOf(password), ...material.request });
+        assert.equal(account.identity, null);
+
+        const after = await fingerprintOf(account, password);
+        assert.ok(after && after !== before);
+    });
+
+    it('se tire au premier déverrouillage d’un compte chiffré avant elle, sans copie sous le code', async () => {
+        const { account } = await encrypted();
+        account.identity = null;
+        const { ring } = await ringOf(account, account.password);
+        assert.ok(ring.identity);
+        assert.equal(ring.uncovered, true);
+        assert.equal(storedIn(account)?.recoveryWrapped, null);
+        assert.equal(storedIn(account)?.publicKey, ring.identity.publicKey);
+    });
+
+    it('attend le prochain déverrouillage quand le serveur tient la session pour verrouillée', async () => {
+        const { account } = await encrypted();
+        const { keys } = await ringOf(account, account.password);
+        account.identity = null;
+        account.unlocked = false;
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+        assert.deepEqual([ring?.identity, ring?.uncovered, account.identity], [null, false, null]);
+    });
+
+    it('relit celle qu’un autre onglet vient de tirer', async () => {
+        const { account } = await encrypted();
+        const { keys, ring: first } = await ringOf(account, account.password);
+        const theirs = account.identity;
+        account.identity = null;
+        const send = account.send;
+        account.send = async (command, input) => {
+            if (command !== 'identity.create') return send(command, input);
+            account.sent.push([command, input]);
+            account.identity = theirs;
+            throw Object.assign(new Error('conflict'), { code: 'conflict' });
+        };
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+        assert.equal(ring?.identity?.fingerprint, first.identity?.fingerprint);
+        assert.equal(account.sent.filter(([command]) => command === 'identity.create').length, 1);
+    });
+
+    it('ne se lit pas quand le serveur annonce une autre clé publique que la sienne', async () => {
+        const { account } = await encrypted();
+        const { keys } = await ringOf(account, account.password);
+        const other = fakeAccount(8);
+        await enablePasswordEncryption(conn(other), other.password, false, derive, proofs);
+        account.identity = { ...account.identity!, publicKey: other.identity!.publicKey };
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+        assert.equal(ring?.identity, null);
+        // Rien n'est tiré à sa place : la paire en place reste celle du compte.
+        assert.ok(account.sent.every(([command]) => command !== 'identity.create'));
+    });
+});

@@ -214,6 +214,17 @@
     margin-left: auto;
 }
 
+/* Vingt caractères qu'on compare à l'œil ou à voix haute : espacés, à chasse fixe. */
+.fingerprint {
+    font-family: var(--font-mono);
+    font-size: 0.88rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--text-primary);
+    white-space: nowrap;
+    user-select: all;
+}
+
 /* Rien à ouvrir : le mot qui dit l'état, à la place de la commande. */
 .rowNone {
     font-size: 0.85rem;

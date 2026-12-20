@@ -21,7 +21,8 @@ import { userClientKeyContext, workspaceClientKeyContext } from './sealContexts'
 
 const KEY_BYTES = 32;
 
-const stale = (): FeatureError =>
+/** Ce que l'appareil envoie ne couvre plus les clés du compte : il relit et refait. */
+export const staleKeys = (): FeatureError =>
     new FeatureError('conflict', 'Les clés de chiffrement de ce compte ont changé : réessayez');
 
 const wrappedOf = (rows: readonly UserClientKeyRow[]): UserClientKeyRow[] => rows.filter((r) => r.wrapped !== null);
@@ -30,7 +31,7 @@ const wrappedOf = (rows: readonly UserClientKeyRow[]): UserClientKeyRow[] => row
 function covers(expected: readonly UserClientKeyRow[], sent: readonly { kid: number }[]): void {
     const kids = new Set(sent.map((k) => k.kid));
     if (kids.size !== sent.length || kids.size !== expected.length || !expected.every((r) => kids.has(r.kid))) {
-        throw stale();
+        throw staleKeys();
     }
 }
 
@@ -89,9 +90,9 @@ export async function addWrappedClientKey(
     key: { kid: number; wrapped: string; recoveryWrapped?: string }
 ): Promise<void> {
     const rows = await db.userClientKeys.list(userId);
-    if (key.kid !== nextKid(rows)) throw stale();
+    if (key.kid !== nextKid(rows)) throw staleKeys();
     if (!(await db.userClientKeys.insertWrapped(userId, key.kid, key.wrapped, key.recoveryWrapped ?? null))) {
-        throw stale();
+        throw staleKeys();
     }
     await db.userClientKeys.retireOthers(userId, key.kid);
 }

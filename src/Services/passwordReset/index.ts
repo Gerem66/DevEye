@@ -7,6 +7,7 @@ import { hashAuthKey } from '@/auth/authKey';
 import type { Database } from '@/db';
 import { assertAttemptAllowed, clearAttempts, recordFailedAttempt } from '@/Services/attempts';
 import { recoveryCopies, restoreClientKeys } from '@/Services/clientKeys';
+import { identityRecoveryCopy, restoreIdentity } from '@/Services/identityKeys';
 import type Encryption from '@/Services/Encryption';
 import type { Mailer } from '@/Services/mailer';
 import { renderAccountMail } from '@/Services/mailLayout';
@@ -25,7 +26,10 @@ interface ResetLogger {
 }
 
 export interface PasswordResetDeps {
-    db: Pick<Database, 'users' | 'userSecretKeys' | 'userClientKeys' | 'passwordResets' | 'transaction'>;
+    db: Pick<
+        Database,
+        'users' | 'userSecretKeys' | 'userClientKeys' | 'userIdentityKeys' | 'passwordResets' | 'transaction'
+    >;
     crypt: Encryption;
     mailer: Mailer;
     logger: ResetLogger;
@@ -35,7 +39,14 @@ export interface PasswordResetDeps {
 }
 
 export type PasswordResetCompleteResult =
-    | { ok: true; userId: number; username: string; byRecoveryCode: boolean; lostClientKeys: number }
+    | {
+          ok: true;
+          userId: number;
+          username: string;
+          byRecoveryCode: boolean;
+          lostClientKeys: number;
+          lostIdentity: boolean;
+      }
     | { ok: false; reason: 'wrong_code'; userId: number; username: string }
     | { ok: false; reason: 'not_found' | 'recovery_required' | 'impossible' | 'stale_keys' };
 
@@ -46,6 +57,7 @@ export interface PasswordResetOpened {
     recovery: SecrecyKdf | null;
     userId: number;
     clientKeys: { kid: number; recoveryWrapped: string }[];
+    identity: { recoveryWrapped: string } | null;
 }
 
 /** Ce que la page du lien envoie avec le nouveau mot de passe d'un compte chiffré. */
@@ -59,6 +71,7 @@ export interface PasswordResetCompleteInput {
     kdfSalt?: string;
     newRecovery?: RecoveryMaterial;
     clientKeys?: { kid: number; wrapped: string; recoveryWrapped: string }[];
+    identity?: { wrapped: string; recoveryWrapped: string };
 }
 
 export interface PasswordResetService extends FeatureService {
@@ -143,7 +156,8 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
                 recovery,
                 userId: user.id,
                 // Sous un code que seul le serveur sait étirer, aucune clé n'a de copie.
-                clientKeys: recovery?.scheme === 'session' ? await recoveryCopies(db as Database, user.id) : []
+                clientKeys: recovery?.scheme === 'session' ? await recoveryCopies(db as Database, user.id) : [],
+                identity: recovery?.scheme === 'session' ? await identityRecoveryCopy(db, user.id) : null
             };
         },
 
@@ -155,7 +169,8 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
             recoverySessionKey,
             kdfSalt,
             newRecovery,
-            clientKeys
+            clientKeys,
+            identity
         }) {
             const row = await db.passwordResets.findLive(sha256hex(token), now());
             const user = row ? await db.users.findById(row.user_id) : null;
@@ -170,7 +185,14 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
                     return true;
                 });
                 return done
-                    ? { ok: true, userId: user.id, username: user.username, byRecoveryCode: false, lostClientKeys: 0 }
+                    ? {
+                          ok: true,
+                          userId: user.id,
+                          username: user.username,
+                          byRecoveryCode: false,
+                          lostClientKeys: 0,
+                          lostIdentity: false
+                      }
                     : { ok: false, reason: 'not_found' };
             }
 
@@ -215,12 +237,14 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
             }
             const authKeyHash = await hashAuthKey(authKey);
             let lost = 0;
+            let lostIdentity = false;
             try {
                 const done = await db.transaction(async (tx) => {
                     if (!(await tx.passwordResets.consume(row.id, now()))) return false;
                     await tx.userSecretKeys.setWrap(user.id, state);
                     await tx.users.setAuthKeyHash(user.id, authKeyHash);
                     lost = (await restoreClientKeys(tx, user.id, clientKeys ?? [])).lost;
+                    lostIdentity = (await restoreIdentity(tx, user.id, identity)).lost;
                     return true;
                 });
                 if (!done) return { ok: false, reason: 'not_found' };
@@ -229,7 +253,14 @@ export function createPasswordResetService(deps: PasswordResetDeps): PasswordRes
                 if (e instanceof FeatureError && e.code === 'conflict') return { ok: false, reason: 'stale_keys' };
                 throw e;
             }
-            return { ok: true, userId: user.id, username: user.username, byRecoveryCode: true, lostClientKeys: lost };
+            return {
+                ok: true,
+                userId: user.id,
+                username: user.username,
+                byRecoveryCode: true,
+                lostClientKeys: lost,
+                lostIdentity
+            };
         },
 
         async start() {

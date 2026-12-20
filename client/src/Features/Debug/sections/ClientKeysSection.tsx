@@ -173,6 +173,18 @@ export default function ClientKeysSection({
                                             </td>
                                         </tr>
                                     )}
+                                    {!ring.held && (
+                                        <tr>
+                                            <td>Paire de clés du compte</td>
+                                            <td>
+                                                {ring.identity ? (
+                                                    <code>{ring.identity.fingerprint}</code>
+                                                ) : (
+                                                    <span className={styles.failed}>Absente ou illisible</span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    )}
                                 </>
                             )}
                             {held && works !== null && (

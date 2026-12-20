@@ -2,10 +2,12 @@ import type { AuthParamsResponse, ClientKey, SecrecyStatus, WorkspaceClientKey }
 import {
     authKey,
     cellCipher,
+    identityFingerprint,
     importHeldKey,
     newClientKey,
     newKdf,
     openClientKey,
+    openIdentity,
     secretKeys,
     webCryptoProvider,
     type AesKey,
@@ -62,6 +64,21 @@ export function deviceAuthKey(client: { api<T>(path: string): Promise<T> }, pass
 
 /** Une dérivation neuve, pour un secret qu'on s'apprête à poser. */
 export const freshKdf = (): KdfSpec => newKdf(deviceCrypto);
+
+/**
+ * L'empreinte de la paire de clés d'un compte, telle que son appareil la lit :
+ * sur la moitié privée qu'il vient d'ouvrir par la clé du mot de passe, pas
+ * sur la clé publique que le serveur annonce.
+ */
+export async function deviceIdentityFingerprint(
+    userId: number,
+    kek: AesKey,
+    identity: { publicKey: string; wrapped: string }
+): Promise<string> {
+    const pair = await openIdentity(deviceCrypto, userId, { kek, copy: 'password' }, identity);
+    pair.privateKey.fill(0);
+    return identityFingerprint(deviceCrypto, pair.publicKey);
+}
 
 type Send = <T>(command: string, input: unknown, opts?: { workspaceId?: number }) => Promise<T>;
 

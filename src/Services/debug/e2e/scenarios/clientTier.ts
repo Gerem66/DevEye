@@ -1,5 +1,5 @@
 import type { ClientKey, SecrecyStatus } from '@deveye/types';
-import { newClientKey, sealedKid } from '@deveye/types/crypto';
+import { newClientKey, newIdentity, sealedKid } from '@deveye/types/crypto';
 
 import { moduleClientCells, moduleManifest } from '@/features/_sdk/register';
 import { convertHeldCell } from '@/Services/clientTier';
@@ -72,7 +72,8 @@ async function enable(account: TestSession): Promise<{ kid: number; sessionKey: 
         proof: { authKey: await deviceAuthKey(account.client, account.password) },
         kdfSalt: kdf.salt,
         sessionKey: keys.sessionKey,
-        clientKey: { kid, wrapped: made.wrapped }
+        clientKey: { kid, wrapped: made.wrapped },
+        identity: await newIdentity(deviceCrypto, before.userId, keys.kek)
     });
     check(status.enabled, 'Le chiffrement par mot de passe n’est pas actif');
     return { kid, sessionKey: keys.sessionKey };

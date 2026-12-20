@@ -15,6 +15,7 @@ import {
 import { checkPasswordProof } from '@/auth/passwordScheme';
 import { clearAttempts, guardAttempt, recordFailedAttempt, type AttemptScope } from '@/Services/attempts';
 import { addWrappedClientKey, holdClientKeys, setRecoveryCopies } from '@/Services/clientKeys';
+import { addIdentity, announceIdentity, dropIdentity, setIdentityRecoveryCopy } from '@/Services/identityKeys';
 import { WrongSecretError, type RecoveryInput } from '@/Services/SecretKeyService';
 import {
     DEFAULT_DEK_GRACE_MS,
@@ -195,9 +196,12 @@ export const secrecyEnableFeature: FeatureDefinition<
         if (ctx.secretKeys.isPasswordWrapped(row)) {
             throw new FeatureError('conflict', 'Le chiffrement par mot de passe est déjà activé');
         }
-        // Un code de récupération et la copie de la clé sous ce code vont ensemble.
-        if (Boolean(input.recovery) !== Boolean(input.clientKey.recoveryWrapped)) {
-            throw new FeatureError('validation', 'Le code de récupération et sa copie de clé vont ensemble');
+        // Un code de récupération et les copies sous ce code vont ensemble.
+        if (
+            Boolean(input.recovery) !== Boolean(input.clientKey.recoveryWrapped) ||
+            Boolean(input.recovery) !== Boolean(input.identity.recoveryWrapped)
+        ) {
+            throw new FeatureError('validation', 'Le code de récupération et ses copies de clés vont ensemble');
         }
 
         // Feature currently OFF → the DEK is server-wrapped and readable here.
@@ -209,16 +213,19 @@ export const secrecyEnableFeature: FeatureDefinition<
             row,
             Buffer.from(input.kdfSalt, 'base64url')
         );
-        // La DEK et la clé du navigateur changent de garde ensemble, ou pas du tout.
+        // La DEK et la clé du navigateur changent de garde ensemble, ou pas du
+        // tout, et la paire de clés du compte naît avec elles.
         await ctx.db.transaction(async (tx) => {
             await tx.userSecretKeys.setWrap(ctx.userId, state);
             await addWrappedClientKey(tx, ctx.userId, input.clientKey);
+            await addIdentity(tx, ctx.userId, input.identity);
         });
 
         // Keep the session unlocked so the user isn't immediately prompted
         // (unless their window is 0, in which case rememberSessionDek wipes it).
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
         wrapModeChanged(ctx);
+        await announceIdentity(ctx.db, ctx.live, ctx.userId);
         ctx.audit({
             action: 'secrecy.enable',
             level: 'warning',
@@ -247,9 +254,11 @@ export const secrecyDisableFeature: FeatureDefinition<
         await ctx.db.transaction(async (tx) => {
             await tx.userSecretKeys.setWrap(ctx.userId, ctx.secretKeys.serverWrap(ctx.userId, dek));
             await holdClientKeys(tx, ctx.crypt, ctx.userId, input.clientKeys);
+            await dropIdentity(tx, ctx.userId);
         });
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
         wrapModeChanged(ctx);
+        await announceIdentity(ctx.db, ctx.live, ctx.userId);
         ctx.audit({
             action: 'secrecy.disable',
             level: 'warning',
@@ -342,13 +351,14 @@ export const secrecyRegenerateRecoveryFeature: FeatureDefinition<
             throw new FeatureError('conflict', "Le chiffrement par mot de passe n'est pas activé");
         }
         const dek = dekBySessionKey(ctx, row, input.sessionKey, 'secrecy.regenerateRecovery');
-        // La copie de la DEK et celles des clés du navigateur passent au nouveau
-        // code ensemble. L'emballage par le mot de passe ne bouge pas : les clés
-        // du navigateur en dépendent.
+        // La copie de la DEK, celles des clés du navigateur et celle de la paire
+        // de clés passent au nouveau code ensemble. L'emballage par le mot de
+        // passe ne bouge pas : les clés du navigateur en dépendent.
         const recovery = ctx.secretKeys.recoveryWrap(dek, recoveryInput(input.recovery));
         await ctx.db.transaction(async (tx) => {
             await tx.userSecretKeys.setRecovery(ctx.userId, recovery);
             await setRecoveryCopies(tx, ctx.userId, input.clientKeys);
+            await setIdentityRecoveryCopy(tx, ctx.userId, input.identity);
         });
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
         wrapModeChanged(ctx);

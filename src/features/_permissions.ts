@@ -69,6 +69,8 @@ const ACCESS_EXEMPT = new Set([
     // La clé d'un espace partagé va à tout membre : le serveur la garde de toute
     // façon, et ce qu'elle scelle n'est servi que sous les droits de sa fonctionnalité.
     'clientKeys.workspace',
+    // Une clé publique va à tout membre de l'espace : c'est pour lui qu'on scelle.
+    'identity.members',
     // Chaque handler ouvre sur `ctx.assertFeature(input.feature, ...)`.
     'domain.list',
     'domain.add',

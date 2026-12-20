@@ -77,6 +77,8 @@ export type ResourceKey =
     | 'workspace.invitations'
     /** Les invitations reçues par le compte, dans le menu des espaces. */
     | 'user.invitations'
+    /** Les clés publiques des membres de l'espace : une paire qui naît ou qui part s'annonce par compte. */
+    | 'identity.members'
     /** La page Utilisateurs : les comptes du site. */
     | 'admin.userList'
     | 'admin.maintenanceGet'
@@ -170,7 +172,13 @@ const TOPIC_KEYS: Partial<Record<LiveTopic, ResourceKey[]>> = {
      * sujet `workspace` n'exige aucun droit de feature, donc la trame atteint
      * celui à qui on vient de tout retirer.
      */
-    workspace: ['workspace.roleList', 'workspace.session', 'workspace.invitations', 'user.invitations'],
+    workspace: [
+        'workspace.roleList',
+        'workspace.session',
+        'workspace.invitations',
+        'user.invitations',
+        'identity.members'
+    ],
     /* L'accueil ou l'apparence de l'espace : `workspace.activate` seule, sans recharger la session. */
     home: ['workspace.activate'],
     /* Réglages de compte, diffusés dans l'espace personnel de leur auteur. L'offre

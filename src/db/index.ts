@@ -32,6 +32,7 @@ import {
     type UserClientKeysRepo,
     type WorkspaceClientKeysRepo
 } from './repos/clientKeys';
+import { userIdentityKeysRepo, type UserIdentityKeysRepo } from './repos/identityKeys';
 import { usersRepo, type UsersRepo } from './repos/users';
 import {
     workspaceMembersRepo,
@@ -87,6 +88,7 @@ export interface Database {
     twoFactor: TwoFactorRepo;
     userSecretKeys: UserSecretKeysRepo;
     userClientKeys: UserClientKeysRepo;
+    userIdentityKeys: UserIdentityKeysRepo;
     /** Le magasin clé-valeur des modules de features (SDK). */
     featureDomains: FeatureDomainsRepo;
     featureKv: FeatureKvRepo;
@@ -149,6 +151,7 @@ export function databaseOn(q: Queryable, begin: BeginTransaction): Database {
         twoFactor: twoFactorRepo(q),
         userSecretKeys: userSecretKeysRepo(q),
         userClientKeys: userClientKeysRepo(q),
+        userIdentityKeys: userIdentityKeysRepo(q),
         featureDomains: featureDomainsRepo(q),
         featureKv: featureKvRepo(q),
         itemSharing: itemSharingRepo(q),

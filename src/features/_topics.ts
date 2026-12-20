@@ -59,6 +59,7 @@ const COMMAND_PREFIX_TOPIC: Record<string, LiveTopic | null> = {
     // projet, qui n'est pas forcément l'actif.
     // Les clés du navigateur d'un compte ne regardent que lui.
     clientKeys: 'account',
+    identity: 'account',
     links: 'projects',
     logs: null,
     loginChecks: 'account',

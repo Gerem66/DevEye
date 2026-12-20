@@ -13,6 +13,7 @@ import type { Database } from '@/db';
 import type { LiveHub } from '@/live/hub';
 import { LockedOutError, recordFailedAttempt } from '@/Services/attempts';
 import type { AuditLog } from '@/Services/AuditLog';
+import { announceIdentity } from '@/Services/identityKeys';
 import type { PasswordResetCompleteResult, PasswordResetService } from '@/Services/passwordReset';
 import { forgetSessionsOf } from '@/Services/SecureStore';
 import { forgetStepUpsOf } from '@/Services/stepUp';
@@ -116,7 +117,7 @@ export async function passwordResetRoutes(
                 }
             }
 
-            const { userId, username, byRecoveryCode, lostClientKeys } = result;
+            const { userId, username, byRecoveryCode, lostClientKeys, lostIdentity } = result;
             // Qui tenait l'ancien mot de passe sort : toutes les sessions, leurs
             // DEK en mémoire, leurs sockets, et les navigateurs de confiance.
             await db.refreshTokens.revokeUser(userId);
@@ -125,6 +126,7 @@ export async function passwordResetRoutes(
             await db.trustedBrowsers.removeAllOf(userId);
             abandonLoginChallengesOf(userId);
             live.closeSessionsOf(userId);
+            if (lostIdentity) await announceIdentity(db, live, userId);
 
             audit.record({
                 source: 'web',
@@ -136,7 +138,7 @@ export async function passwordResetRoutes(
                 description: byRecoveryCode
                     ? `Mot de passe réinitialisé par mail et code de récupération pour « ${username} » ; sessions fermées`
                     : `Mot de passe réinitialisé par mail pour « ${username} » ; sessions fermées`,
-                ...(lostClientKeys > 0 ? { metadata: { lostClientKeys } } : {})
+                ...(lostClientKeys > 0 || lostIdentity ? { metadata: { lostClientKeys, lostIdentity } } : {})
             });
             return reply.send(ok(passwordResetCompleteResponseSchema.parse({ username })));
         }

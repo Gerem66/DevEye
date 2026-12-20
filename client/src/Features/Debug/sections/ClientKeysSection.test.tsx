@@ -19,6 +19,7 @@ const ring = (over: Partial<Keyring> = {}): Keyring => ({
     ]),
     held: false,
     uncovered: false,
+    identity: { publicKey: 'A'.repeat(43), fingerprint: '3TJW-KUUD-UZU3-PAFD-ESGT' },
     retiring: [1],
     draining: false,
     ...over
@@ -71,6 +72,7 @@ test('fermé, puis ouvert : d’où viennent les clés, et ce que le serveur en 
     assert.equal(cell('Clé courante'), 'n° 2, hors de portée du serveur');
     assert.equal(cell('Clés en retrait'), '1');
     assert.equal(cell('Copie sous le code de récupération'), 'Chaque clé a la sienne');
+    assert.equal(cell('Paire de clés du compte'), '3TJW-KUUD-UZU3-PAFD-ESGT');
     assert.equal(
         cell('Cellules à passer sous la clé courante'),
         '2 restées sous un étage du serveur, 1 sous une clé en retrait'
@@ -79,7 +81,7 @@ test('fermé, puis ouvert : d’où viennent les clés, et ce que le serveur en 
 
 test('des clés gardées par le serveur le disent, sans parler de code de récupération', async () => {
     const user = userEvent.setup();
-    const held = ring({ current: 1, keys: new Map([[1, KEY]]), held: true });
+    const held = ring({ current: 1, keys: new Map([[1, KEY]]), held: true, identity: null });
     render(
         <ClientKeysSection
             agent={agent(held, 'server')}
@@ -95,6 +97,7 @@ test('des clés gardées par le serveur le disent, sans parler de code de récup
     assert.equal(cell('Clé courante'), 'n° 1, gardée par le serveur');
     assert.equal(cell('Clés en retrait'), 'Aucune');
     assert.ok(!screen.queryByText('Copie sous le code de récupération'));
+    assert.ok(!screen.queryByText('Paire de clés du compte'));
     assert.equal(cell('Cellules à passer sous la clé courante'), 'Rien : tout est sous la clé courante');
 });
 
@@ -102,7 +105,7 @@ test('une clé sans copie sous le code, et une clé qui ne rouvre pas ce qu’el
     const user = userEvent.setup();
     render(
         <ClientKeysSection
-            agent={agent(ring({ uncovered: true }), 'tab')}
+            agent={agent(ring({ uncovered: true, identity: null }), 'tab')}
             instanceId={instanceId}
             probe={() => Promise.resolve(false)}
             pending={settled}
@@ -114,6 +117,7 @@ test('une clé sans copie sous le code, et une clé qui ne rouvre pas ce qu’el
     assert.ok(await screen.findByText('Échoué'));
     assert.equal(cell('Trousseau'), 'Reçu d’un autre onglet de la session');
     assert.equal(cell('Copie sous le code de récupération'), 'Il en manque');
+    assert.equal(cell('Paire de clés du compte'), 'Absente ou illisible');
 });
 
 test('« Oublier » referme le trousseau de l’onglet', async () => {

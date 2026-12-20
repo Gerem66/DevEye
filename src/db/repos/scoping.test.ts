@@ -426,6 +426,17 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             remove: { args: [1, 1] }
         }
     },
+    userIdentityKeys: {
+        guard: ACCOUNT,
+        methods: {
+            get: { args: [1] },
+            insert: { args: [1, 'clé', 'I1', null] },
+            setWrapped: { args: [1, 'I1'] },
+            setRecoveryCopy: { args: [1, null] },
+            remove: { args: [1] },
+            publicKeysOfMembers: { args: [1], guard: WORKSPACE }
+        }
+    },
     userSecretKeys: {
         guard: ACCOUNT,
         methods: {

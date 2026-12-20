@@ -2820,6 +2820,16 @@ CREATE TABLE `user_hidden_notices` (
   CONSTRAINT `fk_user_hidden_notices_ws` FOREIGN KEY (`workspace_id`) REFERENCES `workspaces` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE `user_identity_keys` (
+  `user_id` int NOT NULL,
+  `public_key` char(43) COLLATE utf8mb4_general_ci NOT NULL,
+  `wrapped` varchar(128) COLLATE utf8mb4_general_ci NOT NULL,
+  `recovery_wrapped` varchar(128) COLLATE utf8mb4_general_ci DEFAULT NULL,
+  `created` bigint NOT NULL DEFAULT (unix_timestamp()),
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `fk_user_identity_keys_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE `user_phones` (
   `user_id` int NOT NULL,
   `phone_sealed` text COLLATE utf8mb4_general_ci NOT NULL,

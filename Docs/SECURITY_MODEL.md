@@ -263,10 +263,11 @@ clé         = 32 octets tirés dans le navigateur, emballés par clientKek (`K1
   elle est perdue, avec ce qu'elle scellait. Sa ligne reste, vidée (`lost`),
   pour que son rang ne soit jamais redonné à une autre clé. Sans code, un mot
   de passe oublié perd cet étage.
-- **Le code qui ne couvre pas tout** : un code tiré par le serveur, ou une clé
-  sans copie sous le code, et le prochain déverrouillage par le mot de passe
-  ouvre une fenêtre avec un code neuf, qui ne se ferme que par « J'ai noté mon
-  code » (`client/src/stores/recoveryCode.ts`). L'ancien vaut jusque-là.
+- **Le code qui ne couvre pas tout** : un code tiré par le serveur, une clé
+  sans copie sous le code, ou la paire de clés du compte sans la sienne, et le
+  prochain déverrouillage par le mot de passe ouvre une fenêtre avec un code
+  neuf, qui ne se ferme que par « J'ai noté mon code »
+  (`client/src/stores/recoveryCode.ts`). L'ancien vaut jusque-là.
 - **Dans l'onglet** (`client/src/keys/`) : les clés ne vivent qu'en mémoire,
   jamais dans `localStorage` ni IndexedDB, et ne sont pas extractibles quand le
   navigateur fournit WebCrypto. Elles sont lâchées dès que le serveur dit la
@@ -291,6 +292,57 @@ Limites à connaître :
   gardé, mais un serveur compromis à ce moment-là aurait pu le lire : qui veut
   la garantie entière change de mot de passe une fois son compte passé à la
   clé.
+
+## La paire de clés d'un compte
+
+Ce pour quoi un autre compte chiffre : une paire X25519 par compte. Seul un
+compte chiffré par mot de passe en a une, le serveur n'ayant pas à garder la
+moitié privée de quelqu'un.
+
+```
+paire       = X25519, tirée dans le navigateur
+clé privée  = emballée par clientKek (`I1.<…>`), et par la clé du code de récupération
+empreinte   = 100 premiers bits de SHA-256("deveye/identity-key/v1" ‖ clé publique)
+```
+
+- **Où elle est** : `user_identity_keys`, une ligne par compte, avec la clé
+  publique, la clé privée emballée (`wrapped`) et sa copie sous le code de
+  récupération (`recovery_wrapped`). Le serveur n'a aucune des deux clés
+  d'emballage. Un emballage est lié à son compte et à son emplacement (mot de
+  passe ou code) : recopié ailleurs, il ne s'ouvre pas.
+- **Sa vie** : elle naît à l'activation du chiffrement par mot de passe, dans
+  la transaction qui change la garde de la DEK. Un compte chiffré avant elle
+  la tire à son premier déverrouillage (`identity.create`, refusé à une
+  session verrouillée, et à qui en a déjà une). Changer de mot de passe,
+  refaire le code, réinitialiser : elle suit les clés du navigateur,
+  ré-emballée dans le même envoi, que le serveur refuse s'il l'oublie
+  (`src/Services/identityKeys.ts`). Désactiver le chiffrement par mot de passe
+  la retire. Un mot de passe oublié dont le code ne la couvrait pas la retire
+  aussi : l'appareil en tire une autre, et l'empreinte change.
+- **Qui reçoit la clé publique** : le compte (`identity.mine`) et les membres
+  de ses espaces partagés (`identity.members`). Une invitation qui n'est pas
+  acceptée ne la donne pas.
+- **L'empreinte** : vingt caractères, au format de celle d'une machine, sous
+  une autre étiquette (les mêmes octets ne donnent pas la même). Le compte lit
+  la sienne dans « Sécurité », calculée sur la moitié privée que son navigateur
+  vient d'ouvrir et non sur la clé publique que le serveur annonce ; une clé
+  publique annoncée qui n'est pas celle de la clé privée est refusée
+  (`openIdentity`, `@deveye/types/crypto`). Les membres d'un espace partagé
+  lisent celle des autres sous leur nom, dans les réglages de l'espace,
+  calculée dans leur navigateur sur la clé reçue. Une paire qui naît ou qui
+  part se relit chez eux sans recharger.
+- **Dans l'onglet** : la clé privée est effacée dès l'empreinte relue ;
+  l'onglet ne garde que la clé publique et l'empreinte.
+
+Limites à connaître :
+
+- Le serveur distribue les clés publiques. Il peut annoncer à un membre une
+  clé à lui à la place de celle d'un autre : seule la comparaison des
+  empreintes par un autre canal que DevEye le révèle. Aucun navigateur ne
+  retient l'empreinte qu'il a déjà vue pour un compte : une clé qui change ne
+  s'annonce pas.
+- Rien n'est scellé pour cette clé : ce que contient un espace partagé reste
+  sous une clé que le serveur garde.
 
 ## L'étage navigateur
 

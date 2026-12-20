@@ -4,6 +4,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { clearAttempts, recordFailedAttempt } from '@/Services/attempts';
 import type Encryption from '@/Services/Encryption';
 import { rewrapClientKeys } from '@/Services/clientKeys';
+import { rewrapIdentity } from '@/Services/identityKeys';
 import { SecretKeyService, WrongSecretError } from '@/Services/SecretKeyService';
 import { FeatureError } from '@/features/_define';
 import { forgetSessionDek, forgetSessionsOf } from '@/Services/SecureStore';
@@ -170,7 +171,7 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
             if (!parsed.success) {
                 return reply.code(400).send(err('validation', 'Invalid password payload', parsed.error.flatten()));
             }
-            const { current, newAuthKey, sessionKey, kdfSalt, newSessionKey, clientKeys } = parsed.data;
+            const { current, newAuthKey, sessionKey, kdfSalt, newSessionKey, clientKeys, identity } = parsed.data;
 
             const row = await db.users.findById(Number(claims.sub));
             if (!row) return reply.code(401).send(err('auth_invalid', 'Unknown user'));
@@ -216,9 +217,9 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
             const newHash = await hashAuthKey(newAuthKey);
             if (keyRow && secretKeys.isPasswordWrapped(keyRow)) {
                 // Tout vient de l'appareil : la clé de session qui ouvre la DEK,
-                // celle du nouveau mot de passe et son sel, et ses clés de
-                // navigateur déjà ré-emballées. Ils partent avec le hachage, ou
-                // rien ne part.
+                // celle du nouveau mot de passe et son sel, ses clés de
+                // navigateur et sa paire de clés déjà ré-emballées. Ils partent
+                // avec le hachage, ou rien ne part.
                 if (!sessionKey || !kdfSalt || !newSessionKey || !clientKeys) {
                     return reply
                         .code(400)
@@ -245,9 +246,10 @@ export async function authRoutes(app: FastifyInstance, { db, crypt, audit, live 
                 );
                 dek.fill(0);
                 try {
-                    await secretKeys.rewrapPasswordAndHash(row.id, state, newHash, (tx) =>
-                        rewrapClientKeys(tx, row.id, clientKeys)
-                    );
+                    await secretKeys.rewrapPasswordAndHash(row.id, state, newHash, async (tx) => {
+                        await rewrapClientKeys(tx, row.id, clientKeys);
+                        await rewrapIdentity(tx, row.id, identity);
+                    });
                 } catch (e) {
                     if (e instanceof FeatureError && e.code === 'conflict') {
                         return reply.code(409).send(err('conflict', e.message));

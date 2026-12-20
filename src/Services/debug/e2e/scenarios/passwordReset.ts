@@ -2,10 +2,11 @@ import { randomBytes } from 'node:crypto';
 
 import { maintenance } from '@/Services/maintenance';
 import { passwordResetMail } from '@/Services/passwordReset/mails';
-import type { ClientKey, SecrecyStatus } from '@deveye/types';
+import type { AccountIdentity, ClientKey, SecrecyStatus } from '@deveye/types';
 import {
     importHeldKey,
     newClientKey,
+    newIdentity,
     newRecoveryCode,
     normalizeRecoveryCode,
     openClientKey,
@@ -13,6 +14,7 @@ import {
     passwordCopyFromRecovery,
     recoveryCopyOf,
     rewrapClientKey,
+    rewrapIdentity,
     rewrapRecoveryCopy,
     seal,
     surrenderClientKey,
@@ -22,7 +24,7 @@ import {
 } from '@deveye/types/crypto';
 
 import type { TestSession } from '../accounts';
-import { deviceAuthKey, deviceCrypto, deviceKeys, freshKdf } from '../device';
+import { deviceAuthKey, deviceCrypto, deviceIdentityFingerprint, deviceKeys, freshKdf } from '../device';
 import { check, expectRefusal, type E2eContext, type E2eScenario } from '../scenario';
 
 const RESET_SUBJECT = passwordResetMail('', '', false).subject;
@@ -35,14 +37,17 @@ type Verified = {
     recovery: SecrecyStatus['recovery'];
     userId: number;
     clientKeys: { kid: number; recoveryWrapped: string }[];
+    identity: { recoveryWrapped: string } | null;
 };
 type Status = { status: SecrecyStatus };
 type Mine = { userId: number; keys: ClientKey[] };
+type MyIdentity = { userId: number; identity: AccountIdentity | null };
 
 /**
  * Ce que l'appareil du compte a en main, et que le serveur n'a jamais : le
  * mot de passe et le code, les clés qu'il en tire, sa clé du navigateur, et un
- * témoin scellé sous elle. Le témoin dit si la clé a survécu à chaque geste.
+ * témoin scellé sous elle. Le témoin dit si la clé a survécu à chaque geste,
+ * l'empreinte si la paire de clés du compte a survécu aussi.
  */
 interface Device {
     userId: number;
@@ -51,6 +56,7 @@ interface Device {
     code: string;
     recovery: SecretKeys;
     witness: string;
+    fingerprint: string;
 }
 
 const WITNESS = 'ce que seul l’appareil sait lire';
@@ -64,6 +70,16 @@ async function fresh(secret: string): Promise<{ kdf: KdfSpec; keys: SecretKeys }
 async function readsWitness(device: Device, key: AesKey): Promise<boolean> {
     return openSealed(deviceCrypto, () => key, device.witness).then(
         (text) => text === WITNESS,
+        () => false
+    );
+}
+
+/** La paire de clés du compte s'ouvre-t-elle encore par la clé du mot de passe, la même ? */
+async function keepsIdentity(account: TestSession, device: Device): Promise<boolean> {
+    const mine = await account.client.send<MyIdentity>('identity.mine', {});
+    if (!mine.identity) return false;
+    return deviceIdentityFingerprint(mine.userId, device.password.kek, mine.identity).then(
+        (fingerprint) => fingerprint === device.fingerprint,
         () => false
     );
 }
@@ -164,11 +180,13 @@ export const passwordReset: E2eScenario = {
                 const recovery = await fresh(normalizeRecoveryCode(code));
                 const ref = { userId: before.userId, kid: 2 };
                 const made = await newClientKey(deviceCrypto, ref, password.keys.kek, recovery.keys.kek);
+                const identity = await newIdentity(deviceCrypto, ref.userId, password.keys.kek, recovery.keys.kek);
                 const { status } = await account.client.send<Status>('secrecy.enable', {
                     proof: { authKey: await deviceAuthKey(account.client, account.password) },
                     kdfSalt: password.kdf.salt,
                     sessionKey: password.keys.sessionKey,
                     clientKey: { kid: 2, wrapped: made.wrapped, recoveryWrapped: made.recoveryWrapped },
+                    identity,
                     recovery: { salt: recovery.kdf.salt, sessionKey: recovery.keys.sessionKey }
                 });
                 check(
@@ -187,13 +205,14 @@ export const passwordReset: E2eScenario = {
                     password: password.keys,
                     code,
                     recovery: recovery.keys,
-                    witness: await seal(deviceCrypto, made.key, 2, WITNESS)
+                    witness: await seal(deviceCrypto, made.key, 2, WITNESS),
+                    fingerprint: await deviceIdentityFingerprint(ref.userId, password.keys.kek, identity)
                 };
                 ctx.state.set('device', device);
             }
         },
         {
-            label: 'Changer de mot de passe : la clé du navigateur suit',
+            label: 'Changer de mot de passe : la clé du navigateur et la paire de clés suivent',
             run: async (ctx) => {
                 const [account] = ctx.accounts;
                 const device = ctx.state.get('device') as Device;
@@ -209,26 +228,39 @@ export const passwordReset: E2eScenario = {
                     kdfSalt: next.kdf.salt,
                     newSessionKey: next.keys.sessionKey
                 };
-                // Sans la clé ré-emballée, le changement est refusé en entier.
+                const mine = await account.client.send<MyIdentity>('identity.mine', {});
+                check(mine.identity, 'Le compte chiffré n’a pas de paire de clés');
+                const identity = {
+                    wrapped: await rewrapIdentity(
+                        deviceCrypto,
+                        device.userId,
+                        { kek: device.password.kek, copy: 'password' },
+                        { kek: next.keys.kek, copy: 'password' },
+                        mine.identity.wrapped
+                    )
+                };
+                const clientKeys = [
+                    {
+                        kid: device.kid,
+                        wrapped: await rewrapClientKey(
+                            deviceCrypto,
+                            device,
+                            device.password.kek,
+                            next.keys.kek,
+                            wrapped
+                        )
+                    }
+                ];
+                // Sans la clé ou sans la paire ré-emballées, le changement est refusé en entier.
                 await expectRefusal(
-                    account.client.api('/api/auth/change-password', { ...change, clientKeys: [] }),
+                    account.client.api('/api/auth/change-password', { ...change, clientKeys: [], identity }),
                     'conflict'
                 );
-                await account.client.api('/api/auth/change-password', {
-                    ...change,
-                    clientKeys: [
-                        {
-                            kid: device.kid,
-                            wrapped: await rewrapClientKey(
-                                deviceCrypto,
-                                device,
-                                device.password.kek,
-                                next.keys.kek,
-                                wrapped
-                            )
-                        }
-                    ]
-                });
+                await expectRefusal(
+                    account.client.api('/api/auth/change-password', { ...change, clientKeys }),
+                    'conflict'
+                );
+                await account.client.api('/api/auth/change-password', { ...change, clientKeys, identity });
                 account.password = password;
                 device.password = next.keys;
 
@@ -245,6 +277,10 @@ export const passwordReset: E2eScenario = {
                 check(
                     await readsWitness(device, key),
                     'La clé du navigateur n’a pas suivi le changement de mot de passe'
+                );
+                check(
+                    await keepsIdentity(account, device),
+                    'La paire de clés n’a pas suivi le changement de mot de passe, ou son empreinte a changé'
                 );
             }
         },
@@ -265,6 +301,7 @@ export const passwordReset: E2eScenario = {
                     who.clientKeys.length === 1 && who.clientKeys[0].kid === device.kid,
                     'Le lien ne rend pas la copie de la clé du navigateur'
                 );
+                check(who.identity, 'Le lien ne rend pas la copie de la paire de clés');
                 await expectRefusal(
                     account.client.api('/api/auth/password-reset/complete', {
                         token,
@@ -292,7 +329,7 @@ export const passwordReset: E2eScenario = {
             }
         },
         {
-            label: 'Le bon code rend les données et la clé du navigateur, et se remplace',
+            label: 'Le bon code rend les données, la clé du navigateur et la paire de clés, et se remplace',
             run: async (ctx) => {
                 const [account] = ctx.accounts;
                 const device = ctx.state.get('device') as Device;
@@ -305,6 +342,8 @@ export const passwordReset: E2eScenario = {
                 const next = await fresh(password);
                 const code = newRecoveryCode(deviceCrypto);
                 const nextRecovery = await fresh(normalizeRecoveryCode(code));
+                const fromCode = { kek: recovery.kek, copy: 'recovery' } as const;
+                const identityCopy = opened.identity?.recoveryWrapped ?? '';
                 await account.client.api('/api/auth/password-reset/complete', {
                     token: ctx.state.get('token') as string,
                     authKey: await deviceAuthKey(account.client, password),
@@ -330,7 +369,23 @@ export const passwordReset: E2eScenario = {
                                 copy
                             )
                         }
-                    ]
+                    ],
+                    identity: {
+                        wrapped: await rewrapIdentity(
+                            deviceCrypto,
+                            device.userId,
+                            fromCode,
+                            { kek: next.keys.kek, copy: 'password' },
+                            identityCopy
+                        ),
+                        recoveryWrapped: await rewrapIdentity(
+                            deviceCrypto,
+                            device.userId,
+                            fromCode,
+                            { kek: nextRecovery.keys.kek, copy: 'recovery' },
+                            identityCopy
+                        )
+                    }
                 });
                 ctx.state.set('previousCode', { code: device.code, kdf: opened.recovery });
                 account.password = password;
@@ -364,6 +419,10 @@ export const passwordReset: E2eScenario = {
                     keys.find((k) => k.kid === device.kid)?.wrapped ?? ''
                 );
                 check(await readsWitness(device, key), 'La clé du navigateur n’est pas revenue avec le code');
+                check(
+                    await keepsIdentity(account, device),
+                    'La paire de clés n’est pas revenue avec le code, ou son empreinte a changé'
+                );
             }
         },
         {
@@ -383,8 +442,18 @@ export const passwordReset: E2eScenario = {
                     account.client.send('secrecy.regenerateRecovery', { ...renewal, clientKeys: [] }),
                     'conflict'
                 );
+                const mine = await account.client.send<MyIdentity>('identity.mine', {});
                 await account.client.send('secrecy.regenerateRecovery', {
                     ...renewal,
+                    identity: {
+                        recoveryWrapped: await rewrapIdentity(
+                            deviceCrypto,
+                            device.userId,
+                            { kek: device.password.kek, copy: 'password' },
+                            { kek: recovery.keys.kek, copy: 'recovery' },
+                            mine.identity?.wrapped ?? ''
+                        )
+                    },
                     clientKeys: [
                         {
                             kid: device.kid,
@@ -452,6 +521,8 @@ export const passwordReset: E2eScenario = {
                     await readsWitness(device, await importHeldKey(deviceCrypto, held.held)),
                     'La clé que le serveur rend n’est pas celle qu’il a reçue'
                 );
+                const mine = await account.client.send<MyIdentity>('identity.mine', {});
+                check(mine.identity === null, 'La paire de clés a survécu au chiffrement par mot de passe');
             }
         }
     ]

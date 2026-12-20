@@ -11,12 +11,14 @@ import type {
 import {
     CryptoFailure,
     newClientKey,
+    newIdentity,
     newKdf,
     newRecoveryCode,
     normalizeRecoveryCode,
     passwordCopyFromRecovery,
     recoveryCopyOf,
     rewrapClientKey,
+    rewrapIdentity,
     rewrapRecoveryCopy,
     surrenderClientKey,
     type AesKey,
@@ -30,8 +32,9 @@ import { cryptoProvider } from '@/crypto/provider';
  * Les gestes qui changent ce qui garde les données d'un compte : allumer ou
  * éteindre le chiffrement par mot de passe, changer ou perdre ce mot de passe,
  * refaire le code de récupération. Chacun ré-emballe ici les clés du
- * navigateur, que le serveur ne sait pas ouvrir, et les envoie avec le geste :
- * le serveur refuse (`conflict`) celui qui en laisserait une derrière lui.
+ * navigateur et la paire de clés du compte, que le serveur ne sait pas ouvrir,
+ * et les envoie avec le geste : le serveur refuse (`conflict`) celui qui en
+ * laisserait une derrière lui.
  */
 
 type AccountCommand =
@@ -40,7 +43,8 @@ type AccountCommand =
     | 'secrecy.enable'
     | 'secrecy.disable'
     | 'secrecy.regenerateRecovery'
-    | 'clientKeys.mine';
+    | 'clientKeys.mine'
+    | 'identity.mine';
 
 /** Ce qu'il faut de la socket du compte pour ces gestes. */
 export interface AccountConnection {
@@ -87,8 +91,9 @@ async function freshRecoveryCode(
 
 /**
  * Allume le chiffrement par mot de passe. L'appareil tire une clé du navigateur
- * neuve, hors de portée du serveur ; celle qu'il gardait passe en retrait.
- * `recoveryCode` ne s'affiche qu'une fois : rien d'autre ne le retient.
+ * neuve et la paire de clés du compte, hors de portée du serveur ; la clé qu'il
+ * gardait passe en retrait. `recoveryCode` ne s'affiche qu'une fois : rien
+ * d'autre ne le retient.
  */
 export async function enablePasswordEncryption(
     conn: AccountConnection,
@@ -104,12 +109,14 @@ export async function enablePasswordEncryption(
         const { userId, keys } = await conn.send('clientKeys.mine', {});
         const kid = keys.reduce((max, k) => Math.max(max, k.kid), 0) + 1;
         const made = await newClientKey(provider, { userId, kid }, own.keys.kek, recovery?.kek);
+        const identity = await newIdentity(provider, userId, own.keys.kek, recovery?.kek);
         return proofs.prove(password, (proof) =>
             conn.send('secrecy.enable', {
                 proof,
                 kdfSalt: own.salt,
                 sessionKey: own.keys.sessionKey,
                 clientKey: { kid, wrapped: made.wrapped, recoveryWrapped: made.recoveryWrapped },
+                identity,
                 recovery: recovery?.material
             })
         );
@@ -117,7 +124,11 @@ export async function enablePasswordEncryption(
     return { status, keys: own.keys, recoveryCode: recovery?.code ?? null };
 }
 
-/** Éteint le chiffrement par mot de passe : l'appareil rend ses clés au serveur, qui les garde désormais. */
+/**
+ * Éteint le chiffrement par mot de passe : l'appareil rend ses clés au serveur,
+ * qui les garde désormais. La paire de clés du compte n'est pas rendue : le
+ * serveur la retire.
+ */
 export async function disablePasswordEncryption(
     conn: AccountConnection,
     password: string,
@@ -170,10 +181,22 @@ export async function prepareRecoveryCode(
                         recoveryWrapped: await recoveryCopyOf(provider, { userId, kid }, own.kek, recovery.kek, wrapped)
                     });
                 }
+                const { identity } = await conn.send('identity.mine', {});
                 return conn.send('secrecy.regenerateRecovery', {
                     sessionKey: own.sessionKey,
                     recovery: recovery.material,
-                    clientKeys
+                    clientKeys,
+                    ...(identity && {
+                        identity: {
+                            recoveryWrapped: await rewrapIdentity(
+                                provider,
+                                userId,
+                                { kek: own.kek, copy: 'password' },
+                                { kek: recovery.kek, copy: 'recovery' },
+                                identity.wrapped
+                            )
+                        }
+                    })
                 });
             });
             return status;
@@ -184,8 +207,8 @@ export async function prepareRecoveryCode(
 /**
  * Change le mot de passe d'un compte sans envoyer ni l'ancien ni le nouveau :
  * la preuve de l'un, la clé de connexion de l'autre, et pour un compte dont il
- * chiffre les données, la clé de session de chacun et les clés du navigateur
- * ré-emballées sous le nouveau. `send` porte la requête ; `keys` rend les clés
+ * chiffre les données, la clé de session de chacun, les clés du navigateur et
+ * la paire de clés ré-emballées sous le nouveau. `send` porte la requête ; `keys` rend les clés
  * du nouveau mot de passe, `null` pour un compte sans chiffrement par mot de
  * passe. Un mot de passe actuel faux est refusé (`auth_invalid`) avant tout
  * envoi pour un compte chiffré.
@@ -217,6 +240,16 @@ export async function changeAccountPassword<T>(
                 wrapped: await rewrapClientKey(provider, { userId, kid }, own.kek, next.keys.kek, wrapped)
             });
         }
+        const { identity } = await conn.send('identity.mine', {});
+        const rewrapped = identity && {
+            wrapped: await rewrapIdentity(
+                provider,
+                userId,
+                { kek: own.kek, copy: 'password' },
+                { kek: next.keys.kek, copy: 'password' },
+                identity.wrapped
+            )
+        };
         return proofs.prove(passwords.current, (current) =>
             send({
                 current,
@@ -224,7 +257,8 @@ export async function changeAccountPassword<T>(
                 sessionKey: own.sessionKey,
                 kdfSalt: next.salt,
                 newSessionKey: next.keys.sessionKey,
-                clientKeys
+                clientKeys,
+                ...(rewrapped && { identity: rewrapped })
             })
         );
     });
@@ -240,10 +274,10 @@ export interface PasswordResetMaterial {
 
 /**
  * Un mot de passe oublié sur un compte chiffré : le code de récupération donne
- * la preuve que le serveur attend, et rouvre les clés du navigateur qui avaient
- * leur copie sous lui, pour les remettre sous le nouveau mot de passe et sous
- * un code neuf. Un code faux n'ouvre aucune copie : la requête part sans elles,
- * le serveur le refuse et le compte.
+ * la preuve que le serveur attend, et rouvre les clés du navigateur et la paire
+ * de clés qui avaient leur copie sous lui, pour les remettre sous le nouveau
+ * mot de passe et sous un code neuf. Un code faux n'ouvre aucune copie : la
+ * requête part sans elles, le serveur le refuse et le compte.
  */
 export async function passwordResetMaterial(
     opened: PasswordResetVerifyResponse,
@@ -263,6 +297,7 @@ export async function passwordResetMaterial(
 
     const proof = await derive(normalizeRecoveryCode(code), opened.recovery);
     let clientKeys: { kid: number; wrapped: string; recoveryWrapped: string }[] = [];
+    let identity: { wrapped: string; recoveryWrapped: string } | undefined;
     try {
         for (const { kid, recoveryWrapped } of opened.clientKeys) {
             const ref = { userId: opened.userId, kid };
@@ -272,12 +307,33 @@ export async function passwordResetMaterial(
                 recoveryWrapped: await rewrapRecoveryCopy(provider, ref, proof.kek, renewed.kek, recoveryWrapped)
             });
         }
+        if (opened.identity) {
+            const from = { kek: proof.kek, copy: 'recovery' } as const;
+            const copy = opened.identity.recoveryWrapped;
+            identity = {
+                wrapped: await rewrapIdentity(
+                    provider,
+                    opened.userId,
+                    from,
+                    { kek: next.keys.kek, copy: 'password' },
+                    copy
+                ),
+                recoveryWrapped: await rewrapIdentity(
+                    provider,
+                    opened.userId,
+                    from,
+                    { kek: renewed.kek, copy: 'recovery' },
+                    copy
+                )
+            };
+        }
     } catch (e) {
         if (!(e instanceof CryptoFailure) || e.reason !== 'tampered') throw e;
         clientKeys = [];
+        identity = undefined;
     }
     return {
-        request: { ...posed, recoverySessionKey: proof.sessionKey, clientKeys },
+        request: { ...posed, recoverySessionKey: proof.sessionKey, clientKeys, ...(identity && { identity }) },
         recoveryCode: renewed.code
     };
 }

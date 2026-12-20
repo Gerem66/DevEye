@@ -1,4 +1,5 @@
 import type {
+    AccountIdentity,
     ChangePasswordRequest,
     ClientKey,
     PasswordProof,
@@ -53,6 +54,12 @@ export const proofs: AccountProofs = {
     authKeyFor: async (password) => authKeyOf(password)
 };
 
+interface StoredIdentity {
+    publicKey: string;
+    wrapped: string;
+    recoveryWrapped: string | null;
+}
+
 interface StoredKey {
     kid: number;
     state: 'current' | 'retiring';
@@ -86,6 +93,8 @@ export interface FakeAccount {
     reAuthInterval: number | null;
     unlocked: boolean;
     keys: StoredKey[];
+    /** La paire de clés du compte, `null` sans chiffrement par mot de passe ou pour un compte chiffré avant elle. */
+    identity: StoredIdentity | null;
     cells: FakeCell[];
     /** Ce que la socket a reçu, dans l'ordre. */
     sent: [string, unknown][];
@@ -106,6 +115,16 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
             throw refusal('conflict');
         }
     };
+    /** Le geste porte la paire de clés si le compte en a une à couvrir, et seulement alors. */
+    const coversIdentity = (expected: boolean, sent: unknown): void => {
+        if (expected !== (sent !== undefined)) throw refusal('conflict');
+    };
+    const myIdentity = (): AccountIdentity | null =>
+        account.identity && {
+            publicKey: account.identity.publicKey,
+            wrapped: account.identity.wrapped,
+            recoveryCopy: account.identity.recoveryWrapped !== null
+        };
     const stored = async (secret: string, salt: string): Promise<Stored> => ({
         salt,
         sessionKey: (await derive(secret, kdfOf(salt))).sessionKey
@@ -188,12 +207,19 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
             kdfSalt: string;
             sessionKey: string;
             clientKey: { kid: number; wrapped: string; recoveryWrapped?: string };
+            identity: { publicKey: string; wrapped: string; recoveryWrapped?: string };
             recovery?: { salt: string; sessionKey: string };
         }) => {
             accountProven(input.proof);
             if (account.wrap !== null) throw refusal('conflict');
-            if (Boolean(input.recovery) !== Boolean(input.clientKey.recoveryWrapped)) throw refusal('validation');
+            if (
+                Boolean(input.recovery) !== Boolean(input.clientKey.recoveryWrapped) ||
+                Boolean(input.recovery) !== Boolean(input.identity.recoveryWrapped)
+            ) {
+                throw refusal('validation');
+            }
             add(input.clientKey);
+            account.identity = { ...input.identity, recoveryWrapped: input.identity.recoveryWrapped ?? null };
             account.wrap = { salt: input.kdfSalt, sessionKey: input.sessionKey };
             account.recovery = input.recovery ?? null;
             account.unlocked = true;
@@ -210,24 +236,35 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
             }
             account.wrap = null;
             account.recovery = null;
+            account.identity = null;
             return { status: status() };
         },
         'secrecy.regenerateRecovery': (input: {
             sessionKey: string;
             recovery: { salt: string; sessionKey: string };
             clientKeys: { kid: number; recoveryWrapped: string }[];
+            identity?: { recoveryWrapped: string };
         }) => {
             if (account.wrap === null) throw refusal('conflict');
             proven(input.sessionKey);
             covers(wrappedKeys(), input.clientKeys);
+            coversIdentity(account.identity !== null, input.identity);
             for (const sent of input.clientKeys) {
                 account.keys.find((k) => k.kid === sent.kid)!.recoveryWrapped = sent.recoveryWrapped;
             }
+            if (account.identity && input.identity) account.identity.recoveryWrapped = input.identity.recoveryWrapped;
             account.recovery = input.recovery;
             account.legacyCode = null;
             return { status: status() };
         },
         'clientKeys.mine': () => mine(),
+        'identity.mine': () => ({ userId, identity: myIdentity() }),
+        'identity.create': (input: { publicKey: string; wrapped: string; recoveryWrapped?: string }) => {
+            if (account.wrap === null || account.identity) throw refusal('conflict');
+            if (!account.unlocked) throw refusal('locked');
+            account.identity = { ...input, recoveryWrapped: input.recoveryWrapped ?? null };
+            return { identity: myIdentity() };
+        },
         'clientKeys.pending': () => ({
             legacy: account.cells.filter((c) => c.legacy !== null).length,
             stale: account.cells.filter(stale).length
@@ -287,6 +324,7 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
         reAuthInterval: null,
         unlocked: false,
         keys: [],
+        identity: null,
         cells: [],
         sent: [],
         refuseNext: new Map(),
@@ -316,9 +354,11 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
                 }
                 proven(body.sessionKey);
                 covers(wrappedKeys(), body.clientKeys);
+                coversIdentity(account.identity !== null, body.identity);
                 for (const sent of body.clientKeys) {
                     account.keys.find((k) => k.kid === sent.kid)!.wrapped = sent.wrapped;
                 }
+                if (account.identity && body.identity) account.identity.wrapped = body.identity.wrapped;
                 account.wrap = { salt: body.kdfSalt, sessionKey: body.newSessionKey };
             }
             account.password = body.newAuthKey.slice(authKeyOf('').length);
@@ -337,7 +377,11 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
                                   ? [{ kid: k.kid, recoveryWrapped: k.recoveryWrapped }]
                                   : []
                           )
-                        : []
+                        : [],
+                identity:
+                    recovery?.scheme === 'session' && account.identity?.recoveryWrapped
+                        ? { recoveryWrapped: account.identity.recoveryWrapped }
+                        : null
             };
         },
         async resetComplete(body) {
@@ -353,13 +397,15 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
                 if (!proof) throw refusal('auth_invalid');
                 const recoverable = wrappedKeys().filter((k) => k.recoveryWrapped !== null);
                 covers(recoverable, body.clientKeys ?? []);
+                coversIdentity(Boolean(account.identity?.recoveryWrapped), body.identity);
                 for (const sent of body.clientKeys ?? []) {
                     const key = account.keys.find((k) => k.kid === sent.kid)!;
                     key.wrapped = sent.wrapped;
                     key.recoveryWrapped = sent.recoveryWrapped;
                 }
-                // Une clé sans copie sous le code n'a plus rien qui l'ouvre.
+                // Une clé sans copie sous le code n'a plus rien qui l'ouvre, la paire de clés non plus.
                 account.keys = account.keys.filter((k) => k.wrapped === null || k.recoveryWrapped !== null);
+                account.identity = account.identity && body.identity ? { ...account.identity, ...body.identity } : null;
                 account.wrap = { salt: body.kdfSalt, sessionKey: body.sessionKey };
                 account.recovery = body.newRecovery;
                 account.legacyCode = null;

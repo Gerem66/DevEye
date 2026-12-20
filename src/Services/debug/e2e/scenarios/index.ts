@@ -2,6 +2,7 @@ import { accountLifecycle } from './account';
 import { clientTier, clientTierMixed, clientTierPages } from './clientTier';
 import { deviceKey } from './deviceKey';
 import { filesChannel } from './filesChannel';
+import { identityKey } from './identityKey';
 import { legacyAccount } from './legacyAccount';
 import { loginEmail } from './loginEmail';
 import { logsChannel } from './logsChannel';
@@ -21,6 +22,7 @@ export const CORE_SCENARIOS = [
     clientTier,
     clientTierMixed,
     clientTierPages,
+    identityKey,
     deviceKey,
     terminalChannel,
     filesChannel,

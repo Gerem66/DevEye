@@ -4,9 +4,12 @@ import { describe, it } from 'node:test';
 import type { UserSecretKeyRow } from '@deveye/types';
 import {
     newClientKey,
+    newIdentity,
     openClientKey,
+    openIdentity,
     openSealed,
     passwordCopyFromRecovery,
+    rewrapIdentity,
     rewrapRecoveryCopy,
     seal,
     type AesKey,
@@ -17,6 +20,8 @@ import argon2 from 'argon2';
 
 import { verifyPassword } from '@/auth/argon';
 import type { UserClientKeyRow } from '@/db/repos/clientKeys';
+import { memoryIdentityKeys } from '@/db/repos/identityKeys.fake';
+import type { UserIdentityKeyRow } from '@/db/repos/identityKeys';
 import type { PasswordResetRow } from '@/db/repos/passwordResets';
 import type { WrapState } from '@/db/repos/userSecretKeys';
 import { deviceCrypto, deviceKeys, freshKdf } from '@/Services/debug/e2e/device';
@@ -118,11 +123,14 @@ function harness(options: {
     users: FakeUser[];
     keyRows?: UserSecretKeyRow[];
     clientKeys?: UserClientKeyRow[];
+    identities?: UserIdentityKeyRow[];
     smtp?: boolean;
 }) {
     const users = options.users;
     const keyRows = new Map((options.keyRows ?? []).map((r) => [r.user_id, r]));
     const clientKeys: UserClientKeyRow[] = [...(options.clientKeys ?? [])];
+    const identities = memoryIdentityKeys();
+    identities.rows.push(...(options.identities ?? []));
     const resets: PasswordResetRow[] = [];
     const sent: MailMessage[] = [];
     const warnings: { url?: string }[] = [];
@@ -158,6 +166,7 @@ function harness(options: {
                 if (row) Object.assign(row, { state: 'lost', wrapped: null, recovery_wrapped: null, escrow: null });
             }
         },
+        userIdentityKeys: identities.userIdentityKeys,
         passwordResets: {
             replace: async (userId: number, tokenHash: string, expiresAt: number) => {
                 const at = resets.findIndex((r) => r.user_id === userId);
@@ -187,6 +196,7 @@ function harness(options: {
                 users: users.map((u) => ({ ...u })),
                 keyRows: new Map(keyRows),
                 clientKeys: clientKeys.map((k) => ({ ...k })),
+                identities: identities.rows.map((r) => ({ ...r })),
                 resets: [...resets]
             };
             try {
@@ -196,6 +206,7 @@ function harness(options: {
                 keyRows.clear();
                 for (const [id, row] of before.keyRows) keyRows.set(id, row);
                 clientKeys.splice(0, clientKeys.length, ...before.clientKeys);
+                identities.rows.splice(0, identities.rows.length, ...before.identities);
                 resets.splice(0, resets.length, ...before.resets);
                 throw e;
             }
@@ -221,6 +232,7 @@ function harness(options: {
         users,
         keyRows,
         clientKeys,
+        identities: identities.rows,
         resets,
         sent,
         warnings,
@@ -255,11 +267,19 @@ describe('la réinitialisation du mot de passe', () => {
             recoveryRequired: false,
             recovery: null,
             userId: 1,
-            clientKeys: []
+            clientKeys: [],
+            identity: null
         });
 
         const done = await h.service.complete({ token, authKey: NEW_AUTH_KEY });
-        assert.deepEqual(done, { ok: true, userId: 1, username: 'compte1', byRecoveryCode: false, lostClientKeys: 0 });
+        assert.deepEqual(done, {
+            ok: true,
+            userId: 1,
+            username: 'compte1',
+            byRecoveryCode: false,
+            lostClientKeys: 0,
+            lostIdentity: false
+        });
         assert.ok(await verifyPassword(h.users[0].password_hash, NEW_AUTH_KEY));
         assert.equal(h.users[0].auth_scheme, 'key', 'un compte d’avant quitte son schéma');
         assert.equal(await h.service.open(token), null);
@@ -340,7 +360,8 @@ describe('la réinitialisation du mot de passe', () => {
             recoveryRequired: true,
             recovery: { scheme: 'session', ...device.recoveryKdf },
             userId: 2,
-            clientKeys: [{ kid: 1, recoveryWrapped: saved.recoveryWrapped }]
+            clientKeys: [{ kid: 1, recoveryWrapped: saved.recoveryWrapped }],
+            identity: null
         });
     });
 
@@ -367,7 +388,14 @@ describe('la réinitialisation du mot de passe', () => {
         const sent = await recoveredBy(2, device, saved.recoveryWrapped ?? '');
 
         const done = await h.service.complete({ token, ...sent.input });
-        assert.deepEqual(done, { ok: true, userId: 2, username: 'compte2', byRecoveryCode: true, lostClientKeys: 1 });
+        assert.deepEqual(done, {
+            ok: true,
+            userId: 2,
+            username: 'compte2',
+            byRecoveryCode: true,
+            lostClientKeys: 1,
+            lostIdentity: false
+        });
         assert.ok(await verifyPassword(h.users[0].password_hash, NEW_AUTH_KEY));
         assert.equal(await h.service.open(token), null);
 
@@ -436,9 +464,11 @@ describe('la réinitialisation du mot de passe', () => {
             recovery_version: 2
         };
         const orphan = await newClientKey(deviceCrypto, { userId: 6, kid: 1 }, device.password.kek);
+        const pair = await newIdentity(deviceCrypto, 6, device.password.kek);
         const h = harness({
             users: [user(6)],
             keyRows: [legacy],
+            identities: [{ user_id: 6, public_key: pair.publicKey, wrapped: pair.wrapped, recovery_wrapped: null }],
             clientKeys: [
                 {
                     id: 1,
@@ -456,6 +486,7 @@ describe('la réinitialisation du mot de passe', () => {
         const opened = await h.service.open(token);
         assert.deepEqual(opened?.recovery, { scheme: 'legacy' });
         assert.deepEqual(opened?.clientKeys, []);
+        assert.equal(opened?.identity, null);
 
         const [passwordKdf, recoveryKdf] = [freshKdf(), freshKdf()];
         const nextCode = await deviceKeys('NOUVEAUCODE23456', recoveryKdf);
@@ -478,7 +509,8 @@ describe('la réinitialisation du mot de passe', () => {
             userId: 6,
             username: 'compte6',
             byRecoveryCode: true,
-            lostClientKeys: 1
+            lostClientKeys: 1,
+            lostIdentity: true
         });
         const rewrapped = h.keyRows.get(6);
         assert.ok(rewrapped);
@@ -489,6 +521,92 @@ describe('la réinitialisation du mot de passe', () => {
             h.clientKeys.map((k) => [k.state, k.wrapped, k.recovery_wrapped]),
             [['lost', null, null]]
         );
+        // La paire de clés n'avait pas de copie non plus : l'appareil en tirera une autre.
+        assert.deepEqual(h.identities, []);
+    });
+
+    /** Le même compte, avec sa paire de clés : sous le mot de passe, et sous le code si `covered`. */
+    async function accountWithIdentity(userId: number, covered: boolean) {
+        const account = await encryptedAccount(userId);
+        const pair = await newIdentity(
+            deviceCrypto,
+            userId,
+            account.device.password.kek,
+            covered ? account.device.recovery.kek : undefined
+        );
+        account.h.identities.push({
+            user_id: userId,
+            public_key: pair.publicKey,
+            wrapped: pair.wrapped,
+            recovery_wrapped: pair.recoveryWrapped ?? null
+        });
+        return { ...account, pair };
+    }
+
+    it('rend la paire de clés qui avait sa copie sous le code, la même, sous le nouveau mot de passe et le nouveau code', async () => {
+        const { h, device, saved, pair, token } = await accountWithIdentity(7, true);
+        assert.deepEqual((await h.service.open(token))?.identity, { recoveryWrapped: pair.recoveryWrapped });
+        const sent = await recoveredBy(7, device, saved.recoveryWrapped ?? '');
+        const under = { kek: device.recovery.kek, copy: 'recovery' } as const;
+        const identity = {
+            wrapped: await rewrapIdentity(
+                deviceCrypto,
+                7,
+                under,
+                { kek: sent.next.kek, copy: 'password' },
+                pair.recoveryWrapped ?? ''
+            ),
+            recoveryWrapped: await rewrapIdentity(
+                deviceCrypto,
+                7,
+                under,
+                { kek: sent.nextCode.kek, copy: 'recovery' },
+                pair.recoveryWrapped ?? ''
+            )
+        };
+
+        // Sans elle, rien n'est écrit : le lien resservira.
+        assert.deepEqual(await h.service.complete({ token, ...sent.input }), { ok: false, reason: 'stale_keys' });
+        assert.equal(h.users[0].password_hash, 'ancien');
+        assert.equal(h.clientKeys[1].state, 'current');
+
+        const done = await h.service.complete({ token, ...sent.input, identity });
+        assert.equal(done.ok && !done.lostIdentity, true);
+        assert.deepEqual(h.identities, [
+            {
+                user_id: 7,
+                public_key: pair.publicKey,
+                wrapped: identity.wrapped,
+                recovery_wrapped: identity.recoveryWrapped
+            }
+        ]);
+        for (const [kek, copy, wrapped] of [
+            [sent.next.kek, 'password', identity.wrapped],
+            [sent.nextCode.kek, 'recovery', identity.recoveryWrapped]
+        ] as const) {
+            const opened = await openIdentity(deviceCrypto, 7, { kek, copy }, { publicKey: pair.publicKey, wrapped });
+            assert.equal(Buffer.from(opened.publicKey).toString('base64url'), pair.publicKey);
+        }
+    });
+
+    it('retire la paire de clés que le code ne couvrait pas, et refuse qu’on en envoie une', async () => {
+        const { h, device, saved, pair, token } = await accountWithIdentity(8, false);
+        assert.equal((await h.service.open(token))?.identity, null);
+        const sent = await recoveredBy(8, device, saved.recoveryWrapped ?? '');
+
+        assert.deepEqual(
+            await h.service.complete({
+                token,
+                ...sent.input,
+                identity: { wrapped: pair.wrapped, recoveryWrapped: pair.wrapped }
+            }),
+            { ok: false, reason: 'stale_keys' }
+        );
+        assert.equal(h.identities.length, 1);
+
+        const done = await h.service.complete({ token, ...sent.input });
+        assert.equal(done.ok && done.lostIdentity, true);
+        assert.deepEqual(h.identities, []);
     });
 
     it('prévient un compte chiffré sans code qu’il ne peut pas être réinitialisé', async () => {
