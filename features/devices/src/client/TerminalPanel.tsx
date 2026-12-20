@@ -11,6 +11,7 @@ import {
     FeatureSettingsButton,
     openAgentChannel,
     useDeviceKey,
+    WsError,
     type AgentChannel,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
@@ -157,7 +158,10 @@ export function TerminalPanel({ deviceId, onClose }: { deviceId: string; onClose
                     if (term.cols !== size.cols || term.rows !== size.rows) pushResize();
                 },
                 (e: unknown) => {
-                    if (!disposed) setFailure(errorNote(e, 'La session n’a pas pu s’ouvrir.'));
+                    if (disposed) return;
+                    // Le refus qui revient jusqu'ici est celui d'une invite du code refermée.
+                    if (e instanceof WsError && e.code === 'stepup_required') onCloseRef.current?.();
+                    else setFailure(errorNote(e, 'La session n’a pas pu s’ouvrir.'));
                 }
             );
         });
