@@ -30,7 +30,7 @@ import {
     type ExportCell
 } from '@/Services/clientTier';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
-import { clientCellExportPath, moduleClientCells } from '../_sdk/register';
+import { clientCellExportPath, exportedClientCells, moduleClientCells } from '../_sdk/register';
 
 /**
  * Les clés du navigateur : ce que l'appareil du compte tire, emballe et garde
@@ -235,7 +235,7 @@ export const clientKeysExportFeature: FeatureDefinition<
     handler: async (ctx, input) => {
         const page = await unheldPage(
             ctx.db.queryable,
-            moduleClientCells(),
+            exportedClientCells(),
             ctx.workspaceId,
             await tierOf(ctx),
             input.after

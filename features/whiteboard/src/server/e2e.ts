@@ -4,6 +4,7 @@ import type { FeatureE2eEntry, SdkE2eContext } from '@deveye/types/sdk/server';
 
 import type { BoardSummary, SceneElement } from '../contracts/domain';
 import { openScene, whiteboard } from './_shared';
+import { sealedScenario } from './e2eSealed';
 import type { WhiteboardRepo } from './repo';
 
 type Ctx = SdkE2eContext<WhiteboardRepo>;
@@ -88,8 +89,9 @@ async function storedElements(ctx: Ctx, boardId: number): Promise<SceneElement[]
 /**
  * Un tableau de bout en bout : création, image, aperçu, chiffrement au repos et
  * suppression ; une séance à deux onglets ; le partage, la copie et le
- * déplacement vers un autre espace ; puis la liaison à un projet, dans un
- * espace d'essai que sa suppression emporte avec le projet.
+ * déplacement vers un autre espace ; la liaison à un projet, dans un espace
+ * d'essai que sa suppression emporte avec le projet ; puis un tableau chiffré
+ * de bout en bout (`e2eSealed.ts`).
  */
 export const whiteboardE2e: FeatureE2eEntry<WhiteboardRepo> = {
     scenarios: [
@@ -527,6 +529,7 @@ export const whiteboardE2e: FeatureE2eEntry<WhiteboardRepo> = {
                     }
                 }
             ]
-        }
+        },
+        sealedScenario
     ]
 };

@@ -59,7 +59,7 @@ import {
 } from '@/Services/memberKeys';
 import { hasLiveDek } from '@/Services/SecureStore';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
-import { moduleClientCells } from '../_sdk/register';
+import { exportedClientCells, moduleClientCells } from '../_sdk/register';
 import { exportedCells } from '../clientKeys';
 import { assertShared } from '../workspace/members';
 
@@ -721,7 +721,7 @@ export const memberKeysExportFeature: FeatureDefinition<
             const resumed = from?.workspaceId === workspace.id && from.feature === feature;
             const page = await unheldPage(
                 ctx.db.queryable,
-                cellsOf(feature),
+                exportedClientCells().filter((cell) => cell.feature === feature),
                 workspace.id,
                 await featureTierKeysOf(ctx.db, ctx.crypt, scope, feature),
                 resumed ? (from.after ?? undefined) : undefined

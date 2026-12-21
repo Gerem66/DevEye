@@ -1,9 +1,17 @@
 import { createHash } from 'node:crypto';
 
+import { ITEM_SEAL_BYTES } from '@deveye/types/crypto';
 import { MODERATION_PROVIDER, type ModerationProvider } from '@deveye/types/sdk';
 import { FeatureError, openSealedStream, sealStream, type SdkProviders } from '@deveye/types/sdk/server';
 
-import { FILE_MAX_BYTES, FILES_BATCH_CHARS, type BoardFile, type WhiteboardFileMime } from '../contracts/domain';
+import {
+    FILE_MAX_BYTES,
+    FILES_BATCH_CHARS,
+    SEALED_FILE_MAX_BYTES,
+    type BoardFile,
+    type SealedFile,
+    type WhiteboardFileMime
+} from '../contracts/domain';
 import { newObjectKey, now, whiteboard } from './_shared';
 import type { BoardRow, FileRow, WhiteboardRepo } from './repo';
 
@@ -33,6 +41,22 @@ export function decodeDataUrl(dataURL: string, mime: WhiteboardFileMime): Buffer
     }
     const bytes = Buffer.from(b64, 'base64');
     if (bytes.length === 0 || bytes.length > FILE_MAX_BYTES) {
+        throw new FeatureError('validation', 'Image trop lourde : 4 Mo au plus.');
+    }
+    return bytes;
+}
+
+/** Ce que la colonne `mime` porte pour l'image d'un tableau scellé : son type est dans ce que le navigateur a scellé. */
+export const SEALED_MIME = 'sealed';
+
+/** Les octets qu'un navigateur a scellés, strictement décodés. Le serveur n'en lit que la taille. */
+export function decodeSealed(base64: string): Buffer {
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64) || base64.length % 4 !== 0) {
+        throw new FeatureError('validation', 'Image illisible.');
+    }
+    const bytes = Buffer.from(base64, 'base64');
+    if (bytes.length <= ITEM_SEAL_BYTES) throw new FeatureError('validation', 'Image illisible.');
+    if (bytes.length > SEALED_FILE_MAX_BYTES) {
         throw new FeatureError('validation', 'Image trop lourde : 4 Mo au plus.');
     }
     return bytes;
@@ -86,15 +110,35 @@ export async function copyObject(from: string): Promise<string> {
     return to;
 }
 
+type ClearImage = { mime: WhiteboardFileMime; dataURL: string; title: string };
+
 export interface FileAddInput {
     repo: WhiteboardRepo;
     providers: SdkProviders;
     board: BoardRow;
-    title: string;
     userId: number;
     fileId: string;
-    mime: WhiteboardFileMime;
-    dataURL: string;
+    /** `title` : le contexte que la modération reçoit. `sealed` : ce que le navigateur a scellé, en base64. */
+    image: ClearImage | { sealed: string };
+}
+
+/** Lève quand la modération, si elle est installée, refuse l'image. */
+async function moderate(input: FileAddInput, image: ClearImage, bytes: Buffer): Promise<void> {
+    const moderation = input.providers.get<ModerationProvider>(MODERATION_PROVIDER);
+    if (!moderation) return;
+    const hit = await moderation.check({
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        name: `${input.fileId}.${EXTENSION[image.mime]}`,
+        exposure: 'private',
+        origin: {
+            feature: 'whiteboard',
+            workspaceId: input.board.workspace_id,
+            userId: input.userId,
+            context: image.title
+        },
+        size: bytes.length
+    });
+    if (hit) throw new FeatureError('forbidden', `Image refusée : ${hit.label}.`);
 }
 
 /**
@@ -102,9 +146,20 @@ export interface FileAddInput {
  * d'origine du tableau, soumise à la modération si elle est installée, puis
  * scellée dans le magasin. La ligne précède l'objet : un objet sans ligne serait
  * invisible au quota jusqu'au balayage.
+ *
+ * Celle d'un tableau scellé arrive déjà scellée par le navigateur : ni son
+ * format ni son contenu ne se vérifient, et la modération ne la voit pas.
  */
 export async function addFile(input: FileAddInput): Promise<{ created: boolean }> {
-    const { repo, board } = input;
+    const { repo, board, image } = input;
+    if ('sealed' in image !== (board.board_key !== null)) {
+        throw new FeatureError(
+            'validation',
+            board.board_key !== null
+                ? 'Ce tableau est chiffré de bout en bout : ses images arrivent scellées par le navigateur.'
+                : 'Ce tableau n’est pas chiffré de bout en bout : il ne reçoit pas d’image scellée.'
+        );
+    }
     const existing = await repo.files.find(board.id, input.fileId);
     if (existing !== null) {
         if (existing.orphaned_at !== null) await repo.files.reconcileOrphans(board.id, [input.fileId], now());
@@ -114,29 +169,16 @@ export async function addFile(input: FileAddInput): Promise<{ created: boolean }
     const runtime = whiteboard();
     if ((await runtime.storageProblem()) !== null) throw new FeatureError('conflict', STORAGE_REFUSAL);
 
-    const bytes = decodeDataUrl(input.dataURL, input.mime);
-    if (!looksLike(bytes, input.mime)) throw new FeatureError('validation', 'Ce fichier n’est pas l’image annoncée.');
+    const bytes = 'sealed' in image ? decodeSealed(image.sealed) : decodeDataUrl(image.dataURL, image.mime);
+    if (!('sealed' in image) && !looksLike(bytes, image.mime)) {
+        throw new FeatureError('validation', 'Ce fichier n’est pas l’image annoncée.');
+    }
 
     await runtime
         .quotaFor(board.workspace_id)
         .assert('storage', async (owned) => (await repo.boards.storedBytesIn(owned)) + bytes.length);
 
-    const moderation = input.providers.get<ModerationProvider>(MODERATION_PROVIDER);
-    if (moderation) {
-        const hit = await moderation.check({
-            sha256: createHash('sha256').update(bytes).digest('hex'),
-            name: `${input.fileId}.${EXTENSION[input.mime]}`,
-            exposure: 'private',
-            origin: {
-                feature: 'whiteboard',
-                workspaceId: board.workspace_id,
-                userId: input.userId,
-                context: input.title
-            },
-            size: bytes.length
-        });
-        if (hit) throw new FeatureError('forbidden', `Image refusée : ${hit.label}.`);
-    }
+    if (!('sealed' in image)) await moderate(input, image, bytes);
 
     const objectKey = newObjectKey();
     let rowId: number;
@@ -144,7 +186,7 @@ export async function addFile(input: FileAddInput): Promise<{ created: boolean }
         rowId = await repo.files.insert({
             boardId: board.id,
             fileId: input.fileId,
-            mime: input.mime,
+            mime: 'sealed' in image ? SEALED_MIME : image.mime,
             bytes: bytes.length,
             objectKey,
             at: now()
@@ -163,13 +205,17 @@ export async function addFile(input: FileAddInput): Promise<{ created: boolean }
     return { created: true };
 }
 
-/** Des images d'un tableau, dans le budget d'une réponse ; au moins une quoi qu'il arrive. */
+/**
+ * Des images d'un tableau, dans le budget d'une réponse ; au moins une quoi
+ * qu'il arrive. Celles d'un tableau scellé sortent comme elles sont entrées.
+ */
 export async function readFiles(
     rows: readonly FileRow[],
     wanted: readonly string[]
-): Promise<{ files: BoardFile[]; missing: string[]; more: string[] }> {
+): Promise<{ files: BoardFile[]; sealed: SealedFile[]; missing: string[]; more: string[] }> {
     const byId = new Map(rows.map((row) => [row.file_id, row]));
     const files: BoardFile[] = [];
+    const sealed: SealedFile[] = [];
     const missing: string[] = [];
     const more: string[] = [];
     let chars = 0;
@@ -179,12 +225,18 @@ export async function readFiles(
             missing.push(fileId);
             continue;
         }
-        if (files.length > 0 && chars >= FILES_BATCH_CHARS) {
+        if (files.length + sealed.length > 0 && chars >= FILES_BATCH_CHARS) {
             more.push(fileId);
             continue;
         }
         try {
             const bytes = await readFileBytes(row.object_key);
+            if (row.mime === SEALED_MIME) {
+                const data = bytes.toString('base64');
+                chars += data.length;
+                sealed.push({ id: row.file_id, data, created: Number(row.created) * 1000 });
+                continue;
+            }
             const dataURL = `data:${row.mime};base64,${bytes.toString('base64')}`;
             chars += dataURL.length;
             files.push({
@@ -197,5 +249,5 @@ export async function readFiles(
             missing.push(fileId);
         }
     }
-    return { files, missing, more };
+    return { files, sealed, missing, more };
 }

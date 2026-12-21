@@ -4,6 +4,7 @@ import {
     appearanceSchema,
     boardFileSchema,
     boardIdSchema,
+    boardSealSchema,
     boardSummarySchema,
     clientIdSchema,
     fileIdSchema,
@@ -14,6 +15,11 @@ import {
     PUSH_MAX_ELEMENTS,
     SCENE_MAX_ELEMENTS,
     sceneElementSchema,
+    SEALED_FILE_MAX_BYTES,
+    sealedFileSchema,
+    sealedPreviewSchema,
+    sealedTitleSchema,
+    storedBoardSealSchema,
     whiteboardUsageSchema,
     WHITEBOARD_TITLE_MAX
 } from './domain';
@@ -24,7 +30,12 @@ const title = z.string().trim().max(WHITEBOARD_TITLE_MAX);
 export const whiteboardList = {
     command: 'whiteboard.list' as const,
     input: z.object({}),
-    output: z.object({ boards: z.array(boardSummarySchema), usage: whiteboardUsageSchema })
+    output: z.object({
+        boards: z.array(boardSummarySchema),
+        usage: whiteboardUsageSchema,
+        /** Un tableau scellé peut naître ici : un espace personnel, sur un serveur qui ne les interdit pas. */
+        sealable: z.boolean()
+    })
 };
 
 export const whiteboardCount = {
@@ -36,6 +47,8 @@ export const whiteboardCount = {
 /**
  * Un tableau neuf, vide ou importé d'un `.excalidraw`. `filesBytes` annonce les
  * images qui suivront (`fileAdd`), pour refuser l'import avant le premier envoi.
+ * Avec `sealed`, le tableau naît scellé et le reste : `title` est vide, et les
+ * éléments sont des enveloppes.
  */
 export const whiteboardAdd = {
     command: 'whiteboard.add' as const,
@@ -43,14 +56,16 @@ export const whiteboardAdd = {
         title,
         elements: z.array(sceneElementSchema).max(SCENE_MAX_ELEMENTS).optional(),
         filesBytes: z.number().int().nonnegative().optional(),
-        appearance: appearanceSchema.optional()
+        appearance: appearanceSchema.optional(),
+        sealed: boardSealSchema.optional()
     }),
     output: z.object({ board: boardSummarySchema })
 };
 
+/** Sur un tableau scellé, `title` est vide et `sealedTitle` porte le titre. */
 export const whiteboardRename = {
     command: 'whiteboard.rename' as const,
-    input: z.object({ boardId: boardIdSchema, title }),
+    input: z.object({ boardId: boardIdSchema, title, sealedTitle: sealedTitleSchema.optional() }),
     output: z.object({ board: boardSummarySchema })
 };
 
@@ -67,12 +82,17 @@ export const whiteboardRemove = {
     output: z.object({ boardId: boardIdSchema })
 };
 
+/** `sealed` : les aperçus des tableaux scellés, que le navigateur ouvre. */
 export const whiteboardPreviews = {
     command: 'whiteboard.previews' as const,
     input: z.object({ boardIds: z.array(boardIdSchema).max(50) }),
-    output: z.object({ previews: z.array(z.object({ boardId: boardIdSchema, dataURL: z.string() })) })
+    output: z.object({
+        previews: z.array(z.object({ boardId: boardIdSchema, dataURL: z.string() })),
+        sealed: z.array(z.object({ boardId: boardIdSchema, preview: z.string() }))
+    })
 };
 
+/** `dataURL` pour un tableau ordinaire, `sealed` pour un tableau scellé : l'un ou l'autre. */
 export const whiteboardSetPreview = {
     command: 'whiteboard.setPreview' as const,
     input: z.object({
@@ -81,6 +101,8 @@ export const whiteboardSetPreview = {
             .string()
             .max(PREVIEW_MAX_CHARS)
             .regex(/^data:image\/(png|webp);base64,[A-Za-z0-9+/]+=*$/)
+            .optional(),
+        sealed: sealedPreviewSchema.optional()
     }),
     output: z.object({ boardId: boardIdSchema })
 };
@@ -92,27 +114,37 @@ export const whiteboardSetAppearance = {
     output: z.object({ boardId: boardIdSchema })
 };
 
-/** Idempotent : une image déjà là répond `created: false`. */
+/**
+ * Idempotent : une image déjà là répond `created: false`. `mimeType` et
+ * `dataURL` pour un tableau ordinaire ; `sealed` pour un tableau scellé, les
+ * octets scellés par le navigateur, en base64.
+ */
 export const whiteboardFileAdd = {
     command: 'whiteboard.fileAdd' as const,
     input: z.object({
         boardId: boardIdSchema,
         fileId: fileIdSchema,
-        mimeType: fileMimeSchema,
-        dataURL: z.string()
+        mimeType: fileMimeSchema.optional(),
+        dataURL: z.string().optional(),
+        sealed: z
+            .string()
+            .max(Math.ceil(SEALED_FILE_MAX_BYTES / 3) * 4)
+            .optional()
     }),
     output: z.object({ fileId: fileIdSchema, created: z.boolean() })
 };
 
 /**
  * Des images par leur id. Au-delà du budget d'une réponse, le reste est dans
- * `more`, à redemander ; `missing` n'existe pas (ou plus) sur ce tableau.
+ * `more`, à redemander ; `missing` n'existe pas (ou plus) sur ce tableau. Celles
+ * d'un tableau scellé sont dans `sealed`.
  */
 export const whiteboardFiles = {
     command: 'whiteboard.files' as const,
     input: z.object({ boardId: boardIdSchema, fileIds: z.array(fileIdSchema).max(500) }),
     output: z.object({
         files: z.array(boardFileSchema),
+        sealed: z.array(sealedFileSchema),
         missing: z.array(fileIdSchema),
         more: z.array(fileIdSchema)
     })
@@ -134,8 +166,14 @@ export const whiteboardJoin = {
         appearance: appearanceSchema,
         /** L'offre du propriétaire est pleine : seules les poussées qui n'agrandissent pas passent. */
         overQuota: z.boolean(),
-        /** Le canal où DevEye fait circuler les curseurs de ce tableau ; `null` hors socket. */
-        channel: z.string().nullable()
+        /**
+         * Le canal où DevEye fait circuler les curseurs de ce tableau ; `null`
+         * hors socket, et sur un tableau scellé : la trace d'un curseur est le
+         * trait qu'il dessine.
+         */
+        channel: z.string().nullable(),
+        /** Un tableau scellé : `title` est vide, et les éléments sont des enveloppes. */
+        sealed: storedBoardSealSchema.nullable()
     })
 };
 

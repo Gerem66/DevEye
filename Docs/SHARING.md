@@ -36,11 +36,11 @@ c'est une impossibilité mécanique.
 Le registre (`src/domain/featureRegistry.ts` de `@deveye/types`) et le manifest
 de chaque module portent la règle dans `shareTier` :
 
-|                                                                                                                                                               | Partageable                                                                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `'open'` : Uptime, Bases de données, Déploiements, Git, Audience, Sauvegardes, Appareils, Serveur mail, Hébergement                                           | oui, sans condition                                                                                        |
-| `'perItem'` : Notes, Mail, Projets                                                                                                                            | selon la ligne : note ordinaire oui, note privée non ; compte mail ou projet « open » oui, « guarded » non |
-| `'never'` : Mots de passe, CloudSync, Météo, Finances, Sentinelle, Veille CVE, Convertisseur, PDF, Facturation, Audit, Rendez-vous, Jeu de la vie, Abonnement | non                                                                                                        |
+|                                                                                                                                                               | Partageable                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `'open'` : Uptime, Bases de données, Déploiements, Git, Audience, Sauvegardes, Appareils, Serveur mail, Hébergement                                           | oui, sans condition                                                                                                                                                     |
+| `'perItem'` : Notes, Mail, Projets, Tableau blanc                                                                                                             | selon la ligne : note ordinaire oui, note privée non ; compte mail ou projet « open » oui, « guarded » non ; tableau ordinaire oui, tableau chiffré de bout en bout non |
+| `'never'` : Mots de passe, CloudSync, Météo, Finances, Sentinelle, Veille CVE, Convertisseur, PDF, Facturation, Audit, Rendez-vous, Jeu de la vie, Abonnement | non                                                                                                                                                                     |
 
 Deux `never` méritent leur justification :
 
@@ -61,9 +61,9 @@ sans offrir `items` (`src/features/_sdk/register.ts`). `isShareWired`
 la raison pour laquelle les cases d'un élément sont inertes.
 
 Toute fonctionnalité dont le `shareTier` n'est pas `'never'` est branchée :
-l'étage `'open'` et les trois `'perItem'`, avec le test de palier ligne à
-ligne. `items.shareable` refuse à l'entrée la note privée, le compte gardé ou
-le projet confidentiel. Pour Notes et Mail, la bascule chez soi vers le palier
+l'étage `'open'` et les quatre `'perItem'`, avec le test de palier ligne à
+ligne. `items.shareable` refuse à l'entrée la note privée, le compte gardé, le
+projet confidentiel ou le tableau chiffré de bout en bout. Pour Notes et Mail, la bascule chez soi vers le palier
 de session, ou vers l'étage navigateur pour une note, appelle
 `ctx.items.forget`, de sorte qu'aucune projection ne survit à un élément devenu
 illisible ailleurs ; l'étage d'un projet, lui, se choisit à sa création et ne
@@ -520,7 +520,9 @@ instance il s'enrôle en plus, par une instance nommée de son agent
 ([FEDERATION.md](./FEDERATION.md) §6). **Pas
 Hébergement** (§9). Le Tableau blanc copie ses images objet par objet, bornées
 à 256 Mo : vers une autre instance, où ses objets n'existent pas, la copie d'un
-tableau illustré est refusée et renvoie vers l'export `.excalidraw`.
+tableau illustré est refusée et renvoie vers l'export `.excalidraw`. Un tableau
+chiffré de bout en bout ne se copie ni ne se déplace : le serveur ne peut pas
+le relire.
 
 Ce que la copie n'emporte jamais : projections, permissions par rôle, route
 d'alertes, liaisons de projets. Une copie arrive nue, comme un élément déplacé,

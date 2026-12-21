@@ -1281,7 +1281,9 @@ doit donc pouvoir les lire, et ils ne passent pas par l'étage de session.
 ## Tableau blanc : l'étage ouvert, et les images sous la clé du module
 
 Un tableau se dessine à plusieurs : le serveur fusionne les éléments reçus et
-écrit la scène sans session, donc à l'étage ouvert (`shareTier: 'open'`).
+écrit la scène sans session, donc à l'étage ouvert. Un tableau peut aussi
+naître scellé par le navigateur (`shareTier: 'perItem'`, voir
+[Un tableau scellé](#un-tableau-scellé--une-clé-par-tableau-à-létage-navigateur)).
 
 - Le titre, la scène (compressée avant scellement) et l'aperçu sont scellés à
   l'étage ouvert de l'espace d'origine du tableau, même quand on le dessine
@@ -1308,6 +1310,62 @@ Un tableau se dessine à plusieurs : le serveur fusionne les éléments reçus e
   dans le canal du tableau, après les mêmes vérifications ; le hub les en sort
   quand elles quittent l'espace de leur siège ou perdent la lecture de la
   feature (`Docs/LIVE.md`).
+
+### Un tableau scellé : une clé par tableau, à l'étage navigateur
+
+Un tableau créé scellé le reste (`features/whiteboard/src/server/handlers.ts`,
+`src/contracts/domain.ts`). Le navigateur tire pour lui une clé AES-256 et la
+range en **une cellule de l'étage navigateur** (`ft_whiteboard_boards.board_key`,
+déclarée dans `clientTier`). Tout ce qui dit le dessin est scellé sous cette
+clé, hors de toute colonne déclarée : le titre, chaque élément, l'aperçu, les
+octets de chaque image (`@deveye/types/crypto`, `newItemKey` et `openItemKey`,
+blobs `I1.<…>`).
+
+- **Pourquoi une clé par tableau.** Une scène est un seul blob et les images
+  vivent au magasin d'objets : l'hôte ne saurait pas les resceller une à une
+  quand une clé de l'étage est retirée ([L'étage navigateur](#létage-navigateur)).
+  Il rescelle la cellule de la clé du tableau, comme toute cellule, et le
+  tableau la suit en entier. Deux tableaux n'ont jamais la même clé : un
+  élément ou une image recopiés dans un autre ne s'y ouvrent pas.
+- **Ce qui lie une partie à sa place.** Chaque blob est authentifié avec ce
+  qu'il porte (`title`, `element`, `preview`, `file`), et une image avec son
+  identifiant : mise à la place d'une autre, elle ne s'ouvre pas. Un élément
+  porte son identifiant et sa version dans le clair scellé, que le navigateur
+  confronte à ceux de l'enveloppe.
+- **Ce que le serveur fusionne.** Une enveloppe par élément : `id`, `type:
+'sealed'`, `version`, `versionNonce`, `isDeleted`, `index`, `updated`, un
+  `fileId` tiré au sort par le navigateur pour une image, et le blob. Le
+  schéma est strict : aucun autre champ en clair ne passe. Un tableau scellé
+  refuse tout élément, titre, aperçu ou image en clair ; un tableau ordinaire
+  refuse toute enveloppe.
+- **Ce qu'il range.** Les blobs du navigateur sous ses propres couches, comme
+  pour un tableau ordinaire : l'étage ouvert pour la ligne, la clé du module
+  pour les images. Une rotation de la clé serveur ou de celle d'un espace ne
+  touche pas au sceau du navigateur, qui est dessous.
+- **Les images** ne sont plus vérifiées ni soumises à la modération : le
+  serveur n'en lit que la taille. Un exploitant qui ne l'accepte pas interdit
+  ces tableaux (`WHITEBOARD_SEALED_BOARDS=false`).
+- **Les curseurs** ne circulent pas : `whiteboard.join` n'assied personne au
+  canal d'un tableau scellé. Leurs positions y passeraient en clair, et
+  pendant un trait à main levée la trace du curseur est le trait.
+- **La porte.** Entrer, écrire, relire une image, changer l'aperçu ou
+  l'apparence, supprimer : tout exige une session déverrouillée (`locked`), et
+  la liste ne rend alors pas même les enveloppes. Sans cette garde, une session
+  verrouillée pourrait écraser ou détruire ce qu'elle ne voit pas.
+- **Ce qui ne se fait plus par le serveur** : projeter le tableau dans un
+  autre espace, le déplacer, le copier, le dupliquer, l'écrire dans l'export
+  des données (il y est cité, sans titre ni fichier).
+- **Qui lit.** Un tableau scellé ne naît que dans un espace personnel. Sous un
+  compte chiffré par mot de passe, le navigateur seul. Sous un compte sans
+  chiffrement par mot de passe, le serveur garde une copie de la clé de
+  l'étage et saurait donc ouvrir celle du tableau. Un compte qui désactive
+  puis réactive son chiffrement par mot de passe garde ses tableaux, mais la
+  clé de chacun a été à la portée du serveur entre-temps.
+- **Ce que le serveur voit encore** : que le tableau existe, son fond et son
+  thème, le nombre de ses éléments, leurs identifiants, versions, ordre et
+  tailles, lesquels montrent une image, la sélection et le laser de chacun,
+  qui dessine et quand. Il peut supprimer un élément, en retenir ou en rejouer
+  une version ; il ne peut ni le lire ni en forger un.
 
 ## Uptime : l'étage ouvert appliqué à une tâche de fond
 

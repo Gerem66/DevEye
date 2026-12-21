@@ -1,4 +1,5 @@
-import { userColorSchema } from '@deveye/types';
+import { sealedCellSchema, userColorSchema } from '@deveye/types';
+import { isItemSealed } from '@deveye/types/crypto';
 import { z } from 'zod';
 
 export const WHITEBOARD_TITLE_MAX = 200;
@@ -25,6 +26,38 @@ export const fileIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 export const boardIdSchema = z.number().int().positive();
 export const clientIdSchema = z.uuid();
 
+// ── Un tableau scellé ──────────────────────────────────────────────────────
+// Chiffré de bout en bout : le navigateur tire une clé pour le tableau, la
+// garde en cellule de son étage, et scelle sous elle le titre, chaque élément,
+// l'aperçu et les images. Le serveur n'en vérifie que la forme.
+
+/** Ce qu'un clair de `bytes` octets pèse une fois scellé et écrit en base64url. */
+const sealedChars = (bytes: number): number => 3 + Math.ceil(((bytes + 28) * 4) / 3);
+
+const itemSealed = (maxChars: number) =>
+    z.string().max(maxChars).refine(isItemSealed, 'Ce contenu n’est pas scellé par le navigateur');
+
+/** Le libellé de chaque partie, tel que le navigateur le passe au chiffre du tableau. */
+export const BOARD_KEY_CELL = 'boardKey';
+export const SEALED_TITLE = 'title';
+export const SEALED_ELEMENT = 'element';
+export const SEALED_PREVIEW = 'preview';
+/** Lié à l'identifiant de l'image : une image mise à la place d'une autre ne s'ouvre pas. */
+export const SEALED_FILE = 'file';
+
+export const sealedTitleSchema = itemSealed(sealedChars(WHITEBOARD_TITLE_MAX * 3));
+export const sealedPreviewSchema = itemSealed(sealedChars(PREVIEW_MAX_CHARS));
+/** L'image, son type et le sceau. */
+export const SEALED_FILE_MAX_BYTES = FILE_MAX_BYTES + 256;
+
+/** La clé du tableau, scellée par le navigateur, et son titre scellé sous elle, tels qu'il les envoie. */
+export const boardSealSchema = z.object({ key: sealedCellSchema, title: sealedTitleSchema });
+/** Les mêmes, tels que le serveur les garde. Un titre vide : son enveloppe ne s'ouvre plus. */
+export const storedBoardSealSchema = z.object({ key: z.string(), title: z.string() });
+export type BoardSeal = z.infer<typeof storedBoardSealSchema>;
+/** Ce qu'une liste en rend. Sous une session verrouillée, pas même les enveloppes : l'écran propose de déverrouiller. */
+export const listedBoardSealSchema = z.union([storedBoardSealSchema, z.object({ locked: z.literal(true) })]);
+
 /**
  * Un élément de scène tel qu'Excalidraw le produit. Seuls les champs que la
  * fusion lit sont vérifiés ; le reste traverse tel quel, scellé avec la scène.
@@ -40,6 +73,31 @@ export const sceneElementSchema = z.looseObject({
     fileId: fileIdSchema.nullable().optional()
 });
 export type SceneElement = z.infer<typeof sceneElementSchema>;
+
+export const SEALED_ELEMENT_TYPE = 'sealed';
+
+/**
+ * Ce qu'un tableau scellé garde d'un élément : ce que la fusion lit, et
+ * l'élément entier scellé par le navigateur. `fileId` y est un pseudonyme tiré
+ * par le navigateur. Stricte : aucun autre champ en clair ne passe.
+ */
+export const sealedElementSchema = z.strictObject({
+    id: z.string().min(1).max(64),
+    type: z.literal(SEALED_ELEMENT_TYPE),
+    version: z.number().int().min(1),
+    versionNonce: z.number().int(),
+    isDeleted: z.boolean(),
+    index: z.string().max(256).nullable().optional(),
+    updated: z.number(),
+    fileId: fileIdSchema.nullable().optional(),
+    sealed: itemSealed(ELEMENT_MAX_CHARS)
+});
+export type SealedElement = z.infer<typeof sealedElementSchema>;
+
+/** L'élément a-t-il la forme que ce tableau reçoit : une enveloppe s'il est scellé, tout sauf elle sinon. */
+export function fitsBoard(el: SceneElement, sealed: boolean): boolean {
+    return sealed ? sealedElementSchema.safeParse(el).success : el.type !== SEALED_ELEMENT_TYPE;
+}
 
 /** Un fond tel que le sélecteur d'Excalidraw l'écrit : hexadécimal, ou un nom de couleur. */
 export const backgroundSchema = z.string().regex(/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20})$/);
@@ -67,7 +125,9 @@ export const boardSummarySchema = z.object({
     foreign: z.boolean(),
     /** L'aperçu se renverse comme le canevas : selon ce thème, sinon celui de DevEye. */
     theme: boardThemeSchema.nullable(),
-    background: backgroundSchema.nullable()
+    background: backgroundSchema.nullable(),
+    /** Un tableau scellé : `title` est vide, le navigateur ouvre celui-ci. `null` : un tableau ordinaire. */
+    sealed: listedBoardSealSchema.nullable()
 });
 export type BoardSummary = z.infer<typeof boardSummarySchema>;
 
@@ -101,6 +161,10 @@ export const boardFileSchema = z.object({
     created: z.number().int()
 });
 export type BoardFile = z.infer<typeof boardFileSchema>;
+
+/** L'image d'un tableau scellé : les octets scellés par le navigateur, en base64. Son type est dedans. */
+export const sealedFileSchema = z.object({ id: fileIdSchema, data: z.string(), created: z.number().int() });
+export type SealedFile = z.infer<typeof sealedFileSchema>;
 
 // ── Les trames poussées aux participants d'une séance ─────────────────────
 

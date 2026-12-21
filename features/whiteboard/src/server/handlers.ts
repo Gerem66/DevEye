@@ -33,8 +33,10 @@ import {
     whiteboard,
     type Ctx
 } from './_shared';
+import { env } from './env';
 import { addFile, copyObject, readFiles } from './files';
 import type { BoardRow } from './repo';
+import { assertFits } from './session/merge';
 
 /** Ceux que ce rôle voit : une restriction qui masque fait disparaître, plutôt que griser. */
 async function visibleBoards(ctx: Ctx): Promise<BoardRow[]> {
@@ -48,15 +50,55 @@ async function loadBoard(ctx: Ctx, boardId: number): Promise<BoardRow> {
     return row;
 }
 
+/** Le résumé d'un tableau que l'appelant vient de créer ou de modifier : sa session, si elle compte, est ouverte. */
 async function summaryFor(ctx: Ctx, boardId: number) {
     const row = await loadBoard(ctx, boardId);
     const cipher = await (await ctx.sharing.scope()).cipherFor(String(row.id));
-    return summaryOf(row, await openTitle(cipher, row.content), row.workspace_id !== ctx.workspaceId);
+    return summaryOf(row, await openTitle(cipher, row.content), row.workspace_id !== ctx.workspaceId, true);
+}
+
+const LOCKED = 'Password encryption is locked; unlock with your password';
+
+/**
+ * Le serveur ne lit pas un tableau scellé, mais il en garde la porte : une
+ * session verrouillée n'y entre pas, n'y écrit rien et ne le supprime pas.
+ * Lève `locked`, et le client rouvre l'invite. Sans effet pour un compte sans
+ * chiffrement par mot de passe.
+ */
+async function assertUnlocked(ctx: Ctx, sealed: boolean): Promise<void> {
+    if (sealed && !(await ctx.secrecy.isUnlocked())) throw new FeatureError('locked', LOCKED);
 }
 
 /** Les éléments d'un import, sans ce qui est déjà supprimé : rien à garder d'un autre outil. */
 function importable(elements: readonly SceneElement[] | undefined): SceneElement[] {
     return (elements ?? []).filter((el) => !el.isDeleted);
+}
+
+/**
+ * Dans un espace partagé, la clé de l'étage est celle de l'espace, que le
+ * serveur garde : un tableau « chiffré de bout en bout » y serait lisible par
+ * lui, et trompeur pour son auteur.
+ */
+const sealableIn = (ctx: Ctx): boolean => env.WHITEBOARD_SEALED_BOARDS && ctx.workspace.kind === 'personal';
+
+/** Le titre tel que la ligne le garde : celui d'un tableau ordinaire, ou l'enveloppe de celui d'un tableau scellé. */
+function storedTitle(row: BoardRow, input: { title: string; sealedTitle?: string }): string {
+    if (row.board_key === null) {
+        if (input.sealedTitle !== undefined) {
+            throw new FeatureError(
+                'validation',
+                'Ce tableau n’est pas chiffré de bout en bout : son titre s’envoie en clair.'
+            );
+        }
+        return input.title;
+    }
+    if (input.sealedTitle === undefined || input.title !== '') {
+        throw new FeatureError(
+            'validation',
+            'Ce tableau est chiffré de bout en bout : son titre arrive scellé par le navigateur.'
+        );
+    }
+    return input.sealedTitle;
 }
 
 const canWriteItem = (ctx: Ctx, boardId: number): Promise<boolean> =>
@@ -84,16 +126,19 @@ export const whiteboardHandlers = [
                 ctx.sharing.scope(),
                 ctx.quota.usage('storage')
             ]);
+            // Le verrou ne se demande que pour un tableau scellé : le demander compte comme une activité.
+            const unlocked = rows.some((row) => row.board_key !== null) ? await ctx.secrecy.isUnlocked() : true;
             const boards = await Promise.all(
                 rows.map(async (row) =>
                     summaryOf(
                         row,
                         await openTitle(await scope.cipherFor(String(row.id)), row.content),
-                        row.workspace_id !== ctx.workspaceId
+                        row.workspace_id !== ctx.workspaceId,
+                        unlocked
                     )
                 )
             );
-            return { boards, usage };
+            return { boards, usage, sealable: sealableIn(ctx) };
         }
     }),
 
@@ -107,7 +152,32 @@ export const whiteboardHandlers = [
         access: { level: 'write' },
         mutates: true,
         handler: async (ctx: Ctx, input) => {
-            const json = sceneJson(importable(input.elements));
+            const sealed = input.sealed ?? null;
+            if (sealed !== null) {
+                if (!env.WHITEBOARD_SEALED_BOARDS) {
+                    throw new FeatureError(
+                        'forbidden',
+                        'Les tableaux chiffrés de bout en bout sont désactivés sur ce serveur.'
+                    );
+                }
+                if (ctx.workspace.kind !== 'personal') {
+                    throw new FeatureError(
+                        'validation',
+                        'Un tableau chiffré de bout en bout n’existe que dans votre espace personnel.'
+                    );
+                }
+                if (input.title !== '') {
+                    throw new FeatureError(
+                        'validation',
+                        'Le titre d’un tableau chiffré de bout en bout arrive scellé par le navigateur.'
+                    );
+                }
+                await assertUnlocked(ctx, true);
+                await ctx.clientTier.assertFresh(sealed.key);
+            }
+            const elements = importable(input.elements);
+            assertFits(elements, sealed !== null);
+            const json = sceneJson(elements);
             const sceneBytes = Buffer.byteLength(json, 'utf8');
             if (sceneBytes > SCENE_MAX_BYTES) {
                 throw new FeatureError('validation', 'Ce dessin est trop volumineux : 8 Mo au plus, images à part.');
@@ -121,13 +191,18 @@ export const whiteboardHandlers = [
             const id = await ctx.repo.boards.create({
                 workspaceId: ctx.workspaceId,
                 userId: ctx.userId,
-                content: await sealTitle(cipher, input.title),
+                content: await sealTitle(cipher, sealed?.title ?? input.title),
                 scene: scene.sealed,
                 sceneBytes: scene.bytes,
                 appearance: input.appearance ?? { background: null, theme: null },
+                boardKey: sealed?.key ?? null,
                 at: now()
             });
-            ctx.audit({ action: 'whiteboard.add', description: 'Tableau blanc créé', metadata: { boardId: id } });
+            ctx.audit({
+                action: 'whiteboard.add',
+                description: sealed === null ? 'Tableau blanc créé' : 'Tableau blanc chiffré de bout en bout créé',
+                metadata: { boardId: id, sealed: sealed !== null }
+            });
             return { board: await summaryFor(ctx, id) };
         }
     }),
@@ -138,11 +213,12 @@ export const whiteboardHandlers = [
         mutates: true,
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
+            await assertUnlocked(ctx, row.board_key !== null);
             const cipher = await (await ctx.sharing.scope()).cipherFor(String(row.id));
             await ctx.repo.boards.rename(
                 row.id,
                 row.workspace_id,
-                await sealTitle(cipher, input.title),
+                await sealTitle(cipher, storedTitle(row, input)),
                 ctx.userId,
                 now()
             );
@@ -157,6 +233,12 @@ export const whiteboardHandlers = [
         handler: async (ctx: Ctx, input) => {
             await ctx.items.assert(String(input.boardId), 'read');
             const source = await loadBoard(ctx, input.boardId);
+            if (source.board_key !== null) {
+                throw new FeatureError(
+                    'validation',
+                    'Ce tableau est chiffré de bout en bout : le serveur ne peut pas le relire pour le copier.'
+                );
+            }
             const runtime = whiteboard();
             await runtime.sessions.flushNow(source.id);
 
@@ -186,6 +268,7 @@ export const whiteboardHandlers = [
                 scene: scene.sealed,
                 sceneBytes: scene.bytes,
                 appearance: appearanceOf(source),
+                boardKey: null,
                 at
             });
             const copied: string[] = [];
@@ -225,6 +308,7 @@ export const whiteboardHandlers = [
                     'Ce tableau appartient à un autre espace. Retirez-le d’ici depuis ses réglages de partage, ou supprimez-le depuis son espace d’origine.'
                 );
             }
+            await assertUnlocked(ctx, row.board_key !== null);
             const runtime = whiteboard();
             await runtime.sessions.close(row.id, 'removed', { discard: true });
             const objectKeys = await ctx.repo.files.objectKeysOf(row.id);
@@ -247,12 +331,17 @@ export const whiteboardHandlers = [
             const visible = new Set((await visibleBoards(ctx)).map((row) => row.id));
             const wanted = input.boardIds.filter((id) => visible.has(id));
             const [rows, scope] = await Promise.all([ctx.repo.boards.previews(wanted), ctx.sharing.scope()]);
+            const unlocked = rows.some((row) => Number(row.sealed) === 1) ? await ctx.secrecy.isUnlocked() : true;
             const previews = [];
+            const sealed = [];
             for (const row of rows) {
-                const dataURL = await (await scope.cipherFor(String(row.id))).tryDecrypt(row.preview);
-                if (dataURL !== null) previews.push({ boardId: row.id, dataURL });
+                if (Number(row.sealed) === 1 && !unlocked) continue;
+                const stored = await (await scope.cipherFor(String(row.id))).tryDecrypt(row.preview);
+                if (stored === null) continue;
+                if (Number(row.sealed) === 1) sealed.push({ boardId: row.id, preview: stored });
+                else previews.push({ boardId: row.id, dataURL: stored });
             }
-            return { previews };
+            return { previews, sealed };
         }
     }),
 
@@ -262,13 +351,18 @@ export const whiteboardHandlers = [
         mutates: true,
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
+            await assertUnlocked(ctx, row.board_key !== null);
+            const preview = row.board_key === null ? input.dataURL : input.sealed;
+            if (preview === undefined || (input.dataURL !== undefined && input.sealed !== undefined)) {
+                throw new FeatureError(
+                    'validation',
+                    row.board_key === null
+                        ? 'Ce tableau n’est pas chiffré de bout en bout : son aperçu s’envoie en clair.'
+                        : 'Ce tableau est chiffré de bout en bout : son aperçu arrive scellé par le navigateur.'
+                );
+            }
             const cipher = await (await ctx.sharing.scope()).cipherFor(String(row.id));
-            await ctx.repo.boards.setPreview(
-                row.id,
-                row.workspace_id,
-                await cipher.encrypt(input.dataURL),
-                input.dataURL.length
-            );
+            await ctx.repo.boards.setPreview(row.id, row.workspace_id, await cipher.encrypt(preview), preview.length);
             return { boardId: row.id };
         }
     }),
@@ -279,6 +373,7 @@ export const whiteboardHandlers = [
         mutates: true,
         handler: async (ctx: Ctx, { boardId, ...appearance }) => {
             const row = await loadBoard(ctx, boardId);
+            await assertUnlocked(ctx, row.board_key !== null);
             await ctx.repo.boards.setAppearance(row.id, row.workspace_id, appearance, ctx.userId, now());
             // Relue : un autre participant a pu changer l'autre champ entre-temps.
             const saved = await ctx.repo.boards.findById(row.id);
@@ -293,16 +388,22 @@ export const whiteboardHandlers = [
         mutates: true,
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
-            const title = await openTitle(await (await ctx.sharing.scope()).cipherFor(String(row.id)), row.content);
+            await assertUnlocked(ctx, row.board_key !== null);
+            const { sealed, mimeType, dataURL } = input;
+            let image: Parameters<typeof addFile>[0]['image'];
+            if (sealed !== undefined && mimeType === undefined && dataURL === undefined) image = { sealed };
+            else if (sealed === undefined && mimeType !== undefined && dataURL !== undefined) {
+                const cipher = await (await ctx.sharing.scope()).cipherFor(String(row.id));
+                // Le titre d'un tableau scellé est une enveloppe : `addFile` refuse avant de s'en servir.
+                image = { mime: mimeType, dataURL, title: untitled(await openTitle(cipher, row.content)) };
+            } else throw new FeatureError('validation', 'Image illisible.');
             const { created } = await addFile({
                 repo: ctx.repo,
                 providers: ctx.providers,
                 board: row,
-                title: untitled(title),
                 userId: ctx.userId,
                 fileId: input.fileId,
-                mime: input.mimeType,
-                dataURL: input.dataURL
+                image
             });
             if (created) whiteboard().sessions.notifyFile(row.id, input.fileId);
             return { fileId: input.fileId, created };
@@ -314,6 +415,7 @@ export const whiteboardHandlers = [
         access: { item: 'boardId' },
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
+            await assertUnlocked(ctx, row.board_key !== null);
             return readFiles(await ctx.repo.files.findMany(row.id, input.fileIds), input.fileIds);
         }
     }),
@@ -323,6 +425,7 @@ export const whiteboardHandlers = [
         access: { item: 'boardId' },
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
+            await assertUnlocked(ctx, row.board_key !== null);
             const [members, canWrite, scope, fileRows] = await Promise.all([
                 ctx.deveye.members.list(),
                 canWriteItem(ctx, row.id),
@@ -331,7 +434,9 @@ export const whiteboardHandlers = [
             ]);
             const me = members.find((m) => m.userId === ctx.userId);
             const key = String(row.id);
-            const seat = await ctx.live.joinCursors(key);
+            // Sur un tableau scellé, personne ne s'assied au canal des curseurs :
+            // leurs positions y passeraient en clair, et la trace d'un curseur est le trait.
+            const seat = row.board_key === null ? await ctx.live.joinCursors(key) : null;
             const joined = await whiteboard()
                 .sessions.join({
                     boardId: row.id,
@@ -348,10 +453,12 @@ export const whiteboardHandlers = [
                     ctx.live.leaveCursors(key);
                     throw error;
                 });
+            const title = await openTitle(await scope.cipherFor(String(row.id)), row.content);
             return {
                 ...joined,
                 channel: seat?.channel ?? null,
-                title: await openTitle(await scope.cipherFor(String(row.id)), row.content),
+                title: row.board_key === null ? title : '',
+                sealed: row.board_key === null ? null : { key: row.board_key, title },
                 fileIds: fileRows.map((f) => f.file_id),
                 canWrite,
                 appearance: appearanceOf(row)
@@ -374,7 +481,9 @@ export const whiteboardHandlers = [
         access: { level: 'write', item: 'boardId' },
         handler: async (ctx: Ctx, input) => {
             await assertStillFollows(input.boardId, input.clientId);
-            return whiteboard().sessions.push(input.boardId, input.clientId, ctx.userId, input.elements);
+            const { sessions } = whiteboard();
+            await assertUnlocked(ctx, sessions.sealed(input.boardId));
+            return sessions.push(input.boardId, input.clientId, ctx.userId, input.elements);
         }
     }),
 

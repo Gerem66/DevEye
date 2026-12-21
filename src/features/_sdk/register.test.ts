@@ -16,8 +16,10 @@ import { assertDeclaredRole } from '@/features/_access';
 import type { FeatureContext } from '@/features/_define';
 import {
     createModuleServices,
+    exportedClientCells,
     isModuleMovable,
     moduleAgentHooks,
+    moduleClientCells,
     moduleFeatureHandlers,
     moduleItems,
     moduleManifest,
@@ -249,6 +251,25 @@ registerModules([
     {
         manifest: manifest('backup', { shareTier: 'open', hasItems: true, itemNoun: 'travail' }),
         server: movable as FeatureServer
+    },
+    {
+        manifest: manifest('x-sdkcells'),
+        server: {
+            features: [],
+            accountExport: {
+                tables: {
+                    ft_cells_notes: { file: 'notes.json', where: 'workspace_id = ?', key: ['id'], sealed: ['body'] },
+                    ft_cells_boards: 'custom'
+                },
+                workspace: () => Promise.resolve()
+            },
+            clientTier: {
+                cells: [
+                    { table: 'ft_cells_notes', column: 'body', label: 'note', key: ['id'] },
+                    { table: 'ft_cells_boards', column: 'board_key', label: 'boardKey', key: ['id'] }
+                ]
+            }
+        }
     }
 ]);
 const services = createModuleServices(host);
@@ -277,6 +298,22 @@ function fakeCtx(
         requestId: 'req-1'
     } as unknown as FeatureContext;
 }
+
+describe('exportedClientCells', () => {
+    it('ne garde que les cellules d’une table que l’archive écrit elle-même', () => {
+        const declared = moduleClientCells().filter((cell) => cell.feature === 'x-sdkcells');
+        assert.deepEqual(
+            declared.map((cell) => cell.column),
+            ['body', 'board_key']
+        );
+        assert.deepEqual(
+            exportedClientCells()
+                .filter((cell) => cell.feature === 'x-sdkcells')
+                .map((cell) => `${cell.table}.${cell.column}`),
+            ['ft_cells_notes.body']
+        );
+    });
+});
 
 describe('registerModules : les sentinelles', () => {
     it('refuse un id déjà enregistré, sans toucher au registre', () => {

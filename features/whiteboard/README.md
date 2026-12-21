@@ -124,6 +124,11 @@ Les autres participants l'apprennent par une trame et la demandent
 (`whiteboard.files`, quatre mégaoctets par réponse au plus, une image au
 moins). Un SVG est affiché dans une balise image : aucun script ne s'y exécute.
 
+L'image d'un tableau chiffré de bout en bout arrive déjà scellée par le
+navigateur (`sealed`, en base64) : ni son format ni son contenu ne se
+vérifient, et la modération ne la voit pas. Seuls sa taille et le quota
+comptent.
+
 ## Aucune requête vers un tiers
 
 Le paquet npm d'Excalidraw n'envoie aucune mesure d'audience. Ce qu'il pourrait
@@ -148,9 +153,10 @@ l'export SVG) ne se chargent qu'à l'ouverture d'un tableau.
 
 ## Partage, copie et déplacement
 
-`shareTier: 'open'` : un tableau se projette dans un autre espace, où ses
-membres le dessinent selon leur rôle. Sa scène reste scellée sous la clé de son
-espace d'origine.
+`shareTier: 'perItem'` : un tableau ordinaire se projette dans un autre espace,
+où ses membres le dessinent selon leur rôle. Sa scène reste scellée sous la clé
+de son espace d'origine. Un tableau chiffré de bout en bout ne se projette, ne
+se déplace, ne se copie ni ne se duplique : le serveur ne sait pas le relire.
 
 - **Copier** duplique la ligne et ses images : chaque objet est recopié tel
   quel sous une nouvelle clé, le scellé ne dépendant pas du chemin. La copie
@@ -206,6 +212,52 @@ au premier démarrage et scellée par la clé du serveur (`ft_whiteboard_key`) :
 elles ne dépendent d'aucun espace, si bien que copie et déplacement ne les
 rechiffrent pas. Voir [SECURITY_MODEL.md](../../Docs/SECURITY_MODEL.md).
 
+## Tableaux chiffrés de bout en bout
+
+Un tableau peut naître **scellé** (`whiteboard.add` avec `sealed`), et le
+reste. Le navigateur tire une clé pour ce tableau, la garde en cellule de
+l'étage navigateur (`ft_whiteboard_boards.board_key`, `NULL` pour un tableau
+ordinaire) et scelle sous elle tout ce qui dit le dessin :
+
+| Partie       | Ce que le serveur garde                                                      |
+| ------------ | ---------------------------------------------------------------------------- |
+| Le titre     | Un blob scellé ; `title` est vide dans les réponses                          |
+| Un élément   | Une **enveloppe** : ce que la fusion lit, et l'élément entier scellé         |
+| L'aperçu     | Un blob scellé, rendu à part (`previews.sealed`)                             |
+| Une image    | Les octets scellés, liés à l'identifiant de l'image ; `mime` vaut `sealed`   |
+| Les curseurs | Rien : `whiteboard.join` n'ouvre pas le canal des curseurs (`channel: null`) |
+
+L'enveloppe d'un élément ne porte en clair que `id`, `type: 'sealed'`,
+`version`, `versionNonce`, `isDeleted`, `index`, `updated` et, pour une image,
+un `fileId` que le navigateur tire au sort (celui d'Excalidraw est le SHA-1 de
+l'image). Elle est stricte : un champ de plus est refusé. La séance fusionne,
+numérote, rediffuse et écrit ces enveloppes comme des éléments, sans rien y
+lire.
+
+Le serveur tient la frontière des deux côtés : un tableau scellé refuse tout ce
+qui arrive en clair (titre, élément, aperçu, image), un tableau ordinaire
+refuse toute enveloppe. Il garde aussi la porte d'une session verrouillée, qui
+n'entre pas dans un tableau scellé, n'y écrit rien et ne le supprime pas
+(`locked`) ; la liste le cite alors sans même ses enveloppes
+(`sealed: { locked: true }`).
+
+Ce que le serveur range reste sous ses propres couches, comme pour un tableau
+ordinaire (l'étage ouvert pour la ligne, la clé du module pour les images) :
+le sceau du navigateur est dessous.
+
+Un tableau scellé ne naît que dans un espace personnel, où la clé de l'étage
+navigateur est celle du compte. Sous un compte sans chiffrement par mot de
+passe, le serveur garde une copie de cette clé et saurait donc ouvrir celle du
+tableau : il n'est hors de sa portée que sous un compte chiffré par mot de
+passe. `WHITEBOARD_SEALED_BOARDS=false` interdit d'en créer sur une instance
+(`whiteboard.list` le dit par `sealable`), sans toucher à ceux qui existent.
+
+Ce que le serveur voit encore d'un tableau scellé : qu'il existe, son fond et
+son thème, le nombre de ses éléments, leurs identifiants, versions, ordre et
+tailles, lesquels montrent une image, la sélection et le laser de chacun, qui
+dessine et quand. Il peut supprimer, retenir ou rejouer une version d'un
+élément ; il ne peut ni la lire ni en forger une.
+
 ## L'image d'un tableau
 
 Le bouton **Exporter** de l'en-tête ouvre un dialogue qui dessine l'image dans le
@@ -228,7 +280,8 @@ L'export des données d'un compte écrit chaque tableau en
 `<titre>.excalidraw`, que l'application d'origine rouvre telle quelle, avec son
 fond et son thème, images comprises quand le titulaire les garde, plus
 `tableaux.json` qui les liste. L'import relit le fond et le thème d'un tel
-fichier.
+fichier. Un tableau chiffré de bout en bout n'a pas de fichier : `tableaux.json`
+le cite sans titre (`endToEnd: true`), et ses images ne sont pas comptées.
 
 ## Exploitation
 
@@ -239,6 +292,10 @@ aucun volume est refusé à l'envoi d'une image : le membre lit une phrase qui
 nomme la variable à régler, le détail (chemin, erreur du système) reste au
 journal du serveur. Avec un stockage S3
 (`STORAGE_S3_*`), les images partent sous `<préfixe>/whiteboard/`.
+
+`WHITEBOARD_SEALED_BOARDS` (défaut `true`) : à `false`, plus aucun tableau
+chiffré de bout en bout ne se crée sur l'instance. Leurs images échappent à la
+modération, que le serveur ne peut pas exercer sur ce qu'il ne lit pas.
 
 Un balayage quotidien retire les images orphelines depuis plus d'un jour et les
 objets qu'aucune ligne ne réclame plus (un tableau ou un espace supprimé), ces
@@ -273,18 +330,22 @@ Trames : `whiteboard.elements`, `whiteboard.presence`, `whiteboard.peers`,
 
 ## Tables
 
-| Table                  | Contenu                                                             |
-| ---------------------- | ------------------------------------------------------------------- |
-| `ft_whiteboard_boards` | Le tableau : titre, scène et aperçu scellés, tailles, fond et thème |
-| `ft_whiteboard_files`  | Ses images : clé d'objet tirée au sort, taille, orphelinat          |
-| `ft_whiteboard_key`    | La racine des clés du module, scellée par le serveur                |
+| Table                  | Contenu                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `ft_whiteboard_boards` | Le tableau : titre, scène et aperçu scellés, tailles, fond et thème, clé d'un tableau chiffré de bout en bout |
+| `ft_whiteboard_files`  | Ses images : clé d'objet tirée au sort, taille, orphelinat                                                    |
+| `ft_whiteboard_key`    | La racine des clés du module, scellée par le serveur                                                          |
 
 ## Tests
 
 Les tests node couvrent la fusion, la séance (chargement unique, numérotation,
 diffusion par salle, écritures, fusion d'une version écrite ailleurs, offre
 pleine), la lecture des images et des `.excalidraw`, et les briques de
-synchronisation du client. La page Tests et débogage joue quatre scénarios :
-créer, coller une image et supprimer ; dessiner à deux, fond et thème compris ;
-partager, copier et déplacer ; relier à un projet, depuis le projet puis depuis
-les réglages du tableau, et voir la liaison tomber avec le tableau.
+synchronisation du client ; pour un tableau chiffré de bout en bout, la garde
+des enveloppes (avec ses propriétés tirées au hasard), les images scellées et
+les handlers sur le harnais du SDK, session verrouillée comprise. La page Tests
+et débogage joue cinq scénarios : créer, coller une image et supprimer ;
+dessiner à deux, fond et thème compris ; partager, copier et déplacer ; relier
+à un projet, depuis le projet puis depuis les réglages du tableau, et voir la
+liaison tomber avec le tableau ; un tableau chiffré de bout en bout, dont
+l'appareil tire la clé et dont la base ne garde que des enveloppes.

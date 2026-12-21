@@ -630,6 +630,18 @@ export function moduleClientCells(): ClientCell[] {
 }
 
 /**
+ * Les cellules que l'archive d'un export laisse vides dans un de ses fichiers,
+ * et que le navigateur du titulaire y remet. Celles d'une table que son module
+ * exporte lui-même (`'custom'`) n'ont pas de fichier où revenir.
+ */
+export function exportedClientCells(): ClientCell[] {
+    return moduleClientCells().filter((cell) => {
+        const fate = BY_ID.get(cell.feature)?.server.accountExport?.tables[cell.table];
+        return typeof fate === 'object' && !('skip' in fate);
+    });
+}
+
+/**
  * Où l'archive d'un export range la table d'une cellule, sous le dossier de
  * son espace : ce que le fichier compagnon reprend pour s'y retrouver.
  */

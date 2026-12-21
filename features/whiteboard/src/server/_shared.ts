@@ -16,6 +16,7 @@ import {
     backgroundSchema,
     boardThemeSchema,
     sceneElementSchema,
+    SEALED_ELEMENT_TYPE,
     type BoardAppearance,
     type BoardSummary,
     type SceneElement
@@ -54,10 +55,20 @@ export function appearanceOf(row: { background: unknown; theme: unknown }): Boar
     return { background: background.success ? background.data : null, theme: theme.success ? theme.data : null };
 }
 
-export function summaryOf(row: BoardRow, title: string, foreign: boolean): BoardSummary {
+/** Ce que le titre d'un tableau scellé laisse dire au serveur : il n'en garde que l'enveloppe. */
+export const SEALED_LABEL = 'Tableau chiffré';
+
+/**
+ * `title` : ce que `openTitle` rend, le titre d'un tableau ordinaire ou
+ * l'enveloppe de celui d'un tableau scellé. `unlocked` : la session peut-elle
+ * recevoir les enveloppes d'un tableau scellé ?
+ */
+export function summaryOf(row: BoardRow, title: string, foreign: boolean, unlocked: boolean): BoardSummary {
+    const sealed = unlocked ? { key: row.board_key ?? '', title } : { locked: true as const };
     return {
         id: row.id,
-        title,
+        title: row.board_key === null ? title : '',
+        sealed: row.board_key === null ? null : sealed,
         createdAt: Number(row.created),
         updatedAt: Number(row.updated),
         updatedBy: row.updated_by,
@@ -109,11 +120,15 @@ export async function openScene(cipher: SdkCipher, sealed: string): Promise<Scen
     }
 }
 
-/** Les images que la scène montre encore : ce qui n'y figure plus devient orphelin. */
+/**
+ * Les images que la scène montre encore : ce qui n'y figure plus devient
+ * orphelin. Sur un tableau scellé, l'enveloppe d'une image porte son `fileId`.
+ */
 export function fileIdsOf(elements: Iterable<SceneElement>): string[] {
     const ids = new Set<string>();
     for (const el of elements) {
-        if (!el.isDeleted && el.type === 'image' && typeof el.fileId === 'string') ids.add(el.fileId);
+        const shows = el.type === 'image' || el.type === SEALED_ELEMENT_TYPE;
+        if (!el.isDeleted && shows && typeof el.fileId === 'string') ids.add(el.fileId);
     }
     return [...ids];
 }

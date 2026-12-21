@@ -18,12 +18,14 @@ import {
     type WhiteboardPeer,
     type WhiteboardPresence
 } from '../../contracts/domain';
-import { ordered, pruneTombstones, sizeOf, wins } from './merge';
+import { assertFits, ordered, pruneTombstones, sizeOf, wins } from './merge';
 
 /** Ce que la séance demande au stockage, sans rien savoir du chiffrement. */
 export interface StoredScene {
     workspaceId: number;
     version: number;
+    /** Un tableau scellé : ses éléments sont des enveloppes, et il n'en reçoit pas d'autres. */
+    sealed: boolean;
     elements: SceneElement[];
 }
 
@@ -83,6 +85,7 @@ interface Peer extends WhiteboardPeer {
 interface Session {
     boardId: number;
     home: number;
+    sealed: boolean;
     elements: Map<string, SceneElement>;
     sizes: Map<string, number>;
     bytes: number;
@@ -136,6 +139,11 @@ export class Sessions {
 
     participants(boardId: number): number {
         return this.sessions.get(boardId)?.peers.size ?? 0;
+    }
+
+    /** La séance ouverte de ce tableau est-elle celle d'un tableau scellé ? Faux sans séance. */
+    sealed(boardId: number): boolean {
+        return this.sessions.get(boardId)?.sealed ?? false;
     }
 
     async join(input: JoinInput): Promise<{
@@ -195,6 +203,7 @@ export class Sessions {
             throw new FeatureError('conflict', 'Séance expirée : le tableau se recharge.');
         }
         peer.seenAt = this.now();
+        assertFits(incoming, session.sealed);
 
         let delta = 0;
         let added = 0;
@@ -367,6 +376,7 @@ export class Sessions {
             const session: Session = {
                 boardId,
                 home: stored.workspaceId,
+                sealed: stored.sealed,
                 elements: new Map(),
                 sizes: new Map(),
                 bytes: 0,

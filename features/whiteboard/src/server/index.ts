@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { WHITEBOARD_ITEMS_PROVIDER, type WhiteboardItemsProvider } from '@deveye/types/sdk';
 import { mapLimit, type FeatureServer, type SdkObjectStore } from '@deveye/types/sdk/server';
 
-import { KEY_CONTEXT, loadWhiteboardKeys, now, openTitle, setRuntime } from './_shared';
+import { BOARD_KEY_CELL } from '../contracts/domain';
+import { KEY_CONTEXT, loadWhiteboardKeys, now, openTitle, SEALED_LABEL, setRuntime } from './_shared';
 import { whiteboardAccountExport } from './accountExport';
 import { whiteboardCopy } from './copy';
 import { whiteboardE2e } from './e2e';
@@ -57,10 +58,23 @@ export const serverEntry: FeatureServer<WhiteboardRepo> = {
         async labelOf(repo, cipher, itemId, workspaceId) {
             const row = await repo.boards.findVisible(Number(itemId), workspaceId);
             if (row === null) return null;
+            if (row.board_key !== null) return SEALED_LABEL;
             return (await openTitle(cipher, row.content)) || 'Sans titre';
+        },
+        // La clé d'un tableau scellé ne quitte pas l'étage navigateur de son
+        // espace : projeté ailleurs, il n'y montrerait que des enveloppes.
+        shareable: async (repo, itemId, workspaceId) => {
+            const row = await repo.boards.findVisible(Number(itemId), workspaceId);
+            return row !== null && row.board_key === null;
         },
         copy: whiteboardCopy,
         move: whiteboardMove
+    },
+    // La seule cellule de l'étage navigateur : la clé de chaque tableau scellé.
+    // Titre, éléments, aperçu et images sont scellés sous elle, hors de toute
+    // colonne déclarée : rescellée, elle les emmène tous.
+    clientTier: {
+        cells: [{ table: 'ft_whiteboard_boards', column: 'board_key', label: BOARD_KEY_CELL, key: ['id'] }]
     },
     accountExport: whiteboardAccountExport,
     sealed: [{ table: 'ft_whiteboard_key', column: 'sealed', id: 'id', context: () => KEY_CONTEXT }],
@@ -137,6 +151,7 @@ export const serverEntry: FeatureServer<WhiteboardRepo> = {
             labelOf: async (boardId, workspaceId) => {
                 const row = await deps.repo.boards.findVisible(boardId, workspaceId);
                 if (row === null) return null;
+                if (row.board_key !== null) return SEALED_LABEL;
                 return (await openTitle(deps.cipherFor(row.workspace_id), row.content)) || 'Sans titre';
             }
         };

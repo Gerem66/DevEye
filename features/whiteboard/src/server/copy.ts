@@ -15,6 +15,7 @@ import {
 import { appearanceOf, OBJECT_KEY_PATTERN, whiteboard } from './_shared';
 import { copyObject } from './files';
 import type { WhiteboardRepo } from './repo';
+import { assertFits } from './session/merge';
 
 const unzip = promisify(inflateRaw);
 
@@ -34,7 +35,8 @@ export const whiteboardTree: ItemTree = [
         workspaceColumn: 'workspace_id',
         userColumn: 'user_id',
         sealed: ['content', 'scene', 'preview'],
-        omit: ['updated_by', 'version', 'preview_version', 'created', 'updated']
+        // `board_key` : une copie arrive toujours en tableau ordinaire.
+        omit: ['updated_by', 'version', 'preview_version', 'board_key', 'created', 'updated']
     },
     {
         table: 'ft_whiteboard_files',
@@ -46,6 +48,8 @@ export const whiteboardTree: ItemTree = [
 
 /** Au-delà, la copie passe par l'export : la transaction de la destination tiendrait trop longtemps. */
 const COPY_MAX_IMAGE_BYTES = 256 * 1024 * 1024;
+
+const SEALED = 'Ce tableau est chiffré de bout en bout : le serveur ne peut pas le relire pour le copier.';
 
 const ELSEWHERE =
     'Les images de ce tableau sont restées sur son serveur d’origine : exportez-le en .excalidraw depuis le tableau, puis importez-le ici.';
@@ -67,14 +71,17 @@ async function sceneBytesOf(raw: unknown): Promise<number> {
     if (bytes > SCENE_MAX_BYTES) throw new FeatureError('validation', 'Ce dessin est trop volumineux pour être copié.');
     const parsed = z.object({ elements: z.array(sceneElementSchema) }).safeParse(JSON.parse(json));
     if (!parsed.success) throw new FeatureError('validation', 'Scène illisible dans la copie.');
+    assertFits(parsed.data.elements, false);
     return bytes;
 }
 
 export const whiteboardCopy: FeatureItemsCopy<WhiteboardRepo> = {
     tree: whiteboardTree,
 
-    async plan({ repo, itemId }) {
+    async plan({ repo, itemId, workspaceId }) {
         const boardId = Number(itemId);
+        const board = await repo.boards.findVisible(boardId, workspaceId);
+        if (board !== null && board.board_key !== null) return { blockers: [SEALED], drops: [] };
         // La base doit porter ce que la séance tient : la copie lit les lignes.
         await whiteboard().sessions.flushNow(boardId);
         const files = await repo.files.listOf(boardId);

@@ -1,4 +1,20 @@
-import { TOMBSTONE_TTL_MS, type SceneElement } from '../../contracts/domain';
+import { FeatureError } from '@deveye/types/sdk/server';
+
+import { fitsBoard, TOMBSTONE_TTL_MS, type SceneElement } from '../../contracts/domain';
+
+/**
+ * Un tableau scellé ne reçoit que des enveloppes, un tableau ordinaire aucune :
+ * le clair n'entre pas dans l'un, et l'autre ne garde rien qu'il ne sache lire.
+ */
+export function assertFits(elements: readonly SceneElement[], sealed: boolean): void {
+    if (elements.every((el) => fitsBoard(el, sealed))) return;
+    throw new FeatureError(
+        'validation',
+        sealed
+            ? 'Ce tableau est chiffré de bout en bout : il ne reçoit que des éléments scellés par le navigateur.'
+            : 'Ce tableau n’est pas chiffré de bout en bout : il ne reçoit pas d’élément scellé.'
+    );
+}
 
 /**
  * La règle d'Excalidraw (`shouldDiscardRemoteElement`) : la version la plus

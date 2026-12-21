@@ -15,7 +15,7 @@ const el = (id: string, over: Partial<SceneElement> = {}): SceneElement => ({
     ...over
 });
 
-function harness(initial: StoredScene | null = { workspaceId: 1, version: 1, elements: [] }) {
+function harness(initial: StoredScene | null = { workspaceId: 1, version: 1, sealed: false, elements: [] }) {
     let clock = 1_000_000;
     let stored = initial;
     let loads = 0;
@@ -90,6 +90,13 @@ function harness(initial: StoredScene | null = { workspaceId: 1, version: 1, ele
     };
 }
 
+/** Ce qu'un tableau scellé garde d'un élément : son contenu, scellé par le navigateur. */
+const envelope = (id: string, over: Partial<SceneElement> = {}): SceneElement => ({
+    ...el(id, over),
+    type: 'sealed',
+    sealed: `I1.${'A'.repeat(40)}`
+});
+
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 
@@ -156,7 +163,7 @@ describe('Sessions', () => {
         const h = harness();
         await h.join(A, 1);
         h.sessions.push(7, A, 1, [el('mine')]);
-        h.setStored({ workspaceId: 1, version: 5, elements: [el('theirs')] });
+        h.setStored({ workspaceId: 1, version: 5, sealed: false, elements: [el('theirs')] });
         h.advance(3_000);
         await h.sessions.tick();
         h.advance(3_000);
@@ -166,7 +173,7 @@ describe('Sessions', () => {
     });
 
     it('au-delà de l’offre, seules les poussées qui n’agrandissent pas passent', async () => {
-        const h = harness({ workspaceId: 1, version: 1, elements: [el('x', { width: 100 })] });
+        const h = harness({ workspaceId: 1, version: 1, sealed: false, elements: [el('x', { width: 100 })] });
         h.setOverQuota(true);
         const joined = await h.join(A, 1);
         assert.equal(joined.overQuota, true);
@@ -234,5 +241,63 @@ describe('Sessions', () => {
             h.frames.some((f) => f.event === 'whiteboard.closed'),
             false
         );
+    });
+});
+
+describe('Sessions, tableau scellé', () => {
+    const sealedBoard = (elements: SceneElement[] = []): StoredScene => ({
+        workspaceId: 1,
+        version: 1,
+        sealed: true,
+        elements
+    });
+
+    it('fusionne et rediffuse des enveloppes comme des éléments, sans rien y lire', async () => {
+        const h = harness(sealedBoard([envelope('x')]));
+        await h.join(A, 1);
+        await h.join(B, 2);
+        h.frames.length = 0;
+        assert.equal(h.sessions.push(7, A, 1, [envelope('x')]).accepted, 0);
+        assert.deepEqual(h.sessions.push(7, A, 1, [envelope('x', { version: 2 }), envelope('y')]), {
+            seq: 1,
+            accepted: 2,
+            refused: null
+        });
+        assert.equal(h.sessions.push(7, B, 2, [envelope('x', { version: 2, versionNonce: 99 })]).accepted, 0);
+        const sent = h.frames.filter((f) => f.event === 'whiteboard.elements');
+        assert.equal(sent.length, 1);
+        const { elements } = sent[0].payload as { elements: SceneElement[] };
+        assert.deepEqual(
+            elements.map((e) => [e.id, e.type, e.version]),
+            [
+                ['x', 'sealed', 2],
+                ['y', 'sealed', 1]
+            ]
+        );
+        await h.sessions.stop();
+        assert.deepEqual(
+            h.stored?.elements.map((e) => e.type),
+            ['sealed', 'sealed']
+        );
+    });
+
+    it('refuse du clair, en entier : rien n’est fusionné ni rediffusé', async () => {
+        const h = harness(sealedBoard());
+        await h.join(A, 1);
+        h.frames.length = 0;
+        assert.throws(() => h.sessions.push(7, A, 1, [envelope('ok'), el('clair')]), { code: 'validation' });
+        assert.throws(() => h.sessions.push(7, A, 1, [envelope('x', { text: 'en clair' })]), {
+            code: 'validation'
+        });
+        assert.equal(h.frames.length, 0);
+        await h.sessions.stop();
+        assert.equal(h.saves.length, 0);
+    });
+
+    it('un tableau ordinaire refuse une enveloppe', async () => {
+        const h = harness();
+        await h.join(A, 1);
+        assert.throws(() => h.sessions.push(7, A, 1, [envelope('x')]), { code: 'validation' });
+        assert.equal(h.sessions.push(7, A, 1, [el('x')]).accepted, 1);
     });
 });

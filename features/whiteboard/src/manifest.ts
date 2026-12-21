@@ -4,8 +4,9 @@ import type { FeatureManifest } from '@deveye/types/sdk';
 import { whiteboardCommands } from './contracts/commands';
 
 /**
- * `shareTier: 'open'` : la séance fusionne et écrit la scène sans session, donc
- * à l'étage ouvert, et un tableau se projette dans un autre espace.
+ * `shareTier: 'perItem'` : la séance fusionne et écrit la scène sans session,
+ * donc à l'étage ouvert, et un tableau se projette dans un autre espace. Un
+ * tableau scellé par le navigateur ne se projette pas.
  */
 const descriptor = featureDescriptor('whiteboard');
 

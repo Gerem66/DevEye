@@ -53,6 +53,9 @@ async function* excalidrawFile(
  * Chaque tableau devient un `<titre>.excalidraw` réouvrable, images comprises
  * quand le titulaire les garde, plus `tableaux.json` qui les liste. La clé du
  * module ne sort jamais : les images partent déchiffrées.
+ *
+ * Un tableau scellé n'a pas de fichier : le serveur n'en garde que des
+ * enveloppes. `tableaux.json` le cite, sans titre.
  */
 export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
     tables: {
@@ -69,7 +72,7 @@ export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
                 const rows = await q.query<{ n: number | null }>(
                     `SELECT COALESCE(SUM(f.bytes), 0) AS n FROM ft_whiteboard_files f
                        JOIN ft_whiteboard_boards b ON b.id = f.board_id
-                      WHERE b.workspace_id IN (?) AND f.orphaned_at IS NULL`,
+                      WHERE b.workspace_id IN (?) AND f.orphaned_at IS NULL AND b.board_key IS NULL`,
                     [[...workspaceIds]]
                 );
                 return Number(rows[0]?.n ?? 0);
@@ -83,23 +86,42 @@ export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
             scene: string;
             background: string | null;
             theme: string | null;
+            sealed: number;
             created: number;
             updated: number;
         }>(
-            'SELECT id, content, scene, background, theme, created, updated FROM ft_whiteboard_boards WHERE workspace_id = ? ORDER BY id',
+            `SELECT id, content, scene, background, theme, (board_key IS NOT NULL) AS sealed, created, updated
+               FROM ft_whiteboard_boards WHERE workspace_id = ? ORDER BY id`,
             [ctx.workspace.id]
         );
         if (boards.length === 0) return;
         const cipher = ctx.cipher();
         const withImages = ctx.includes('images');
-        const titles = await Promise.all(boards.map(async (b) => safeName(await openTitle(cipher, b.content))));
+        const titles = await Promise.all(
+            boards.map(async (b) => (Number(b.sealed) === 1 ? '' : safeName(await openTitle(cipher, b.content))))
+        );
         const counts = new Map<string, number>();
         for (const title of titles) counts.set(title, (counts.get(title) ?? 0) + 1);
 
-        const index: { id: number; title: string; file: string; created: string; updated: string }[] = [];
+        const index: {
+            id: number;
+            title: string | null;
+            file: string | null;
+            endToEnd: boolean;
+            created: string;
+            updated: string;
+        }[] = [];
         let unreadable = 0;
         for (const [i, board] of boards.entries()) {
             if (ctx.signal.aborted) return;
+            const dates = {
+                created: new Date(Number(board.created) * 1000).toISOString(),
+                updated: new Date(Number(board.updated) * 1000).toISOString()
+            };
+            if (Number(board.sealed) === 1) {
+                index.push({ id: board.id, title: null, file: null, endToEnd: true, ...dates });
+                continue;
+            }
             const base = titles[i];
             // Deux tableaux du même nom ne s'écrasent pas : l'id les départage.
             const file = `${(counts.get(base) ?? 0) > 1 ? `${base} (${board.id})` : base}.excalidraw`;
@@ -126,8 +148,8 @@ export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
                 id: board.id,
                 title: untitled(await openTitle(cipher, board.content)),
                 file,
-                created: new Date(Number(board.created) * 1000).toISOString(),
-                updated: new Date(Number(board.updated) * 1000).toISOString()
+                endToEnd: false,
+                ...dates
             });
         }
         await ctx.out.json('tableaux.json', index);

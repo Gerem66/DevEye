@@ -21,7 +21,12 @@ export function createSceneStore(deps: {
             const row = await repo.boards.loadScene(boardId);
             if (row === null) return null;
             const elements = (await openScene(deps.cipherFor(row.workspace_id), row.scene)) ?? [];
-            return { workspaceId: row.workspace_id, version: Number(row.version), elements };
+            return {
+                workspaceId: row.workspace_id,
+                version: Number(row.version),
+                sealed: Number(row.sealed) === 1,
+                elements
+            };
         },
 
         async save({ boardId, workspaceId, baseVersion, elements, userId }) {

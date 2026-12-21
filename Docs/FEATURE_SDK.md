@@ -486,6 +486,21 @@ clientTier: {
 - **Une colonne qui mêle les étages** le dit par `where` : `'is_private = 1'`
   pour le contenu d'une note, cellule du navigateur quand elle est privée, blob
   de l'étage ouvert sinon. L'hôte ne touche alors qu'aux lignes retenues.
+- **Une clé par élément**, pour ce qui est trop gros ou trop dispersé pour des
+  colonnes déclarées (une scène rangée en un blob, des fichiers au magasin
+  d'objets). `newItemKey(provider, cipher, label)` de `@deveye/types/crypto`
+  tire une clé dans le navigateur et rend sa cellule, que le module range dans
+  une colonne déclarée ; `openItemKey` la rouvre. Les parties de l'élément se
+  scellent sous cette clé (`seal` rend un texte `I1.<…>`, `sealBytes` des
+  octets nus), chacune liée à ce qu'elle est (`label`) et à son identifiant
+  (`bind`) : une partie mise à la place d'une autre, ou dans un autre élément,
+  ne s'ouvre pas. L'hôte ne rescelle que la cellule de la clé et l'élément la
+  suit en entier. Le serveur du module ne juge que la forme (`isItemSealed`)
+  et borne les tailles. La cellule d'une table que le module exporte lui-même
+  (`'custom'`) n'entre ni dans l'archive ni dans le fichier compagnon : la clé
+  d'un élément ne sert à rien sans ses parties, et c'est l'export du module
+  qui dit ce qu'il en fait. Le tableau blanc scelle ainsi un tableau
+  ([SECURITY_MODEL.md](./SECURITY_MODEL.md#un-tableau-scellé--une-clé-par-tableau-à-létage-navigateur)).
 - **Copier un élément** : l'arbre de copie du module nomme la valeur du palier
   (`tier: { column: 'is_private', open: 0, client: 1 }`), et l'hôte fait voyager
   scellées les colonnes déclarées ici, que le navigateur rouvre et rescelle en
@@ -726,9 +741,9 @@ et de routage savent des éléments d'un module ; `isModuleShareWired`,
 module externe partage sous les mêmes règles qu'un module in-repo (Hébergement
 est `'open'`).
 
-Les trois `'perItem'` (Notes, Mail, Projets) répondent par `items.shareable` :
-un élément sous l'étage de session ou sous l'étage navigateur ne se projette
-pas, et le refus le dit. `move`
+Les quatre `'perItem'` (Notes, Mail, Projets, Tableau blanc) répondent par
+`items.shareable` : un élément sous l'étage de session ou sous l'étage
+navigateur ne se projette pas, et le refus le dit. `move`
 est l'unique opération qui rechiffre (`plan` puis `apply` dans la transaction
 de l'app, `resealCells` du SDK) ; son absence est la réponse sûre, pas un
 oubli. `copy` décrit l'élément par un arbre (`ItemTree`, `movableCellsOf` pour

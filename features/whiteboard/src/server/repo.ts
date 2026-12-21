@@ -17,6 +17,8 @@ export interface BoardRow {
     files_bytes: number;
     background: string | null;
     theme: string | null;
+    /** La clé d'un tableau scellé, en cellule de l'étage navigateur ; `null` pour un tableau ordinaire. */
+    board_key: string | null;
     created: number;
     updated: number;
 }
@@ -26,6 +28,14 @@ export interface SceneRow {
     workspace_id: number;
     scene: string;
     version: number;
+    sealed: number;
+}
+
+export interface PreviewRow {
+    id: number;
+    workspace_id: number;
+    preview: string;
+    sealed: number;
 }
 
 export interface FileRow {
@@ -42,7 +52,7 @@ export interface FileRow {
 const OF_BOARD = `b.id, b.workspace_id, b.user_id, b.updated_by, b.content, b.scene_bytes, b.version,
     b.preview_bytes, b.preview_version, (b.preview IS NOT NULL) AS has_preview,
     (SELECT COALESCE(SUM(f.bytes), 0) FROM ft_whiteboard_files f WHERE f.board_id = b.id) AS files_bytes,
-    b.background, b.theme, b.created, b.updated`;
+    b.background, b.theme, b.board_key, b.created, b.updated`;
 
 const FILE_COLUMNS = 'id, board_id, file_id, mime, bytes, object_key, created, orphaned_at';
 
@@ -69,6 +79,7 @@ export interface WhiteboardRepo {
             scene: string;
             sceneBytes: number;
             appearance: BoardAppearance;
+            boardKey: string | null;
             at: number;
         }): Promise<number>;
         rename(id: number, workspaceId: number, content: string, userId: number, at: number): Promise<boolean>;
@@ -92,7 +103,7 @@ export interface WhiteboardRepo {
             at: number
         ): Promise<boolean>;
         setPreview(id: number, workspaceId: number, preview: string, bytes: number): Promise<boolean>;
-        previews(ids: readonly number[]): Promise<{ id: number; workspace_id: number; preview: string }[]>;
+        previews(ids: readonly number[]): Promise<PreviewRow[]>;
         remove(id: number, workspaceId: number): Promise<boolean>;
     };
     files: {
@@ -176,8 +187,8 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
                 const res = await q.execute(
                     `INSERT INTO ft_whiteboard_boards
                         (workspace_id, user_id, updated_by, content, scene, scene_bytes, version, background, theme,
-                         created, updated)
-                     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+                         board_key, created, updated)
+                     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
                     [
                         input.workspaceId,
                         input.userId,
@@ -187,6 +198,7 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
                         input.sceneBytes,
                         input.appearance.background,
                         input.appearance.theme,
+                        input.boardKey,
                         input.at,
                         input.at
                     ]
@@ -203,7 +215,8 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
             loadScene(id) {
                 return first(
                     q.query<SceneRow>(
-                        'SELECT id, workspace_id, scene, version FROM ft_whiteboard_boards WHERE id = ?',
+                        `SELECT id, workspace_id, scene, version, (board_key IS NOT NULL) AS sealed
+                           FROM ft_whiteboard_boards WHERE id = ?`,
                         [id]
                     )
                 );
@@ -254,8 +267,9 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
             },
             previews(ids) {
                 if (ids.length === 0) return Promise.resolve([]);
-                return q.query<{ id: number; workspace_id: number; preview: string }>(
-                    'SELECT id, workspace_id, preview FROM ft_whiteboard_boards WHERE id IN (?) AND preview IS NOT NULL',
+                return q.query<PreviewRow>(
+                    `SELECT id, workspace_id, preview, (board_key IS NOT NULL) AS sealed
+                       FROM ft_whiteboard_boards WHERE id IN (?) AND preview IS NOT NULL`,
                     [[...ids]]
                 );
             },
