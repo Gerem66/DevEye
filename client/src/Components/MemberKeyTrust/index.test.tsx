@@ -67,8 +67,9 @@ test('une clé qui n’est plus celle retenue alerte, et demande d’avoir véri
     view(book);
     const alert = screen.getByRole('alert').textContent ?? '';
     assert.match(alert, /Clé changée/);
-    assert.match(alert, /La clé de Sacha n’est plus celle que vous connaissiez/);
-    assert.match(alert, /vérifiez avec elle avant de lui transmettre une clé/);
+    assert.match(alert, /La clé de compte de Sacha n’est plus celle que vous connaissiez/);
+    assert.match(alert, /a désactivé puis réactivé le chiffrement par mot de passe, ou remplacé sa clé de compte/);
+    assert.match(alert, /vérifiez avec elle avant de lui redonner l’accès/);
     assert.ok(!screen.queryByText('Comparée avec Sacha'));
 
     await userEvent.click(screen.getByRole('button', { name: 'J’ai vérifié avec Sacha' }));

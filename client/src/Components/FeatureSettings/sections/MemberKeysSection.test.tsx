@@ -294,7 +294,10 @@ test('prévient qu’un membre en attente a changé de clé, et ne dit plus rien
     const book = paperBook();
     await mount(SEALED, { book });
     const alert = await screen.findByRole('alert');
-    assert.match(alert.textContent ?? '', /Clé changée\. La clé de Sacha n’est plus celle que vous connaissiez/);
+    assert.match(
+        alert.textContent ?? '',
+        /Clé changée\. La clé de compte de Sacha n’est plus celle que vous connaissiez/
+    );
 
     await user.click(screen.getByRole('button', { name: 'J’ai vérifié avec Sacha' }));
     await waitFor(() => assert.ok(!screen.queryByRole('alert')));
@@ -386,7 +389,7 @@ test('dit la clé perdue quand plus personne ne la détient, et la laisse abando
         }
     });
     await screen.findByText('Clé perdue');
-    assert.ok(screen.getByText(/Ceux qui la détenaient ont perdu leur mot de passe et leur code de récupération/));
+    assert.ok(screen.getByText(/Ceux qui la détenaient ont changé de clé de compte, ou n’ont plus de compte/));
     // Personne n'a de clé à transmettre : la promesse faite à ceux qui attendent ne s'affiche pas.
     assert.ok(!screen.queryByText(/Ils la reçoivent dès qu’un membre qui la détient/));
 

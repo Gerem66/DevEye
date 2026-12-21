@@ -354,7 +354,7 @@ export default function MemberKeysSection({
                         <span className={shell.warning}>
                             {stranded.length > 0
                                 ? `${listed.format(stranded)} ${stranded.length > 1 ? 'la détiennent' : 'la détient'} encore, sans plus avoir accès à ${label}. Rendez-${stranded.length > 1 ? 'leur' : 'lui'} cet accès pour rouvrir son contenu.`
-                                : `Ceux qui la détenaient ont perdu leur mot de passe et leur code de récupération, ou n’ont plus de compte. Ce que ${label} contient dans cet espace ne peut plus être ouvert.`}
+                                : `Ceux qui la détenaient ont changé de clé de compte, ou n’ont plus de compte. Ce que ${label} contient dans cet espace ne peut plus être ouvert.`}
                         </span>
                         <span className={shell.fieldHint}>
                             {data.canForget

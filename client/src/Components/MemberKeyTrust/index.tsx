@@ -76,9 +76,10 @@ export default function MemberKeyTrust({
             {standing === 'changed' && (
                 <>
                     <p className={styles.warning} role='alert'>
-                        <strong>Clé changée.</strong> La clé de {username} n’est plus celle que vous connaissiez. C’est
-                        normal si cette personne a réinitialisé son mot de passe. Sinon, quelqu’un cherche peut-être à
-                        se faire passer pour elle : vérifiez avec elle avant de lui transmettre une clé.
+                        <strong>Clé changée.</strong> La clé de compte de {username} n’est plus celle que vous
+                        connaissiez. C’est normal si cette personne a désactivé puis réactivé le chiffrement par mot de
+                        passe, ou remplacé sa clé de compte. Sinon, quelqu’un cherche peut-être à se faire passer pour
+                        elle : vérifiez avec elle avant de lui redonner l’accès.
                     </p>
                     <Button variant='secondary' onClick={confirm} disabled={busy}>
                         J’ai vérifié avec {username}
