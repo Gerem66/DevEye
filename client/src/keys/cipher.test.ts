@@ -7,6 +7,7 @@ import { enablePasswordEncryption, type AccountConnection } from './account';
 import { derive, fakeAccount, proofs, type FakeAccount } from './account.fake';
 import { createCipherSource, type CipherSource } from './cipher';
 import type { MemberKeyConnection } from './memberKeys';
+import { RecoveryCodePendingError } from './recoveryCover';
 import { loadKeyring, type KeyConnection, type Keyring, type WorkspaceKeyring } from './ring';
 import type { SettleConnection } from './settle';
 
@@ -23,6 +24,9 @@ interface Bench {
     refreshed: number;
     /** Le code de récupération du compte ne couvre pas encore ses clés. */
     recoveryLags: boolean;
+    /** Ce que fait le compte de la fenêtre du code neuf : il le note, ou l'écarte. */
+    notes: boolean;
+    covers: number;
 }
 
 /** Une source de chiffres sur un compte de papier, dans un espace personnel ou partagé. */
@@ -35,6 +39,8 @@ function bench(
         ring: null,
         refreshed: 0,
         recoveryLags: false,
+        notes: true,
+        covers: 0,
         source: createCipherSource({
             provider: cryptoProvider,
             agent: {
@@ -55,6 +61,12 @@ function bench(
             activeWorkspace: () => workspace,
             connectionFor: () => conn(account),
             recoveryLags: async () => state.recoveryLags,
+            coverRecovery: async (_instanceId, ring) => {
+                state.covers += 1;
+                if (!state.notes) throw new RecoveryCodePendingError();
+                state.recoveryLags = false;
+                return ring;
+            },
             sealable: () => false,
             passwordEncryption: () => true,
             admit: async (_instanceId, _ring, members) => [...members]
@@ -123,7 +135,7 @@ describe('le chiffre remis à un module', () => {
         assert.equal(account.cells[0].legacy, null);
     });
 
-    it('n’amène rien sous une clé que le code de récupération ne couvre pas encore', async () => {
+    it('ne rend aucun chiffre, et n’amène rien, sous une clé que le code de récupération ne couvre pas encore', async () => {
         const account = fakeAccount();
         const { keys } = await enablePasswordEncryption(conn(account), account.password, false, derive, proofs);
         account.cells.push({ ref: 'a', feature: 'password', label: 'entry', legacy: 'd’avant', sealed: null });
@@ -132,14 +144,24 @@ describe('le chiffre remis à un module', () => {
         account.sent.length = 0;
 
         b.recoveryLags = true;
-        assert.equal((await b.source.cipher('password', 'workspace')).protection, 'escrowed');
+        b.notes = false;
+        b.source.warm();
+        // Qui ne fait que regarder trouve l'étage verrouillé, sans qu'aucune fenêtre s'ouvre.
+        assert.deepEqual(await b.source.look('password', 'workspace'), { status: { state: 'locked' }, cipher: null });
+        assert.equal(await b.source.peek('password', 'workspace'), null);
+        assert.equal(b.covers, 0);
+        // Qui demande le chiffre se voit proposer le code, et n'obtient rien s'il l'écarte.
+        await assert.rejects(b.source.cipher('password', 'workspace'), RecoveryCodePendingError);
+        assert.equal(b.covers, 1);
         assert.equal(account.cells[0].legacy, 'd’avant');
         assert.deepEqual(account.sent, []);
 
-        // Le code est noté : la passe suivante convertit.
-        b.recoveryLags = false;
+        // Le code noté, le chiffre est rendu et la passe convertit.
+        b.notes = true;
         assert.equal((await b.source.cipher('password', 'workspace')).protection, 'zeroKnowledge');
+        assert.equal(b.covers, 2);
         assert.equal(account.cells[0].legacy, null);
+        assert.equal((await b.source.look('password', 'workspace')).status.state, 'ready');
     });
 
     it('prend les clés de l’espace partagé actif, que le serveur garde, sauf pour ce qui est au compte', async () => {
@@ -170,19 +192,17 @@ describe('le chiffre remis à un module', () => {
         );
     });
 
-    it('dit perdu ce qui est scellé sous une clé du compte partie avec un mot de passe oublié', async () => {
+    it('ne dit rien de perdu sous les clés du compte : celle qu’un mot de passe oublié emporte n’a rien scellé', async () => {
         const account = fakeAccount();
         account.lost = [1];
         const b = bench(account, { id: 3, kind: 'personal' });
         b.ring = await loadKeyring(provider, conn(account), null);
+        // Son rang ne se redonne pas.
         assert.equal(b.ring?.current, 2);
 
         const cipher = await b.source.cipher('notes', 'workspace');
         const sealed = await cipher.seal('une note', 'body');
-        assert.deepEqual(
-            [cipher.isLost('S1.1.AAAA'), cipher.isLost(sealed), cipher.isLost('un texte en clair')],
-            [true, false, false]
-        );
+        assert.deepEqual([cipher.isLost('S1.1.AAAA'), cipher.isLost(sealed)], [false, false]);
         assert.equal(await cipher.tryOpen('S1.1.AAAA', 'body'), null);
     });
 
@@ -232,6 +252,12 @@ describe('le chiffre remis à un module', () => {
             b.source.accountOn(7, 'notes', async () => undefined),
             /n’ont pas pu être ouvertes/
         );
+
+        // Là-bas, le code ne couvre pas les clés : rien ne s'y scelle, et la fenêtre ne s'ouvre pas d'ici.
+        b.ring = ring;
+        b.recoveryLags = true;
+        await assert.rejects(b.source.accountOn(7, 'notes', unlock), /Votre compte là-bas doit d’abord noter/);
+        assert.equal(b.covers, 0);
     });
 
     it('sans invite, ne rend rien à un onglet qui n’a pas les clés', async () => {

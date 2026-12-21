@@ -434,9 +434,10 @@ clientTier: {
 - **Le chiffre** (`ClientCipher`) : `seal`, `open`, `tryOpen`, `isLost` et
   `protection`, qui dit qui d'autre pourrait ouvrir ce qu'il scelle.
   `isLost(blob)` répond vrai pour une cellule scellée sous une clé qui
-  n'existe plus (perdue avec un mot de passe oublié, ou abandonnée par un
-  espace partagé dont plus aucun membre ne la détenait) : rien ne l'ouvrira
-  plus, c'est le moment de proposer de retirer ce qu'elle portait. Une
+  n'existe plus (abandonnée par un espace partagé dont plus aucun membre ne
+  la détenait) : rien ne l'ouvrira plus, c'est le moment de proposer de
+  retirer ce qu'elle portait. Jamais sous les clés d'un compte : celle qu'un
+  mot de passe oublié emporte n'a rien scellé. Une
   cellule que `tryOpen` rend `null` sans cela peut s'ouvrir plus tard, ou
   ailleurs.
   `escrowed` : le serveur garde une copie de la clé. `zeroKnowledge` : espace
@@ -446,7 +447,11 @@ clientTier: {
   serveur ne peut pas lire » que sur les deux derniers, et le plus simple est
   de poser `ClientProtectionNote`, qui écrit la phrase juste dans les trois
   cas. `clientCipher()` ouvre l'invite du mot de passe quand l'onglet n'a
-  pas les clés, et lève `UnlockCancelledError` si elle est refermée ;
+  pas les clés, et lève `UnlockCancelledError` si elle est refermée. Quand le
+  code de récupération du compte ne couvre pas encore ses clés, il fait
+  d'abord noter un code neuf, et ne rend rien avant : ce qu'on scellerait
+  partirait avec un mot de passe oublié. Le module n'a rien à écrire pour
+  cela ;
   `peekClientCipher()` ne demande jamais rien et rend `null` à la place : pour
   ce qui se relit sur le geste de quelqu'un d'autre. `{ scope: 'account' }`
   prend les clés du compte quel que soit l'espace affiché, pour une commande
@@ -455,8 +460,9 @@ clientTier: {
   cellule scellée sous un nom ne s'ouvre pas sous un autre, ni dans un autre
   module.
 - **`assertFresh`** refuse ce qui n'est pas une cellule (`validation`) et une
-  cellule scellée sous une clé qui n'est plus la courante (`conflict`, avec le
-  détail `staleKey`, que `isStaleKeyRefusal` de `@deveye/types` reconnaît). Le
+  cellule scellée sous une clé qui n'est plus la courante, ou que le code de
+  récupération du compte ne couvre pas encore (`conflict`, avec le détail
+  `staleKey`, que `isStaleKeyRefusal` de `@deveye/types` reconnaît). Le
   module borne lui-même la taille (`sealedCellSchema.max(...)`), et garde le
   verrou s'il en veut un (`ctx.secrecy.isUnlocked()`).
 - **`withClientKey(manifest, run, { scope? })`** donne à `run` le chiffre que
@@ -464,7 +470,9 @@ clientTier: {
   est ouverte : quand le serveur refuse la cellule pour cela, l'onglet relit
   ses clés et `run` est rappelé une fois avec le nouveau chiffre. Tout geste
   qui scelle puis envoie s'écrit dedans, le scellement compris ; un autre
-  échec, ou un second refus, remonte tel quel.
+  échec, ou un second refus, remonte tel quel. Un `send` fait hors de lui
+  remonte ce refus, et l'onglet relit quand même ses clés : le geste refait
+  passe.
 - **La déclaration** (`FeatureServer.clientTier.cells`) nomme la table, la
   colonne, le nom de la cellule, la clé de la ligne, et l'étage d'où la colonne
   vient (`from`) quand elle existait avant. L'hôte s'en sert pour amener à
@@ -498,8 +506,9 @@ clientTier: {
   (`status` : `waiting` ou `blocked`) : aucun geste de l'onglet n'ouvrira la
   clé, ce n'est ni une panne ni une invite refermée. `useClientKey(manifest)`
   rend l'état (`ready`, `locked`, `waiting`, `blocked`) tenu à jour, le chiffre
-  quand l'onglet le tient déjà, et `ensure()`, qui demande le mot de passe au
-  besoin. Enfin, ses écritures passent par `withClientKey` : la clé se
+  quand l'onglet le tient déjà, et `ensure()`, qui demande au besoin le mot de
+  passe, ou de noter un code de récupération neuf (l'état est `locked` dans
+  les deux cas). Enfin, ses écritures passent par `withClientKey` : la clé se
   renouvelle quand un membre qui la détenait perd son droit, dans le
   navigateur d'un autre membre. `clientTier.renewalAdvice` (une proposition
   sans majuscule ni point final, 120 caractères au plus) dit quoi faire de ce

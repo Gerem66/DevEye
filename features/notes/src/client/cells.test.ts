@@ -81,8 +81,13 @@ describe('les notes privées dans le navigateur', () => {
         assert.deepEqual(await masks(null, of({ sealed, locked: false })), [true, 'locked', '', undefined]);
         // Pas encore chiffrée par le navigateur.
         assert.deepEqual(await masks(cipher, of({ sealed: null, locked: false })), [true, 'waiting', '', undefined]);
-        // Scellée sous une clé que ce navigateur n'a plus.
-        assert.deepEqual(await masks(cipher, of({ sealed: 'autre|x', locked: false })), [true, 'lost', '', undefined]);
+        // Scellée sous une clé que ce navigateur n'a pas.
+        assert.deepEqual(await masks(cipher, of({ sealed: 'autre|x', locked: false })), [
+            true,
+            'unreadable',
+            '',
+            undefined
+        ]);
 
         assert.equal(hasWaiting([of({ sealed: null, locked: false })]), true);
         assert.equal(hasWaiting([of({ sealed: null, locked: true }), of({ sealed, locked: false })]), false);
@@ -109,7 +114,7 @@ describe('les notes privées dans le navigateur', () => {
         );
         await assert.rejects(
             openRecord({ ...META, private: true, sealed: 'autre|x' }, keys),
-            (e: unknown) => e instanceof SealedNoteError && e.mask === 'lost'
+            (e: unknown) => e instanceof SealedNoteError && e.mask === 'unreadable'
         );
     });
 });

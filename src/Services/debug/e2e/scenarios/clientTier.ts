@@ -1,5 +1,14 @@
-import type { ClientKey, SecrecyStatus } from '@deveye/types';
-import { newClientKey, newIdentity, sealedKid } from '@deveye/types/crypto';
+import { isStaleKeyRefusal, type AccountIdentity, type ClientKey, type SecrecyStatus } from '@deveye/types';
+import {
+    newClientKey,
+    newIdentity,
+    newRecoveryCode,
+    normalizeRecoveryCode,
+    recoveryCopyOf,
+    rewrapIdentity,
+    sealedKid,
+    type AesKey
+} from '@deveye/types/crypto';
 
 import { moduleClientCells, moduleManifest } from '@/features/_sdk/register';
 import { convertHeldCell } from '@/Services/clientTier';
@@ -13,6 +22,7 @@ import { deviceAuthKey, deviceCellCipher, deviceCrypto, deviceKeys, freshKdf } f
 import { check, expectRefusal, type E2eContext, type E2eScenario } from '../scenario';
 
 type Mine = { userId: number; keys: ClientKey[] };
+type MyIdentity = { identity: AccountIdentity | null };
 type Status = { status: SecrecyStatus };
 type Pending = { legacy: number; stale: number };
 type Stale = {
@@ -77,6 +87,47 @@ async function enable(account: TestSession): Promise<{ kid: number; sessionKey: 
     });
     check(status.enabled, 'Le chiffrement par mot de passe n’est pas actif');
     return { kid, sessionKey: keys.sessionKey };
+}
+
+/**
+ * Pose un code de récupération neuf, avec la copie de chaque clé du navigateur
+ * du compte et de sa paire de clés : ce que fait « J'ai noté mon code ».
+ */
+async function poseRecoveryCode(account: TestSession, password: { kek: AesKey; sessionKey: string }): Promise<void> {
+    const mine = await account.client.send<Mine>('clientKeys.mine', {});
+    const kdf = freshKdf();
+    const recovery = await deviceKeys(normalizeRecoveryCode(newRecoveryCode(deviceCrypto)), kdf);
+    const clientKeys: { kid: number; recoveryWrapped: string }[] = [];
+    for (const { kid, wrapped } of mine.keys) {
+        if (wrapped === null) continue;
+        clientKeys.push({
+            kid,
+            recoveryWrapped: await recoveryCopyOf(
+                deviceCrypto,
+                { userId: mine.userId, kid },
+                password.kek,
+                recovery.kek,
+                wrapped
+            )
+        });
+    }
+    const { identity } = await account.client.send<MyIdentity>('identity.mine', {});
+    await account.client.send('secrecy.regenerateRecovery', {
+        sessionKey: password.sessionKey,
+        recovery: { salt: kdf.salt, sessionKey: recovery.sessionKey },
+        clientKeys,
+        ...(identity && {
+            identity: {
+                recoveryWrapped: await rewrapIdentity(
+                    deviceCrypto,
+                    mine.userId,
+                    { kek: password.kek, copy: 'password' },
+                    { kek: recovery.kek, copy: 'recovery' },
+                    identity.wrapped
+                )
+            }
+        })
+    });
 }
 
 const kidsOf = (listed: Listed): (number | null)[] =>
@@ -289,6 +340,69 @@ export const clientTier: E2eScenario = {
                 );
                 check(typeof cells[0].key.id === 'number', 'La clé de la ligne manque');
                 check((await cipher.open(cells[0].sealed, CELL)) === entry('un'), 'La cellule exportée ne s’ouvre pas');
+            }
+        },
+        {
+            label: 'Une clé tirée après le code de récupération ne reçoit rien tant qu’un code neuf ne la couvre pas',
+            run: async (ctx) => {
+                const [account] = ctx.accounts;
+                const kid = ctx.state.get('kid') as number;
+                const { status } = await account.client.send<Status>('secrecy.status', {});
+                check(status.kdf?.scheme === 'session', 'Le compte n’est pas chiffré par une clé de l’appareil');
+                const password = await deviceKeys(account.password, status.kdf);
+
+                // Sans code de récupération, rien n'est à couvrir. Avec un code qui couvre la clé, elle reçoit toujours.
+                await poseRecoveryCode(account, password);
+                const covered = await cipherOf(account);
+                await account.client.send('password.add', { sealed: await covered.seal(entry('couverte'), CELL) });
+
+                // Une clé neuve, que l'appareil tire sans le code en main : la courante, sans copie sous lui.
+                const mine = await account.client.send<Mine>('clientKeys.mine', {});
+                const made = await newClientKey(deviceCrypto, { userId: mine.userId, kid: kid + 1 }, password.kek);
+                const { keys } = await account.client.send<Mine>('clientKeys.create', {
+                    kid: kid + 1,
+                    wrapped: made.wrapped
+                });
+                const drawn = keys.find((k) => k.kid === kid + 1);
+                check(
+                    drawn?.state === 'current' && !drawn.recoveryCopy,
+                    'La clé neuve n’est pas la courante, ou a déjà une copie sous le code'
+                );
+
+                const lagging = await cipherOf(account);
+                check(lagging.kid === kid + 1, 'L’appareil ne scelle pas sous la clé neuve');
+                const sealed = await lagging.seal(entry('en retard'), CELL);
+                const refused = await account.client.send('password.add', { sealed }).then(
+                    () => null,
+                    (e: unknown) => e
+                );
+                check(
+                    isStaleKeyRefusal(refused),
+                    `Refus attendu sous une clé sans copie, reçu ${JSON.stringify(refused)}`
+                );
+                // La passe qui amène l'ancien sous la clé courante n'y écrit rien non plus.
+                const page = await account.client.send<Stale>('clientKeys.stale', {});
+                check(page.cells.length > 0, 'Rien n’attend sous l’ancienne clé');
+                const moved: { ref: string; sealed: string }[] = [];
+                for (const cell of page.cells) {
+                    const plain = cell.plain ?? (await lagging.open(cell.sealed ?? '', cell.label));
+                    moved.push({ ref: cell.ref, sealed: await lagging.seal(plain, cell.label) });
+                }
+                await expectRefusal(
+                    account.client.send('clientKeys.reseal', { ticket: page.ticket, cells: moved }),
+                    'conflict'
+                );
+                const before = await account.client.send<Listed>('password.list', {});
+                check(!kidsOf(before).includes(kid + 1), 'Une cellule est entrée sous la clé sans copie');
+
+                // Le code neuf noté, la même cellule passe.
+                await poseRecoveryCode(account, password);
+                await account.client.send('password.add', { sealed });
+                const after = await account.client.send<Listed>('password.list', {});
+                check(
+                    kidsOf(after).filter((k) => k === kid + 1).length === 1,
+                    'La cellule n’est pas entrée une fois la clé couverte'
+                );
             }
         }
     ]

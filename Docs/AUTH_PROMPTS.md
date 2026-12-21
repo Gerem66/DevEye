@@ -129,7 +129,15 @@ serveur, une seule garde : `assertAccountPassword`
   store `client/src/stores/recoveryCode.ts`). La fenêtre ne se ferme que par
   ses boutons ; un code pas encore posé l'est à « J'ai noté mon code ». Elle
   s'ouvre d'elle-même, après un déverrouillage, pour un compte dont le code ne
-  couvre pas toutes ses clés.
+  couvre pas toutes ses clés. Tant qu'il ne les couvre pas, rien ne se chiffre
+  dans le navigateur : un geste qui demande un chiffre (`clientCipher()`)
+  attend cette fenêtre, et la rouvre s'il le faut. L'onglet n'ayant pas gardé
+  la preuve du mot de passe, il le redemande d'abord par `SecrecyGate`, même
+  session ouverte. « Plus tard », offert quand le code n'a pas pu être
+  enregistré, fait échouer le geste avec une phrase qui dit de noter le code
+  (`RecoveryCodePendingError`, `client/src/keys/recoveryCover.ts`). Une
+  fenêtre restée ouverte dans un onglet se referme seule, au retour sur cet
+  onglet, si un code a été posé ailleurs entre-temps.
 
 ## 1 quater. `StepUpGate` : le code avant de piloter une machine
 

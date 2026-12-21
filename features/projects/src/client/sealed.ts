@@ -93,7 +93,7 @@ export const hasWaiting = (summaries: readonly ProjectSummary[]): boolean =>
 export function whySealed(project: Project): string {
     return project.sealed === null
         ? 'Ce projet attend encore d’être chiffré par ce navigateur : reconnectez-vous, puis rouvrez les projets.'
-        : 'Ce projet ne s’ouvre pas avec les clés de ce navigateur : sa clé s’est perdue avec un mot de passe oublié.';
+        : 'Ce projet ne s’ouvre pas avec les clés de ce navigateur.';
 }
 
 export const openColumn = (cipher: Opener | null, column: ProjectColumn): Promise<ProjectColumn> =>

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { STALE_KEY_DETAILS } from '@deveye/types';
+import { sealedKid } from '@deveye/types/crypto';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { fakeServer, paperCell, readPaperCell, Refusal } from 'deveye-sdk-client/testing';
@@ -84,7 +86,7 @@ test('laisse masquée une note privée dont l’onglet n’a pas les clés, et l
     assert.ok(!screen.queryByRole('button', { name: /Déchiffrer/ }));
 });
 
-test('dit ce qu’un mot de passe n’ouvrira pas : une clé perdue, une note pas encore chiffrée par le navigateur', async () => {
+test('dit ce qu’un mot de passe n’ouvrira pas : une note que ses clés n’ouvrent pas, une autre pas encore chiffrée par le navigateur', async () => {
     notes.on('notes.list', () => ({
         notes: [
             { ...sealedNote(paperCell('notes', 'autre', 'illisible ici')), id: 2 },
@@ -130,6 +132,36 @@ test('enregistre une note privée scellée : le serveur ne reçoit ni son titre 
         title: 'Journal relu'
     });
     await screen.findByText('Journal relu');
+});
+
+test('relit les clés de l’onglet quand le serveur refuse la cellule pour sa clé : le second essai passe', async () => {
+    await mount([sealedNote(cell(JOURNAL))]);
+    const { archivedAt: _archivedAt, ...record } = { ...META, id: 2, sortOrder: 1 };
+    void _archivedAt;
+    notes.on('notes.get', () => ({ note: { ...record, private: true as const, sealed: cell(JOURNAL) } }));
+    // La clé a changé ailleurs : cet onglet scelle encore sous l'ancienne.
+    server.ciphers.renewedTo = 2;
+    notes.on('notes.edit', (input: { note: { private: boolean; sealed?: string } }) => {
+        if (sealedKid(input.note.sealed ?? '') !== 2) {
+            throw new Refusal('conflict', 'Les clés de chiffrement ont changé : réessayez', STALE_KEY_DETAILS);
+        }
+        return { note: { ...record, private: true as const, sealed: input.note.sealed ?? null } };
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('Journal de bord'));
+    const title = await screen.findByPlaceholderText('Titre de la note');
+    await user.clear(title);
+    await user.type(title, 'Journal relu');
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await screen.findByText('Les clés de chiffrement ont changé : réessayez');
+
+    await user.click(screen.getByRole('button', { name: 'Enregistrer' }));
+    await screen.findByText('Journal relu');
+    const sent = notes.calls('notes.edit') as { note: { sealed: string } }[];
+    assert.deepEqual(
+        sent.map(({ note }) => sealedKid(note.sealed)),
+        [1, 2]
+    );
 });
 
 test('garde l’éditeur ouvert et le texte tapé quand l’enregistrement est refusé, puis enregistre au second essai', async () => {

@@ -236,12 +236,12 @@ function Notes() {
 
     /**
      * A masked card only *reveals*: chaining straight into the editor would open a
-     * note blind, since its title is precisely what isn't known yet. Celle dont
-     * la clé s'est perdue n'a rien à révéler.
+     * note blind, since its title is precisely what isn't known yet. Celle que
+     * les clés de ce navigateur n'ouvrent pas n'a rien à révéler.
      */
     const openCard = useCallback(
         async (summary: NoteSummary) => {
-            if (summary.mask === 'lost') return;
+            if (summary.mask === 'unreadable') return;
             if (summary.masked) {
                 await revealPrivate();
                 return;
@@ -393,15 +393,15 @@ function Notes() {
         return { byFolder, unfiled, total: filtered.length };
     }, [notes, folders, search]);
 
-    const maskedCount = useMemo(() => notes.filter((n) => n.masked && n.mask !== 'lost').length, [notes]);
+    const maskedCount = useMemo(() => notes.filter((n) => n.masked && n.mask !== 'unreadable').length, [notes]);
     const hasPrivate = useMemo(() => notes.some((n) => n.private), [notes]);
     /** Ce que la liste n'a pas pu montrer, et qu'un mot de passe ne suffira pas à ouvrir. */
     const hidden = useMemo(() => {
-        const lost = notes.filter((n) => n.mask === 'lost').length;
+        const unreadable = notes.filter((n) => n.mask === 'unreadable').length;
         const waiting = notes.filter((n) => n.mask === 'waiting').length;
         return [
-            lost > 0
-                ? `${plural(lost, 'note privée ne s’ouvre pas', 'notes privées ne s’ouvrent pas')} avec les clés de ce navigateur : leur clé s’est perdue avec un mot de passe oublié.`
+            unreadable > 0
+                ? `${plural(unreadable, 'note privée ne s’ouvre pas', 'notes privées ne s’ouvrent pas')} avec les clés de ce navigateur.`
                 : null,
             waiting > 0
                 ? `${plural(waiting, 'note privée attend', 'notes privées attendent')} encore d’être chiffrée${waiting > 1 ? 's' : ''} par ce navigateur : reconnectez-vous, puis rouvrez les notes.`

@@ -55,6 +55,10 @@ interface Tab {
     timers: { fn: () => void; ms: number }[];
     /** Un autre onglet du même navigateur travaille déjà sur la clé. */
     elsewhere: boolean;
+    /** Le code de récupération du compte ne couvre pas encore sa paire de clés. */
+    recoveryLags: boolean;
+    /** Les fois où le code neuf a été proposé à noter. */
+    covers: number;
 }
 
 /** L'onglet d'un membre, assis dans l'espace. `unlocked` : il a déjà donné son mot de passe. */
@@ -70,6 +74,8 @@ function tab(s: FakeSpace, userId: number, unlocked = true): Tab {
         clock: 1_700_000_200_000,
         timers: [],
         elsewhere: false,
+        recoveryLags: false,
+        covers: 0,
         source: null as unknown as CipherSource,
         book: null as unknown as KeyBook
     };
@@ -101,7 +107,12 @@ function tab(s: FakeSpace, userId: number, unlocked = true): Tab {
         activeInstance: () => null,
         activeWorkspace: () => ({ id: s.workspaceId, kind: 'shared' }),
         connectionFor: () => s.conn(userId) as ReturnType<CipherDeps['connectionFor']>,
-        recoveryLags: async () => false,
+        recoveryLags: async () => state.recoveryLags,
+        coverRecovery: async (_instanceId, ring) => {
+            state.covers += 1;
+            state.recoveryLags = false;
+            return ring;
+        },
         sealable: (feature) => feature === s.feature,
         passwordEncryption: () => state.passwordEncryption,
         admit: (instanceId, ring, members) => state.book.admit(instanceId, ring, members),
@@ -302,6 +313,24 @@ describe('un coffre chiffré de bout en bout', () => {
 
         t.opens = null;
         await assert.rejects(t.source.cipher('password', 'workspace'), /invite refermée/);
+    });
+
+    it('reste fermé tant que le code de récupération du compte ne couvre pas sa paire de clés', async () => {
+        const s = await space();
+        await enable(s);
+        const t = tab(s, OWNER);
+        t.recoveryLags = true;
+
+        // Sans rien demander : verrouillé, et aucune fenêtre ne s'ouvre.
+        assert.deepEqual(await t.source.look('password', 'workspace'), { status: { state: 'locked' }, cipher: null });
+        assert.equal(t.covers, 0);
+        // Un coffre que le serveur garde ne dépend pas de la paire : il s'ouvre.
+        assert.equal((await t.source.look('notes', 'workspace')).status.state, 'ready');
+
+        // Le module qui demande le chiffre fait noter le code, puis le reçoit.
+        const cipher = await t.source.cipher('password', 'workspace');
+        assert.equal(t.covers, 1);
+        assert.match(await cipher.seal('secret', 'entry'), /^S1\.2\./);
     });
 
     it('laisse lire un membre qui ne peut pas écrire, sans retenter la conversion à chaque lecture', async () => {

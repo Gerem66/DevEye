@@ -122,8 +122,7 @@ lignes d'un projet confidentiel sont laissées au navigateur.
 Chaque entrée de `fichiers` porte le chemin d'un fichier de l'archive, et les
 lignes de ce fichier dont une valeur y est vide : la clé de la ligne, puis la
 valeur ouverte. `illisibles` compte ce que le navigateur n'a pas su ouvrir : une
-clé perdue avec un mot de passe oublié, une clé abandonnée, ou celle d'un
-espace partagé que ce compte ne détient pas. Si l'écriture échoue, la popup le
+clé abandonnée, ou celle d'un espace partagé que ce compte ne détient pas. Si l'écriture échoue, la popup le
 dit et l'archive reste valable pour tout le reste.
 
 Portée : l'espace personnel et les espaces partagés que le compte **possède**.

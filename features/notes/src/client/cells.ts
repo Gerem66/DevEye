@@ -92,7 +92,7 @@ export async function openList(cipher: Opener | null, listed: readonly ListedNot
             if (note.sealed === null) return masked(note, note.locked ? 'locked' : 'waiting');
             if (!cipher) return masked(note, 'locked');
             const payload = await openPayload(cipher, note.sealed);
-            return payload ? summaryOf(note, payload) : masked(note, 'lost');
+            return payload ? summaryOf(note, payload) : masked(note, 'unreadable');
         })
     );
 }
@@ -110,7 +110,7 @@ export class SealedNoteError extends Error {
         super(
             mask === 'waiting'
                 ? 'Cette note attend encore d’être chiffrée par ce navigateur : reconnectez-vous, puis rouvrez les notes.'
-                : 'Cette note ne s’ouvre pas avec les clés de ce navigateur : sa clé s’est perdue avec un mot de passe oublié.'
+                : 'Cette note ne s’ouvre pas avec les clés de ce navigateur.'
         );
         this.name = 'SealedNoteError';
     }
@@ -125,7 +125,7 @@ export async function openRecord(record: NoteRecord, cipher: () => Promise<Opene
     if (!record.private) return record;
     if (record.sealed === null) throw new SealedNoteError('waiting');
     const payload = await openPayload(await cipher(), record.sealed);
-    if (!payload) throw new SealedNoteError('lost');
+    if (!payload) throw new SealedNoteError('unreadable');
     const { sealed: _sealed, ...meta } = record;
     void _sealed;
     return { ...meta, ...payload };

@@ -12,7 +12,7 @@ import { useMemberKeys } from '@/Components/MemberKeyTrust/memberKeys';
 import { StatusBadge } from '@/Components/StatusBadge';
 import Term from '@/Components/Term';
 import { cryptoProvider } from '@/crypto/provider';
-import { keyAgent } from '@/keys/agent';
+import { coveredKeyring, keyAgent } from '@/keys/agent';
 import { clientCiphers } from '@/keys/ciphers';
 import { disableMemberKeys, enableMemberKeys, forgetMemberKeys } from '@/keys/memberKeys';
 import type { KeyBook } from '@/keys/pins';
@@ -63,10 +63,15 @@ function connection() {
     return conn;
 }
 
-/** Tire la clé de la fonctionnalité dans cet onglet et la pose, scellée pour ce compte. Demande le mot de passe au besoin. */
+/**
+ * Tire la clé de la fonctionnalité dans cet onglet et la pose, scellée pour ce
+ * compte. Demande le mot de passe au besoin, et le code de récupération qui
+ * couvre sa paire de clés : sans lui, cette clé partirait avec un mot de passe
+ * oublié.
+ */
 async function activateHere(slot: Slot): Promise<void> {
     const conn = connection();
-    const ring = await keyAgent.keyring();
+    const ring = await coveredKeyring();
     const provider = await cryptoProvider();
     await withSecrecy(() => enableMemberKeys(provider, conn, ring, slot));
 }

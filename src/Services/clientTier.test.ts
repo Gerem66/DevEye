@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isStaleKeyRefusal } from '@deveye/types';
+import { isStaleKeyRefusal, type UserSecretKeyRow } from '@deveye/types';
 
 import type { Database } from '@/db';
 import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
@@ -74,5 +74,66 @@ describe('featureTierKeysOf', () => {
         assert.ok(heldCipher(keys, 'password'));
         assert.doesNotThrow(() => assertFresh(keys, 'S1.1.AAAA'));
         assert.throws(() => assertFresh(keys, 'S1.2.AAAA'), isStaleKeyRefusal);
+    });
+});
+
+describe('tierKeysOf, dans un espace personnel', () => {
+    const PERSONAL: TierScope = { id: 3, kind: 'personal', ownerUserId: 1 };
+    const WRAPPED = `K1.${'A'.repeat(80)}`;
+
+    /** Un compte, chiffré par mot de passe ou non, avec ou sans code de récupération. */
+    function account(wrapMode: 'password' | 'server', recovery: boolean) {
+        const keys = memoryClientKeys();
+        const row = {
+            user_id: 1,
+            wrap_mode: wrapMode,
+            recovery_wrapped: recovery ? 'copie' : null,
+            recovery_salt: recovery ? Buffer.alloc(16) : null,
+            recovery_version: 1
+        } as unknown as UserSecretKeyRow;
+        const db = {
+            userClientKeys: keys.userClientKeys,
+            userSecretKeys: { get: async () => row }
+        } as unknown as Database;
+        return { db, keys };
+    }
+
+    it('refuse une cellule sous une clé que le code de récupération du compte ne couvre pas encore', async () => {
+        const { db, keys } = account('password', true);
+        await keys.userClientKeys.insertWrapped(1, 1, WRAPPED, null);
+
+        const lagging = await tierKeysOf(db, crypt, PERSONAL);
+        assert.equal(lagging.uncovered, true);
+        // Le refus d'une clé périmée : l'appareil relit ses clés, et y trouve le code à noter.
+        assert.throws(() => assertFresh(lagging, 'S1.1.AAAA'), isStaleKeyRefusal);
+        assert.throws(() => assertFresh(lagging, 'S1.1.AAAA'), /ne couvre pas encore votre clé de chiffrement/);
+        assert.throws(() => assertFresh(lagging, 'en clair'), refused('validation'));
+
+        await keys.userClientKeys.setRecoveryCopy(1, 1, WRAPPED);
+        const covered = await tierKeysOf(db, crypt, PERSONAL);
+        assert.equal(covered.uncovered, false);
+        assert.doesNotThrow(() => assertFresh(covered, 'S1.1.AAAA'));
+    });
+
+    it('ne regarde que la clé courante : une clé en retrait ne reçoit plus rien', async () => {
+        const { db, keys } = account('password', true);
+        await keys.userClientKeys.insertWrapped(1, 1, WRAPPED, null);
+        await keys.userClientKeys.insertWrapped(1, 2, WRAPPED, WRAPPED);
+        await keys.userClientKeys.retireOthers(1, 2);
+
+        const tier = await tierKeysOf(db, crypt, PERSONAL);
+        assert.deepEqual([tier.current, tier.uncovered], [2, false]);
+        assert.doesNotThrow(() => assertFresh(tier, 'S1.2.AAAA'));
+    });
+
+    it('n’attend rien d’un compte sans code de récupération, ni d’une clé que le serveur garde', async () => {
+        const bare = account('password', false);
+        await bare.keys.userClientKeys.insertWrapped(1, 1, WRAPPED, null);
+        const tier = await tierKeysOf(bare.db, crypt, PERSONAL);
+        assert.equal(tier.uncovered, false);
+        assert.doesNotThrow(() => assertFresh(tier, 'S1.1.AAAA'));
+
+        const held = await tierKeysOf(account('server', false).db, crypt, PERSONAL);
+        assert.deepEqual([held.current, held.uncovered, held.held.size], [1, false, 1]);
     });
 });

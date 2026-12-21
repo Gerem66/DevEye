@@ -221,8 +221,8 @@ export type NoteMask =
     | 'locked'
     /** Elle n'a pas encore été chiffrée par le navigateur de son auteur. */
     | 'waiting'
-    /** Sa clé s'est perdue avec un mot de passe oublié. */
-    | 'lost';
+    /** Sa cellule ne s'ouvre avec aucune des clés que ce navigateur tient. */
+    | 'unreadable';
 
 /** Une note dans la liste, telle que l'écran la tient. */
 export interface NoteSummary {

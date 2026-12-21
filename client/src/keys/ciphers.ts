@@ -13,7 +13,7 @@ import {
     getWorkspacesHere,
     onWorkspaceChange
 } from '@/stores/workspace';
-import { keyAgent } from './agent';
+import { coverRecovery, keyAgent, recoveryLags } from './agent';
 import { createCipherSource, type CipherScope, type CipherSource } from './cipher';
 import { createKeyBook } from './pins';
 
@@ -37,12 +37,8 @@ const real = createCipherSource({
         return getWorkspacesHere().find((w) => w.id === id) ?? null;
     },
     connectionFor: (instanceId) => ws.connectionFor(instanceId),
-    recoveryLags: async (instanceId, ring) => {
-        if (ring.held || !ring.uncovered) return false;
-        const conn = ws.connectionFor(instanceId);
-        if (!conn) return true;
-        return (await conn.send('secrecy.status', {})).status.recovery !== null;
-    },
+    recoveryLags,
+    coverRecovery,
     sealable: (feature) => moduleManifest(feature)?.clientTier?.memberKeys === true,
     passwordEncryption: () => getSecrecy().enabled,
     admit: keyBook.admit,
@@ -80,6 +76,7 @@ onWorkspaceChange(() => {
 type Ciphers = Pick<CipherSource, 'cipher' | 'peek' | 'look' | 'accountOn'> & Partial<Pick<CipherSource, 'reread'>>;
 
 let source: Ciphers = real;
+let rereading: Promise<void> | null = null;
 
 /** Les chiffres de l'étage navigateur de cet onglet : ce que `featureApi(...).clientCipher()` rend. */
 export const clientCiphers: Required<Ciphers> & Pick<CipherSource, 'subscribe'> = {
@@ -87,7 +84,12 @@ export const clientCiphers: Required<Ciphers> & Pick<CipherSource, 'subscribe'> 
     peek: (feature, scope) => source.peek(feature, scope),
     look: (feature, scope) => source.look(feature, scope),
     accountOn: (instanceId, feature, unlock) => source.accountOn(instanceId, feature, unlock),
-    reread: () => source.reread?.() ?? Promise.resolve(),
+    reread: () => {
+        rereading ??= (source.reread?.() ?? Promise.resolve()).finally(() => {
+            rereading = null;
+        });
+        return rereading;
+    },
     subscribe: (fn) => real.subscribe(fn)
 };
 
@@ -108,6 +110,15 @@ export async function withClientKey<T>(
         await clientCiphers.reread();
         return run(await clientCiphers.cipher(feature, scope));
     }
+}
+
+/**
+ * Le serveur a refusé une cellule pour sa clé : l'onglet relit les siennes,
+ * que le geste soit rejoué ou non. Refait, il trouve le chiffre du moment.
+ */
+export function rereadOnStaleKey(error: unknown): never {
+    if (isStaleKeyRefusal(error)) void clientCiphers.reread();
+    throw error;
 }
 
 /** Le harnais des tests de composants n'a pas de vraie cryptographie : il pose la sienne, et la retire. */

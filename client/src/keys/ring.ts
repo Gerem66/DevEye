@@ -83,7 +83,7 @@ export interface Keyring {
     identity: KeyringIdentity | null;
     /** Le compte a une paire que son mot de passe n'ouvre pas : seule une paire neuve la remplace ({@link replaceIdentity}). */
     identityUnreadable: boolean;
-    /** Les rangs des clés perdues avec un mot de passe oublié : ce qu'elles scellaient ne s'ouvrira plus. */
+    /** Les rangs des clés perdues avec un mot de passe oublié : ils ne se redonnent pas. */
     lost: ReadonlySet<number>;
     /** Les clés en retrait : ce qu'elles scellent attend d'être rescellé sous la courante. */
     retiring: readonly number[];

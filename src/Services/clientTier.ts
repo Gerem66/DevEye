@@ -56,6 +56,11 @@ export interface TierKeys {
     kids: ReadonlySet<number>;
     /** Les clés que le serveur garde. */
     held: ReadonlyMap<number, AesKey>;
+    /**
+     * Le compte a un code de récupération, et sa clé courante n'a pas de copie
+     * sous lui : ce qu'on y scellerait partirait avec un mot de passe oublié.
+     */
+    uncovered: boolean;
 }
 
 const provider = webCryptoProvider();
@@ -69,11 +74,19 @@ type Value = string | number;
  */
 export async function tierKeysOf(db: Database, crypt: Encryption, scope: TierScope): Promise<TierKeys> {
     let listed: readonly { kid: number; state: 'current' | 'retiring'; held: string | null }[];
+    let uncovered = false;
     if (scope.kind === 'shared') listed = await listWorkspaceClientKeys(db, crypt, scope.id);
     else {
         const secrets = new SecretKeyService(db, crypt);
-        const wrapped = secrets.isPasswordWrapped(await secrets.ensureRow(scope.ownerUserId));
-        listed = await listClientKeys(db, crypt, scope.ownerUserId, wrapped);
+        const row = await secrets.ensureRow(scope.ownerUserId);
+        const own = await listClientKeys(db, crypt, scope.ownerUserId, secrets.isPasswordWrapped(row));
+        const current = own.find((k) => k.state === 'current');
+        uncovered =
+            secrets.recoveryKdfOf(row) !== null &&
+            current !== undefined &&
+            current.wrapped !== null &&
+            !current.recoveryCopy;
+        listed = own;
     }
     const held = new Map<number, AesKey>();
     for (const key of listed) {
@@ -82,7 +95,8 @@ export async function tierKeysOf(db: Database, crypt: Encryption, scope: TierSco
     return {
         current: listed.find((k) => k.state === 'current')?.kid ?? null,
         kids: new Set(listed.map((k) => k.kid)),
-        held
+        held,
+        uncovered
     };
 }
 
@@ -107,7 +121,8 @@ export async function featureTierKeysOf(
     return {
         current: sealed.find((k) => k.state === 'current')?.kid ?? keys.current,
         kids: new Set([...keys.kids, ...sealed.map((k) => k.kid)]),
-        held: keys.held
+        held: keys.held,
+        uncovered: false
     };
 }
 
@@ -138,12 +153,23 @@ export function isHeld(keys: TierKeys, blob: string): boolean {
     return kid !== null && keys.held.has(kid);
 }
 
-/** Lève si `blob` n'est pas une cellule scellée sous la clé courante de l'étage. */
+/**
+ * Lève si `blob` n'est pas une cellule scellée sous la clé courante de l'étage,
+ * ou si cette clé attend encore sa copie sous le code de récupération du
+ * compte. L'appareil relit ses clés sur ce refus : il y trouve le code à noter.
+ */
 export function assertFresh(keys: TierKeys, blob: string): void {
     const kid = sealedKid(blob);
     if (kid === null) throw new FeatureError('validation', 'Ce contenu n’est pas chiffré par le navigateur');
     if (kid !== keys.current) {
         throw new FeatureError('conflict', 'Les clés de chiffrement ont changé : réessayez', STALE_KEY_DETAILS);
+    }
+    if (keys.uncovered) {
+        throw new FeatureError(
+            'conflict',
+            'Votre code de récupération ne couvre pas encore votre clé de chiffrement : réessayez, un code neuf vous sera proposé',
+            STALE_KEY_DETAILS
+        );
     }
 }
 

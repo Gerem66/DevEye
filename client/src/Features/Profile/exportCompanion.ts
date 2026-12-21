@@ -29,9 +29,8 @@ export interface ExportCompanion {
     /** Par chemin du fichier de l'archive que ces lignes complètent : la clé de chaque ligne, et ses valeurs ouvertes. */
     fichiers: Record<string, Record<string, unknown>[]>;
     /**
-     * Les valeurs que ce navigateur n'a pas su ouvrir : leur clé s'est perdue
-     * avec un mot de passe oublié, ou c'est celle d'un espace partagé que ce
-     * compte ne détient pas.
+     * Les valeurs que ce navigateur n'a pas su ouvrir : celles d'un espace
+     * partagé dont ce compte ne détient pas la clé.
      */
     illisibles: number;
 }

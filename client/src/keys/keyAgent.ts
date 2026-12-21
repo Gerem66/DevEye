@@ -59,6 +59,12 @@ export interface KeyAgent {
      */
     replaceIdentity(): Promise<Keyring>;
     /**
+     * Redemande le mot de passe du compte de l'instance active, que l'onglet
+     * tienne déjà ses clés ou non : pour ce qui exige sa preuve, qu'il ne garde
+     * pas. Rend les clés que cette saisie a ouvertes.
+     */
+    reask(): Promise<Keyring>;
+    /**
      * Relit les clés du compte avec ce que l'onglet tient déjà : après un geste
      * qui les a changées sur le serveur (un code de récupération posé, une clé
      * tirée ailleurs). Sans effet sur un onglet qui ne tient rien.
@@ -268,6 +274,14 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
                 emit();
             }
             for (const fn of adopters) fn(instanceId, ring);
+            return ring;
+        },
+        async reask() {
+            const instanceId = deps.activeInstance();
+            await deps.promptPassword();
+            const ring = slots.get(instanceId)?.held.ring ?? (passing?.instanceId === instanceId ? passing.ring : null);
+            passing = null;
+            if (!ring) throw new Error('Les clés de ce navigateur n’ont pas pu être ouvertes.');
             return ring;
         },
         async refresh(instanceId) {

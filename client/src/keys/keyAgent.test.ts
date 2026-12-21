@@ -172,6 +172,29 @@ describe('l’agent de clés', () => {
         assert.equal(two.prompts, 1);
     });
 
+    it('redemande le mot de passe à un onglet qui tient déjà ses clés, pour ce qui exige sa preuve', async () => {
+        const account = await encrypted();
+        const one = tab(account, null);
+        const first = await one.agent.keyring();
+        assert.equal(one.prompts, 1);
+
+        const again = await one.agent.reask();
+        assert.equal(one.prompts, 2);
+        assert.equal(again.current, first.current);
+        assert.equal(one.agent.held(null)?.ring, again);
+
+        // « À chaque action » : la saisie rend ses clés, et l'onglet n'en garde rien pour la demande suivante.
+        const each = tab(account, null);
+        each.singleUse = true;
+        assert.equal((await each.agent.reask()).current, first.current);
+        assert.equal(each.agent.held(null), null);
+        await each.agent.keyring();
+        assert.equal(each.prompts, 2);
+
+        const closed = tab(account, null, null);
+        await assert.rejects(closed.agent.reask(), (e: unknown) => (e as { code?: unknown }).code === 'locked');
+    });
+
     it('ne garde rien pour qui redemande son mot de passe à chaque action', async () => {
         const account = await encrypted();
         const open = tabs();

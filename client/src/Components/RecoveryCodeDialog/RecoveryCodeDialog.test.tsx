@@ -4,7 +4,7 @@ import type { SecrecyStatus } from '@deveye/types';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import { closeRecoveryCode, showRecoveryCode, useRecoveryCodeNotice } from '@/stores/recoveryCode';
+import { closeRecoveryCode, recoveryCodeOutcome, showRecoveryCode, useRecoveryCodeNotice } from '@/stores/recoveryCode';
 import { Refusal } from '@/test/fakeServer';
 import RecoveryCodeDialog from './RecoveryCodeDialog';
 
@@ -106,6 +106,44 @@ test('« Plus tard » referme sans rien poser', async () => {
 
     await closed();
     assert.equal(done, 0);
+});
+
+test('un code que personne n’a demandé dit pourquoi il change, et ce qui reste fermé d’ici là', async () => {
+    render(<RecoveryCodeDialog />);
+    const commit = (): Promise<SecrecyStatus> => Promise.resolve(STATUS);
+    showRecoveryCode({ reason: 'renewal', code: CODE, replaces: true, serverDrawn: true, commit });
+    assert.ok(await screen.findByText(/sont maintenant créés par votre appareil/));
+    assert.ok(screen.getByText(/ce qui est chiffré dans votre navigateur reste fermé d’ici là/));
+
+    showRecoveryCode({ reason: 'renewal', code: CODE, replaces: true, serverDrawn: false, commit });
+    assert.ok(
+        await screen.findByText(/une nouvelle clé de chiffrement, que votre code de récupération actuel ne connaît pas/)
+    );
+    assert.ok(screen.getByText(/ce qui est chiffré dans votre navigateur reste fermé d’ici là/));
+    closeRecoveryCode();
+    await closed();
+});
+
+test('ce qui attend le code apprend qu’il est posé, ou remis à plus tard', async () => {
+    const user = userEvent.setup();
+    render(<RecoveryCodeDialog />);
+    showRecoveryCode({ reason: 'renewal', code: CODE, replaces: true, commit: () => Promise.resolve(STATUS) });
+    const posed = recoveryCodeOutcome();
+    await user.click(await screen.findByRole('button', { name: 'J’ai noté mon code' }));
+    assert.equal(await posed, 'posed');
+    await closed();
+
+    showRecoveryCode({
+        reason: 'renewal',
+        code: CODE,
+        replaces: true,
+        commit: () => Promise.reject(new Refusal('internal', 'boom'))
+    });
+    const left = recoveryCodeOutcome();
+    await user.click(await screen.findByRole('button', { name: 'J’ai noté mon code' }));
+    await user.click(await screen.findByRole('button', { name: 'Plus tard' }));
+    assert.equal(await left, 'left');
+    await closed();
 });
 
 test('un code demandé depuis les réglages s’annule : l’actuel reste', async () => {

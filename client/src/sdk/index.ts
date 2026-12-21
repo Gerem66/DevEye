@@ -7,7 +7,7 @@
 import { useEffect, useRef, type ChangeEvent } from 'react';
 
 import { ws, type SendOptions } from '@/api/ws';
-import { clientCiphers, withClientKey as withClientKeyOf } from '@/keys/ciphers';
+import { clientCiphers, rereadOnStaleKey, withClientKey as withClientKeyOf } from '@/keys/ciphers';
 import { useClientKey as useClientKeyOf } from '@/keys/useClientKey';
 import { useLiveSegment } from '@/live/useLiveSegment';
 import { startTeleport, type LiveSegmentKind } from '@/stores/live';
@@ -343,7 +343,7 @@ export function featureApi<const M extends FeatureManifest>(manifest: M) {
             input: z.input<Extract<Commands, { command: N }>['input'] & ZodType>,
             opts?: SendOptions
         ): Promise<z.output<Extract<Commands, { command: N }>['output'] & ZodType>> {
-            return ws.send(name as never, input as never, opts) as never;
+            return ws.send(name as never, input as never, opts).catch(rereadOnStaleKey) as never;
         },
         /**
          * L'étage navigateur de l'espace actif, ou du compte (`scope: 'account'`,

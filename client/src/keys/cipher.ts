@@ -20,6 +20,7 @@ import {
     type MemberKeyView,
     type RenewalOutcome
 } from './memberKeys';
+import { RecoveryCodePendingError } from './recoveryCover';
 import type { Keyring } from './ring';
 import { settleAccountTier, type SettleConnection } from './settle';
 
@@ -98,10 +99,15 @@ export interface CipherDeps {
     connectionFor: (instanceId: number | null) => (SettleConnection & MemberKeyConnection) | null;
     /**
      * Le compte a un code de récupération qui ne couvre pas encore ces clés :
-     * ce qu'on scellerait dessous serait perdu avec un mot de passe oublié,
-     * alors que l'étage d'où il vient s'en relève encore.
+     * ce qu'on scellerait dessous serait perdu avec un mot de passe oublié.
+     * L'onglet ne rend pas de chiffre d'ici là.
      */
     recoveryLags: (instanceId: number | null, ring: Keyring) => Promise<boolean>;
+    /**
+     * Fait noter au compte de l'instance active un code de récupération qui
+     * couvre ces clés, et les rend relues. Lève quand il ne l'a pas noté.
+     */
+    coverRecovery: (instanceId: number | null, ring: Keyring) => Promise<Keyring>;
     /** La fonctionnalité peut être scellée de bout en bout dans un espace partagé : les autres n'ont rien à relire. */
     sealable: (feature: string) => boolean;
     /** Le compte de l'instance active est chiffré par mot de passe : son déverrouillage lui donne une paire de clés. */
@@ -145,6 +151,11 @@ interface Outcome {
 }
 
 const LOCKED: KeyLook = { status: { state: 'locked' }, cipher: null };
+/**
+ * Une clé du compte partie avec un mot de passe oublié n'a rien scellé : aucun
+ * chiffre n'est rendu sur une clé que le code de récupération ne couvre pas.
+ */
+const NONE_LOST: ReadonlySet<number> = new Set();
 const blocked = (reason: Extract<ClientKeyStatus, { state: 'blocked' }>['reason']): KeyLook => ({
     status: { state: 'blocked', reason },
     cipher: null
@@ -156,8 +167,12 @@ const blocked = (reason: Extract<ClientKeyStatus, { state: 'blocked' }>['reason'
  *
  * Avant de rendre celui du compte, ce navigateur finit d'amener son espace
  * personnel sous la clé courante : un module ne lit que des cellules qu'il
- * sait ouvrir. Il attend pour cela que le code de récupération du compte
- * couvre cette clé.
+ * sait ouvrir.
+ *
+ * Aucun chiffre n'est rendu sur des clés que le code de récupération du compte
+ * ne couvre pas encore : un mot de passe oublié emporterait ce qu'on y
+ * scellerait. Qui le demande se voit d'abord proposer de noter un code neuf ;
+ * qui ne fait que regarder trouve l'étage verrouillé.
  *
  * Dans un espace partagé, le serveur garde la clé, sauf pour une
  * fonctionnalité scellée de bout en bout : sa clé est alors celle que ses
@@ -229,8 +244,8 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         const quiet = outcome?.settled === true && !outcome.draining;
         const cells = cellCipher(provider, feature, ring);
         return ring.held
-            ? ready(cells, 'escrowed', false, ring.lost)
-            : ready(cells, quiet ? 'zeroKnowledge' : 'escrowed', !quiet, ring.lost);
+            ? ready(cells, 'escrowed', false, NONE_LOST)
+            : ready(cells, quiet ? 'zeroKnowledge' : 'escrowed', !quiet, NONE_LOST);
     }
 
     // ── Les fonctionnalités scellées de bout en bout d'un espace partagé ──
@@ -435,8 +450,12 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
             views.delete(`${instanceId}:${workspaceId}`);
             return sealedLook(feature, workspaceId, ask, again, true);
         }
-        const ring = ask ? await deps.agent.keyring() : held;
+        let ring = ask ? await deps.agent.keyring() : held;
         if (!ring) return LOCKED;
+        if (await deps.recoveryLags(instanceId, ring)) {
+            if (!ask) return LOCKED;
+            ring = await deps.coverRecovery(instanceId, ring);
+        }
         if (!ring.identity) return blocked('lost');
         let keys: ReadonlyMap<number, AesKey>;
         try {
@@ -487,7 +506,7 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         const shared = sharedWorkspace(scope);
         if (shared !== null) return (await sealedLook(feature, shared, false)) ?? escrowed(feature, shared);
         const ring = await deps.agent.peek();
-        if (!ring) return LOCKED;
+        if (!ring || (await deps.recoveryLags(deps.activeInstance(), ring))) return LOCKED;
         return accountLook(await deps.provider(), feature, ring, known.get(ring));
     }
 
@@ -542,7 +561,8 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
                 throw new Error('Les clés de ce navigateur n’ont pas pu être ouvertes.');
             }
             const instanceId = deps.activeInstance();
-            const ring = await deps.agent.keyring();
+            let ring = await deps.agent.keyring();
+            if (await deps.recoveryLags(instanceId, ring)) ring = await deps.coverRecovery(instanceId, ring);
             const outcome = await settle(instanceId, ring);
             const { cipher } = accountLook(await deps.provider(), feature, ring, outcome);
             if (!cipher) throw new Error('Les clés de ce navigateur n’ont pas pu être ouvertes.');
@@ -557,7 +577,13 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
                 ring = deps.agent.held(instanceId)?.ring ?? null;
             }
             if (!ring) throw new Error('Les clés de cette instance n’ont pas pu être ouvertes.');
-            return build(cellCipher(await deps.provider(), feature, ring), 'escrowed', ring.lost);
+            // La fenêtre du code neuf ne s'ouvre que sur l'instance affichée.
+            if (await deps.recoveryLags(instanceId, ring)) {
+                throw new RecoveryCodePendingError(
+                    'Votre compte là-bas doit d’abord noter son nouveau code de récupération : ouvrez cette instance, puis recommencez.'
+                );
+            }
+            return build(cellCipher(await deps.provider(), feature, ring), 'escrowed', NONE_LOST);
         },
         warm() {
             const instanceId = deps.activeInstance();

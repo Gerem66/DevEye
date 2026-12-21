@@ -5,7 +5,12 @@ import Button from '@/Components/Button';
 import { Dialog } from '@/Components/Dialog';
 import ErrorNote, { type ErrorNoteInput } from '@/Components/ErrorNote';
 import { copyText } from '@/copyText';
-import { closeRecoveryCode, useRecoveryCodeNotice, type RecoveryCodeNotice } from '@/stores/recoveryCode';
+import {
+    closeRecoveryCode,
+    confirmRecoveryCode,
+    useRecoveryCodeNotice,
+    type RecoveryCodeNotice
+} from '@/stores/recoveryCode';
 
 import styles from './RecoveryCodeDialog.module.css';
 
@@ -14,7 +19,11 @@ function title({ reason, replaces }: RecoveryCodeNotice): string {
     return reason === 'asked' && replaces ? 'Nouveau code de récupération' : 'Code de récupération';
 }
 
-function describe({ reason, replaces }: RecoveryCodeNotice): string {
+/** Ce qui attend un code que personne n'a demandé : rien ne se chiffre dans le navigateur avant lui. */
+const UNTIL_NOTED =
+    'Notez celui-ci à la place de l’ancien : il ne sera plus affiché. L’ancien reste valable tant que vous n’avez pas confirmé, et ce qui est chiffré dans votre navigateur reste fermé d’ici là.';
+
+function describe({ reason, replaces, serverDrawn }: RecoveryCodeNotice): string {
     if (reason === 'enabled') {
         return 'Si vous oubliez votre mot de passe, ce code est le seul moyen de retrouver vos données. Notez-le en lieu sûr : il ne sera plus affiché.';
     }
@@ -23,7 +32,9 @@ function describe({ reason, replaces }: RecoveryCodeNotice): string {
             ? 'Notez ce code en lieu sûr : il ne sera plus affiché. Il remplacera l’actuel dès que vous aurez confirmé.'
             : 'Si vous oubliez votre mot de passe, ce code est le seul moyen de retrouver vos données. Notez-le en lieu sûr : il ne sera plus affiché, et servira dès que vous aurez confirmé.';
     }
-    return 'Les codes de récupération sont maintenant créés par votre appareil, sans que le service les connaisse. Notez celui-ci à la place de l’ancien : il ne sera plus affiché. L’ancien reste valable tant que vous n’avez pas confirmé.';
+    return serverDrawn
+        ? `Les codes de récupération sont maintenant créés par votre appareil, sans que le service les connaisse. ${UNTIL_NOTED}`
+        : `Votre compte a une nouvelle clé de chiffrement, que votre code de récupération actuel ne connaît pas. ${UNTIL_NOTED}`;
 }
 
 /**
@@ -59,8 +70,7 @@ export default function RecoveryCodeDialog() {
                 setSaving(false);
             }
         }
-        closeRecoveryCode();
-        notice.onDone?.();
+        confirmRecoveryCode();
     };
 
     // Un code que personne n'a demandé ne s'écarte que si son enregistrement échoue : l'ancien vaut toujours.

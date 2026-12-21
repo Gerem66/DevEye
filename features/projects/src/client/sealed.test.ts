@@ -98,7 +98,7 @@ describe('un projet confidentiel dans le navigateur', () => {
         const waiting = await openProject(cipher, project(null));
         assert.deepEqual([isSealed(waiting), waiting.title], [true, '']);
         assert.match(whySealed(waiting), /attend encore d’être chiffré/);
-        assert.match(whySealed(sealed), /clé s’est perdue/);
+        assert.match(whySealed(sealed), /ne s’ouvre pas avec les clés de ce navigateur/);
     });
 
     it('masque au portefeuille un projet resté scellé, et sait qu’il en attend un', async () => {

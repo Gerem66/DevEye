@@ -266,14 +266,27 @@ clé         = 32 octets tirés dans le navigateur, emballés par clientKek (`K1
 - **Mot de passe oublié** : le code de récupération rouvre les clés qui avaient
   leur copie sous lui, dans la page du lien, qui les remet sous le nouveau mot
   de passe et sous le code neuf. Une clé sans copie n'a plus rien qui l'ouvre :
-  elle est perdue, avec ce qu'elle scellait. Sa ligne reste, vidée (`lost`),
-  pour que son rang ne soit jamais redonné à une autre clé. Sans code, un mot
-  de passe oublié perd cet étage.
+  elle est perdue. Elle n'a rien scellé (voir le point suivant). Sa ligne
+  reste, vidée (`lost`), pour que son rang ne soit jamais redonné à une autre
+  clé. Sans code, un mot de passe oublié perd cet étage.
 - **Le code qui ne couvre pas tout** : un code tiré par le serveur, une clé
   sans copie sous le code, ou la paire de clés du compte sans la sienne, et le
   prochain déverrouillage par le mot de passe ouvre une fenêtre avec un code
   neuf, qui ne se ferme que par « J'ai noté mon code »
   (`client/src/stores/recoveryCode.ts`). L'ancien vaut jusque-là.
+- **Rien ne se scelle sous une clé que le code ne couvre pas.** Tant que le
+  compte a un code de récupération qui ne couvre pas toutes ses clés, l'onglet
+  ne rend aucun chiffre : ni celui du compte, ni celui d'une fonctionnalité
+  scellée de bout en bout, qui passe par sa paire de clés. Qui le demande se
+  voit proposer la fenêtre du code neuf, après son mot de passe si l'onglet
+  n'en a plus la preuve, et reçoit le chiffre une fois le code noté
+  (`client/src/keys/recoveryCover.ts`) ; qui ne fait que regarder trouve
+  l'étage verrouillé. Le serveur tient la même règle de son côté : il refuse
+  une cellule scellée sous la clé courante d'un compte tant qu'elle n'a pas sa
+  copie sous le code (`assertFresh`, `src/Services/clientTier.ts`), y compris
+  celles de la conversion. Une clé qu'un mot de passe oublié emporte n'a donc
+  jamais rien porté. Un compte sans code de récupération n'est pas concerné :
+  il n'a rien qui le relèverait d'un mot de passe oublié.
 - **Dans l'onglet** (`client/src/keys/`) : les clés ne vivent qu'en mémoire,
   jamais dans `localStorage` ni IndexedDB, et ne sont pas extractibles quand le
   navigateur fournit WebCrypto. Elles sont lâchées dès que le serveur dit la
@@ -444,10 +457,10 @@ d'historique (voir [Projets](#projets--létage-choisi-par-lutilisateur)).
   (`clientKeys.stale`), le navigateur la scelle et la renvoie
   (`clientKeys.reseal`). Le droit de réécrire ne vaut que pour les cellules
   d'une page lue session déverrouillée, et expire au bout de cinq minutes.
-- **Le code de récupération d'abord.** Cette conversion attend que le code de
-  récupération du compte couvre la clé du navigateur : tant qu'un code neuf
-  n'est pas noté, les données restent sous l'étage de session, que l'ancien
-  code sait encore relever.
+- **Le code de récupération d'abord.** Cette conversion attend, comme toute
+  écriture de l'étage, que le code de récupération du compte couvre la clé du
+  navigateur : tant qu'un code neuf n'est pas noté, les données restent sous
+  l'étage de session, que l'ancien code sait encore relever.
 - **Une clé en retrait** (celle que le serveur gardait avant l'activation du
   chiffrement par mot de passe) : le navigateur rescelle sous la clé courante
   ce qu'elle scellait, dès qu'il reçoit ses clés, puis le serveur oublie

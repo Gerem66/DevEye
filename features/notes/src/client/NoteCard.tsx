@@ -64,18 +64,18 @@ export default function NoteCard({ note, folders, draggable, onOpen, onMove, onD
     };
 
     if (note.masked) {
-        // Une clé perdue ne revient pas : la carte le dit au lieu d'offrir un déverrouillage.
-        const lost = note.mask === 'lost';
+        // Le mot de passe n'y changerait rien : la carte le dit au lieu d'offrir un déverrouillage.
+        const unreadable = note.mask === 'unreadable';
         return (
             <button
                 type='button'
                 className={`${styles.card} ${styles.cardMasked}`}
                 onClick={() => onOpen(note)}
-                aria-label={lost ? 'Note privée illisible' : 'Note privée, déchiffrer'}
+                aria-label={unreadable ? 'Note privée illisible' : 'Note privée, déchiffrer'}
                 {...dnd}
             >
                 <span className={`icon ${styles.maskedIcon} icon-lock`} />
-                <span className={styles.maskedLabel}>{lost ? 'Note privée illisible' : 'Note privée'}</span>
+                <span className={styles.maskedLabel}>{unreadable ? 'Note privée illisible' : 'Note privée'}</span>
             </button>
         );
     }

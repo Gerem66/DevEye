@@ -180,6 +180,6 @@ export default function ArchivePopup() {
 
 /** Une note masquée n'a pas livré son titre. */
 function noteLabel(note: NoteSummary): string {
-    if (note.masked) return note.mask === 'lost' ? 'Note privée illisible' : 'Note privée';
+    if (note.masked) return note.mask === 'unreadable' ? 'Note privée illisible' : 'Note privée';
     return note.title || 'Sans titre';
 }
