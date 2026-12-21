@@ -54,6 +54,7 @@ const KEY = paperCell('la clé du tableau');
 const TITLE = sealedText('t');
 const PREVIEW = 'data:image/webp;base64,UklGRhIAAABXRUJQVlA4TAYAAAAvQWxvAGs=';
 const CLIENT = '11111111-1111-4111-8111-111111111111';
+const OTHER = '22222222-2222-4222-8222-222222222222';
 
 const clear = (id: string): SceneElement => ({
     id,
@@ -354,7 +355,6 @@ describe('un tableau scellé, une fois créé', () => {
 
     it('ferme sa porte à une session verrouillée, sans toucher aux tableaux ordinaires', async () => {
         const b = await withBoards();
-        await handlerFor(whiteboardJoin)(b.ctx, { boardId: b.sealed, clientId: CLIENT });
         const locked = b.locked();
         const boardId = b.sealed;
         const refused = { code: 'locked' };
@@ -362,7 +362,7 @@ describe('un tableau scellé, une fois créé', () => {
         await assert.rejects(handlerFor(whiteboardJoin)(locked, { boardId, clientId: CLIENT }), refused);
         await assert.rejects(
             handlerFor(whiteboardPush)(locked, { boardId, clientId: CLIENT, elements: [envelope('z')] }),
-            refused
+            { code: 'conflict' }
         );
         await assert.rejects(handlerFor(whiteboardRename)(locked, { boardId, title: '', sealedTitle: TITLE }), refused);
         await assert.rejects(handlerFor(whiteboardSetPreview)(locked, { boardId, sealed: TITLE }), refused);
@@ -385,6 +385,32 @@ describe('un tableau scellé, une fois créé', () => {
             (await handlerFor(whiteboardRename)(locked, { boardId: b.ordinary, title: 'Plan' })).board.title,
             'Plan'
         );
+    });
+
+    it('laisse dessiner qui s’est assis session déverrouillée, sans rien redemander', async () => {
+        const b = await withBoards();
+        const boardId = b.sealed;
+        await handlerFor(whiteboardJoin)(b.ctx, { boardId, clientId: CLIENT });
+        // Un compte qui valide chaque action : sa session est de nouveau verrouillée dès la commande suivante.
+        const locked = b.locked();
+
+        const pushed = await handlerFor(whiteboardPush)(locked, {
+            boardId,
+            clientId: CLIENT,
+            elements: [envelope('z')]
+        });
+        assert.equal(pushed.accepted, 1);
+        await handlerFor(whiteboardSetPreview)(locked, { boardId, sealed: TITLE });
+        await handlerFor(whiteboardSetAppearance)(locked, { boardId, theme: 'dark' });
+        assert.deepEqual((await handlerFor(whiteboardFiles)(locked, { boardId, fileIds: ['f1'] })).missing, ['f1']);
+
+        // Ce qui ne vient pas de l'éditeur ouvert redemande le mot de passe, assis ou non.
+        const refused = { code: 'locked' };
+        await assert.rejects(handlerFor(whiteboardRename)(locked, { boardId, title: '', sealedTitle: TITLE }), refused);
+        await assert.rejects(handlerFor(whiteboardRemove)(locked, { boardId }), refused);
+        await assert.rejects(handlerFor(whiteboardJoin)(locked, { boardId, clientId: OTHER }), refused);
+        // Revenir à son propre siège (une trame perdue, un onglet réveillé) ne redemande rien.
+        assert.equal((await handlerFor(whiteboardJoin)(locked, { boardId, clientId: CLIENT })).sealed?.key, KEY);
     });
 
     it('ne se duplique, ne se projette ni ne se copie par le serveur, et ne dit pas son titre', async () => {

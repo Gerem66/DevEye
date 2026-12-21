@@ -81,9 +81,11 @@ function refuseSecret(ctx: FeatureContext, scope: AttemptScope, action: string, 
  * leur `SecureStore`, donc l'ancienne ligne, et liraient encore l'étage de session
  * sous la clé serveur. L'époque d'accès les force à tout rebâtir.
  */
-function wrapModeChanged(ctx: FeatureContext): void {
+async function wrapModeChanged(ctx: FeatureContext): Promise<void> {
     ctx.secure.invalidate();
     invalidateAccess();
+    // L'époque ne se relit qu'à la commande suivante : les connexions assises du compte retrouvent leurs droits d'ici.
+    await ctx.live?.resync(ctx.db, ctx.workspaceId);
 }
 
 /** Ce que l'appareil a remis d'un code de récupération, en octets. */
@@ -172,7 +174,7 @@ export const secrecyUnlockFeature: FeatureDefinition<
             if (user?.auth_scheme === 'password') {
                 await checkPasswordProof(ctx.db, ctx.secretKeys, user, { password: input.password });
             }
-            wrapModeChanged(ctx);
+            await wrapModeChanged(ctx);
         }
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
         ctx.audit({ action: 'secrecy.unlock', description: 'Coffre chiffré déverrouillé pour la session' });
@@ -227,7 +229,7 @@ export const secrecyEnableFeature: FeatureDefinition<
         // Keep the session unlocked so the user isn't immediately prompted
         // (unless their window is 0, in which case rememberSessionDek wipes it).
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
-        wrapModeChanged(ctx);
+        await wrapModeChanged(ctx);
         await announceIdentity(ctx.db, ctx.live, ctx.userId);
         ctx.audit({
             action: 'secrecy.enable',
@@ -278,7 +280,7 @@ export const secrecyDisableFeature: FeatureDefinition<
             await forgetCopiesOf(tx, ctx.userId);
         });
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
-        wrapModeChanged(ctx);
+        await wrapModeChanged(ctx);
         await announceIdentity(ctx.db, ctx.live, ctx.userId);
         ctx.audit({
             action: 'secrecy.disable',
@@ -382,7 +384,7 @@ export const secrecyRegenerateRecoveryFeature: FeatureDefinition<
             await setIdentityRecoveryCopy(tx, ctx.userId, input.identity);
         });
         rememberSessionDek(ctx.sessionId, ctx.userId, dek, await graceMs(ctx));
-        wrapModeChanged(ctx);
+        await wrapModeChanged(ctx);
         ctx.audit({
             action: 'secrecy.regenerateRecovery',
             level: 'warning',

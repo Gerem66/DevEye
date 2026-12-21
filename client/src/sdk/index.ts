@@ -7,6 +7,7 @@
 import { useEffect, useRef, type ChangeEvent } from 'react';
 
 import { ws, type SendOptions } from '@/api/ws';
+import { cryptoProvider } from '@/crypto/provider';
 import { clientCiphers, rereadOnStaleKey, withClientKey as withClientKeyOf } from '@/keys/ciphers';
 import { useClientKey as useClientKeyOf } from '@/keys/useClientKey';
 import { useLiveSegment } from '@/live/useLiveSegment';
@@ -22,6 +23,7 @@ export type { LiveSegmentKind };
 export type InputChange = ChangeEvent<HTMLInputElement>;
 import type { FeatureManifest, ManifestCommand } from '@deveye/types/sdk';
 import type { ClientCipher, ClientKeyStatus } from '@deveye/types/sdk/client';
+import { newItemKey as newItemKeyOf, openItemKey as openItemKeyOf, type ItemCipher } from '@deveye/types/crypto';
 import type { z, ZodType } from 'zod';
 
 // ── Le kit d'interface ─────────────────────────────────────────────────────
@@ -218,7 +220,7 @@ export { useFeatureLifecycle } from '@/Features/useFeatureLifecycle';
  * appelant est monté (`null` = rien demander).
  */
 export { useRequestPopupWidth } from '@/stores/popupWidth';
-export { useLiveCursorSurface, type LiveCursorSurface } from '@/live/cursorSurface';
+export { useLiveCursorsOff, useLiveCursorSurface, type LiveCursorSurface } from '@/live/cursorSurface';
 export { onLiveCursors } from '@/stores/live';
 /** La pastille d'identité d'un membre, commune à toute feature qui nomme quelqu'un. */
 export { Avatar } from '@/Components/Avatar/Avatar';
@@ -295,6 +297,7 @@ export {
     touchSecrecy,
     UnlockCancelledError,
     useSecrecy,
+    useSecrecyHold,
     withSecrecy
 } from '@/stores/secrecy';
 export type { SecrecyState } from '@/stores/secrecy';
@@ -330,6 +333,21 @@ export function withClientKey<T>(
     opts?: { scope?: 'workspace' | 'account' }
 ): Promise<T> {
     return withClientKeyOf(manifest.id, opts?.scope ?? 'workspace', run);
+}
+
+/**
+ * Tire la clé propre à un élément du module, pour ce qui est trop gros ou
+ * trop dispersé pour des colonnes déclarées. `cell` est cette clé, scellée par
+ * `cipher` sous `label` : elle se range dans une colonne déclarée, et les
+ * parties de l'élément se scellent avec le chiffre rendu.
+ */
+export async function newItemKey(cipher: ClientCipher, label: string): Promise<{ cell: string; cipher: ItemCipher }> {
+    return newItemKeyOf(await cryptoProvider(), cipher, label);
+}
+
+/** Le chiffre d'un élément, depuis la cellule de sa clé. Lève quand `cipher` n'ouvre pas la cellule. */
+export async function openItemKey(cipher: ClientCipher, label: string, cell: string): Promise<ItemCipher> {
+    return openItemKeyOf(await cryptoProvider(), cipher, label, cell);
 }
 
 export function featureApi<const M extends FeatureManifest>(manifest: M) {

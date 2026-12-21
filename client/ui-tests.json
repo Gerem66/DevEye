@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 625,
+  "ceiling": 624,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -621,7 +621,6 @@
     "features/whiteboard/src/client/BoardGeneralPanel.tsx",
     "features/whiteboard/src/client/BoardGrid.tsx",
     "features/whiteboard/src/client/ExportDialog.tsx",
-    "features/whiteboard/src/client/Whiteboard.tsx",
     "features/whiteboard/src/client/WhiteboardWidget.tsx",
     "features/whiteboard/src/client/excalidraw/Host.tsx",
     "features/whiteboard/src/client/excalidraw/RemoteSelections.tsx",

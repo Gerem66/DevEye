@@ -3,7 +3,7 @@ import type { SecretKeys } from '@deveye/types/crypto';
 import { ws } from '@/api/ws';
 import { cryptoProvider } from '@/crypto/provider';
 import { closeRecoveryCode, offerRecoveryRenewal, recoveryCodeOutcome, renewalShown } from '@/stores/recoveryCode';
-import { getSecrecy, onSecrecyLocked, promptPassword } from '@/stores/secrecy';
+import { getSecrecy, onSecrecyLocked, onSecrecyModeChange, promptPassword } from '@/stores/secrecy';
 import { getActiveInstanceId } from '@/stores/workspace';
 import { createKeyAgent } from './keyAgent';
 import { createRecoveryCover } from './recoveryCover';
@@ -21,6 +21,8 @@ export const keyAgent = createKeyAgent({
 
 // Le serveur vient d'oublier la clé de la session : l'onglet lâche les siennes avec.
 onSecrecyLocked(() => keyAgent.forget(getActiveInstanceId()));
+// Le compte a changé de mode : les clés lues sous l'autre se relisent, et celles qui ne s'ouvrent plus tombent.
+onSecrecyModeChange(() => void keyAgent.refresh(getActiveInstanceId()).catch(() => {}));
 
 /**
  * Le mot de passe vient d'ouvrir la session de cette instance : l'onglet garde

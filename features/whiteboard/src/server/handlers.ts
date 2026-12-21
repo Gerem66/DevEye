@@ -61,12 +61,23 @@ const LOCKED = 'Password encryption is locked; unlock with your password';
 
 /**
  * Le serveur ne lit pas un tableau scellé, mais il en garde la porte : une
- * session verrouillée n'y entre pas, n'y écrit rien et ne le supprime pas.
+ * session verrouillée n'y entre pas, ne le renomme pas et ne le supprime pas.
  * Lève `locked`, et le client rouvre l'invite. Sans effet pour un compte sans
  * chiffrement par mot de passe.
  */
 async function assertUnlocked(ctx: Ctx, sealed: boolean): Promise<void> {
     if (sealed && !(await ctx.secrecy.isUnlocked())) throw new FeatureError('locked', LOCKED);
+}
+
+/**
+ * Ce que l'éditeur ouvert envoie de lui-même (une image, l'aperçu, le fond, le
+ * retour à son siège après une trame perdue) ne redemande rien à qui est
+ * assis : s'asseoir a exigé la session déverrouillée, et un compte qui valide
+ * chaque action ne pourrait pas dessiner autrement.
+ */
+async function assertSeatedOrUnlocked(ctx: Ctx, row: BoardRow, clientId?: string): Promise<void> {
+    if (row.board_key === null || whiteboard().sessions.seats(row.id, ctx.userId, clientId)) return;
+    await assertUnlocked(ctx, true);
 }
 
 /** Les éléments d'un import, sans ce qui est déjà supprimé : rien à garder d'un autre outil. */
@@ -351,7 +362,7 @@ export const whiteboardHandlers = [
         mutates: true,
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
-            await assertUnlocked(ctx, row.board_key !== null);
+            await assertSeatedOrUnlocked(ctx, row);
             const preview = row.board_key === null ? input.dataURL : input.sealed;
             if (preview === undefined || (input.dataURL !== undefined && input.sealed !== undefined)) {
                 throw new FeatureError(
@@ -373,7 +384,7 @@ export const whiteboardHandlers = [
         mutates: true,
         handler: async (ctx: Ctx, { boardId, ...appearance }) => {
             const row = await loadBoard(ctx, boardId);
-            await assertUnlocked(ctx, row.board_key !== null);
+            await assertSeatedOrUnlocked(ctx, row);
             await ctx.repo.boards.setAppearance(row.id, row.workspace_id, appearance, ctx.userId, now());
             // Relue : un autre participant a pu changer l'autre champ entre-temps.
             const saved = await ctx.repo.boards.findById(row.id);
@@ -388,7 +399,7 @@ export const whiteboardHandlers = [
         mutates: true,
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
-            await assertUnlocked(ctx, row.board_key !== null);
+            await assertSeatedOrUnlocked(ctx, row);
             const { sealed, mimeType, dataURL } = input;
             let image: Parameters<typeof addFile>[0]['image'];
             if (sealed !== undefined && mimeType === undefined && dataURL === undefined) image = { sealed };
@@ -415,7 +426,7 @@ export const whiteboardHandlers = [
         access: { item: 'boardId' },
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
-            await assertUnlocked(ctx, row.board_key !== null);
+            await assertSeatedOrUnlocked(ctx, row);
             return readFiles(await ctx.repo.files.findMany(row.id, input.fileIds), input.fileIds);
         }
     }),
@@ -425,7 +436,7 @@ export const whiteboardHandlers = [
         access: { item: 'boardId' },
         handler: async (ctx: Ctx, input) => {
             const row = await loadBoard(ctx, input.boardId);
-            await assertUnlocked(ctx, row.board_key !== null);
+            await assertSeatedOrUnlocked(ctx, row, input.clientId);
             const [members, canWrite, scope, fileRows] = await Promise.all([
                 ctx.deveye.members.list(),
                 canWriteItem(ctx, row.id),
@@ -481,9 +492,7 @@ export const whiteboardHandlers = [
         access: { level: 'write', item: 'boardId' },
         handler: async (ctx: Ctx, input) => {
             await assertStillFollows(input.boardId, input.clientId);
-            const { sessions } = whiteboard();
-            await assertUnlocked(ctx, sessions.sealed(input.boardId));
-            return sessions.push(input.boardId, input.clientId, ctx.userId, input.elements);
+            return whiteboard().sessions.push(input.boardId, input.clientId, ctx.userId, input.elements);
         }
     }),
 

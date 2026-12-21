@@ -488,15 +488,19 @@ clientTier: {
   de l'étage ouvert sinon. L'hôte ne touche alors qu'aux lignes retenues.
 - **Une clé par élément**, pour ce qui est trop gros ou trop dispersé pour des
   colonnes déclarées (une scène rangée en un blob, des fichiers au magasin
-  d'objets). `newItemKey(provider, cipher, label)` de `@deveye/types/crypto`
-  tire une clé dans le navigateur et rend sa cellule, que le module range dans
-  une colonne déclarée ; `openItemKey` la rouvre. Les parties de l'élément se
-  scellent sous cette clé (`seal` rend un texte `I1.<…>`, `sealBytes` des
-  octets nus), chacune liée à ce qu'elle est (`label`) et à son identifiant
-  (`bind`) : une partie mise à la place d'une autre, ou dans un autre élément,
-  ne s'ouvre pas. L'hôte ne rescelle que la cellule de la clé et l'élément la
-  suit en entier. Le serveur du module ne juge que la forme (`isItemSealed`)
-  et borne les tailles. La cellule d'une table que le module exporte lui-même
+  d'objets). `newItemKey(cipher, label)` du SDK client tire une clé dans le
+  navigateur et rend sa cellule, que le module range dans une colonne
+  déclarée ; `openItemKey(cipher, label, cell)` la rouvre. Un test ou un
+  parcours d'essai prend celles de `@deveye/types/crypto`, qui reçoivent le
+  fournisseur en premier. Les parties de l'élément se scellent sous cette clé
+  (`seal` rend un texte `I1.<…>`, `sealBytes` des octets nus, qu'`itemText` et
+  `itemBytes` portent dans un champ JSON quand la partie n'est pas un texte :
+  compressée, binaire), chacune liée à ce qu'elle est (`label`) et à son
+  identifiant (`bind`) : une partie mise à la place d'une autre, ou dans un
+  autre élément, ne s'ouvre pas. L'hôte ne rescelle que la cellule de la clé
+  et l'élément la suit en entier. Le serveur du module ne juge que la forme
+  (`isItemSealed`) et borne les tailles. La cellule d'une table que le module
+  exporte lui-même
   (`'custom'`) n'entre ni dans l'archive ni dans le fichier compagnon : la clé
   d'un élément ne sert à rien sans ses parties, et c'est l'export du module
   qui dit ce qu'il en fait. Le tableau blanc scelle ainsi un tableau
@@ -879,7 +883,10 @@ droits là-bas : c'est le navigateur qui porte une donnée d'un espace à l'autr
 comme pour la copie d'un élément ; `commandsApi(commands)` fait de même pour
 les commandes de transport `agent.*`. Le chiffrement par mot de passe se lit
 par `useSecrecy()`, `ensureSecrecyUnlocked()` et `withSecrecy(run)` (réessaie
-une fois après l'invite). Un module qui laisse choisir l'étage d'un élément
+une fois après l'invite). `useSecrecyHold(active)` garde la session
+déverrouillée tant qu'un écran de la vue en a besoin (un élément scellé par le
+navigateur, ouvert en édition), comme `holdSecrecy` le fait pour la vue
+entière. Un module qui laisse choisir l'étage d'un élément
 (une boîte mail, une base) le propose par `SecurityTierChoice` : deux cartes,
 « Ouverte » et « Protégée », dont le module écrit les deux descriptions, ce
 que chaque étage permet et coûte pour cet élément. La carte protégée
@@ -916,8 +923,10 @@ cb)` le ramasse chez elle (le PDF assemblé dont le Convertisseur doit
 reconnaître le texte, le PDF déposé dans le Convertisseur qu'on veut signer :
 les deux modules ne s'importent jamais), `useDomains(feature)` lit
 les domaines, `useLiveCursorSurface(surface)` place les curseurs de DevEye sur
-la surface d'une vue (un canevas qu'on déplace et qu'on zoome) et
-`onLiveCursors(canal, cb)` en livre les positions brutes. Le reste du barrel (composants, dialogues,
+la surface d'une vue (un canevas qu'on déplace et qu'on zoome),
+`onLiveCursors(canal, cb)` en livre les positions brutes et
+`useLiveCursorsOff(active)` les coupe pour la vue, là où la trace du pointeur
+dit un contenu que le serveur ne doit pas voir. Le reste du barrel (composants, dialogues,
 `FeatureSettingsButton`, `SaveButton`, `ReadOnlyNotice`, `useLiveSegment`,
 `DeviceRelayField`...) est décrit par le portrait `client-ambient.d.ts` et la
 REFERENCE du template.
@@ -969,6 +978,9 @@ modules du dépôt (`features/*/src/client`). Le préchargement (`client/test/`)
 donne un DOM (jsdom), rend les modules CSS en noms de classe (`styles.title`
 vaut `'title'`), coupe les animations, et ferme le réseau : une requête HTTP
 échoue comme hors ligne, et une socket ne s'ouvre que par le serveur des tests.
+Ce qui n'est pas un composant mais a besoin du même harnais (un magasin, la
+séance d'un module, un hook) se teste de même, dans un `X.test.tsx` à côté de
+son `X.ts`.
 
 Ce serveur, `fakeServer()`, ne remplace que la socket : `ws.send`, les
 magasins et les invites tournent pour de vrai, et aucun module n'est simulé.

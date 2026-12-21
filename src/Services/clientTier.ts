@@ -258,6 +258,11 @@ function cellOfRef(cells: readonly ClientCell[], ref: string): { cell: ClientCel
     return { cell, key: parsed.slice(1) };
 }
 
+/** Les fonctionnalités dont ces références désignent des cellules. */
+export const featuresOfRefs = (cells: readonly ClientCell[], refs: readonly string[]): string[] => [
+    ...new Set(refs.map((ref) => cellOfRef(cells, ref).cell.feature))
+];
+
 interface Cursor {
     cell: string;
     key: Value[];

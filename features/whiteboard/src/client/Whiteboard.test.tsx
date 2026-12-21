@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { SecrecyStatus } from '@deveye/types';
+import { isItemSealed, newItemKey, webCryptoProvider } from '@deveye/types/crypto';
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { fakeServer, paperCell, readPaperCell, Refusal } from 'deveye-sdk-client/testing';
+
+import { BOARD_KEY_CELL, type BoardSummary } from '../contracts/domain';
+import { sealedBoardCodec } from '../contracts/sealedBoard';
+import { manifest } from '../manifest';
+import Whiteboard from './Whiteboard';
+
+/**
+ * La grille ouvre elle-même le titre d'un tableau chiffré de bout en bout, avec
+ * les clés que l'onglet tient, et n'envoie au serveur que du scellé. Ce qu'elle
+ * ne peut pas lire, elle le dit, sans jamais montrer un titre vide.
+ */
+
+const server = fakeServer();
+const boards = server.feature(manifest);
+
+const ENCRYPTED: SecrecyStatus = {
+    enabled: true,
+    unlocked: true,
+    recoveryEnabled: false,
+    kdf: { scheme: 'legacy' },
+    recovery: null,
+    reAuthInterval: null,
+    unlockedUntil: Date.now() + 60_000
+};
+
+const board = (id: number, over: Partial<BoardSummary> = {}): BoardSummary => ({
+    id,
+    title: '',
+    createdAt: 1_700_000_000,
+    updatedAt: 1_700_000_000,
+    updatedBy: 1,
+    byteSize: 1024,
+    hasPreview: false,
+    previewVersion: 0,
+    foreign: false,
+    theme: null,
+    background: null,
+    sealed: null,
+    ...over
+});
+
+/**
+ * Le sceau d'un tableau, tel qu'un navigateur l'a créé : sa clé en cellule de
+ * papier, son titre sous elle. `holder` : le module dont les clés ouvrent la
+ * cellule, pour une clé que cet onglet ne tient pas.
+ */
+async function sealOf(title: string, holder = 'whiteboard'): Promise<{ key: string; title: string }> {
+    const tier = { seal: async (plain: string, label: string) => paperCell(holder, label, plain) };
+    const { cell, cipher } = await newItemKey(webCryptoProvider(), tier, BOARD_KEY_CELL);
+    return { key: cell, title: await sealedBoardCodec(cipher, () => 'alias').sealTitle(title) };
+}
+
+async function mount(listed: BoardSummary[], opts: { encrypted?: boolean; sealable?: boolean } = {}) {
+    boards.on('whiteboard.list', () => ({ boards: listed, usage: null, sealable: opts.sealable ?? true }));
+    if (opts.encrypted) {
+        server.on('secrecy.status', () => ({ status: ENCRYPTED }));
+        server.ciphers.protection = 'zeroKnowledge';
+    }
+    server.workspace('personal');
+    await server.connect();
+    render(<Whiteboard closeFeature={() => undefined} />);
+}
+
+test('ouvre le titre d’un tableau chiffré avec les clés de l’onglet, et dit qui peut le lire', async () => {
+    await mount([board(1, { sealed: await sealOf('Plan de table') }), board(2, { title: 'Budget' })], {
+        encrypted: true
+    });
+    await screen.findByText('Plan de table');
+    assert.ok(screen.getByText('Budget'));
+    assert.equal(screen.getAllByText('Chiffré de bout en bout').length, 1);
+});
+
+test('sans chiffrement par mot de passe, dit que le serveur garde la clé et ne propose pas d’en créer', async () => {
+    await mount([board(1, { sealed: await sealOf('Plan de table') })]);
+    await screen.findByText('Plan de table');
+    assert.ok(screen.getByText('Chiffré, clé gardée par le serveur'));
+    assert.ok(!screen.queryByRole('button', { name: 'Nouveau tableau chiffré' }));
+});
+
+test('session verrouillée, ou clé que ce navigateur n’ouvre pas : le tableau est nommé sans son titre', async () => {
+    const elsewhere = await sealOf('Titre scellé ailleurs', 'ailleurs');
+    await mount([board(1, { sealed: { locked: true } }), board(2, { sealed: elsewhere })], { encrypted: true });
+    await screen.findByText('Chiffré, session verrouillée');
+    await screen.findByText('Ne s’ouvre pas dans ce navigateur');
+    assert.equal(screen.getAllByText('Tableau chiffré').length, 2);
+    assert.ok(!screen.queryByText('Titre scellé ailleurs'));
+    assert.ok(!screen.queryByText('Sans titre'));
+});
+
+test('crée un tableau chiffré : le serveur ne reçoit que la cellule de sa clé et un titre scellé', async () => {
+    await mount([], { encrypted: true });
+    const create = await screen.findByRole('button', { name: 'Nouveau tableau chiffré' });
+    const sent: unknown[] = [];
+    boards.on('whiteboard.add', (input) => {
+        sent.push(input);
+        return { board: board(9, { sealed: input.sealed ?? null }) };
+    });
+    // L'éditeur s'ouvre sur le tableau créé : sa séance n'est pas l'objet de ce test.
+    boards.on('whiteboard.join', () => {
+        throw new Refusal('not_found');
+    });
+    boards.on('whiteboard.leave', () => ({}));
+    await userEvent.setup().click(create);
+    await screen.findByText('Ce tableau a été supprimé.');
+    assert.equal(sent.length, 1);
+    const input = sent[0] as { title: string; sealed: { key: string; title: string }; elements?: unknown };
+    assert.equal(input.title, '');
+    assert.equal(input.elements, undefined);
+    assert.equal(isItemSealed(input.sealed.title), true);
+    // La clé du tableau : trente-deux octets, que seule la cellule porte.
+    assert.match(readPaperCell('whiteboard', BOARD_KEY_CELL, input.sealed.key) ?? '', /^[A-Za-z0-9_-]{43}$/);
+});
+
+test('là où le serveur l’interdit, rien ne propose un tableau chiffré', async () => {
+    await mount([], { encrypted: true, sealable: false });
+    await screen.findByRole('button', { name: 'Importer' });
+    assert.ok(!screen.queryByRole('button', { name: 'Nouveau tableau chiffré' }));
+});
+
+test('ne propose pas de dupliquer un tableau chiffré, que le serveur ne peut pas relire', async () => {
+    await mount([board(1, { sealed: await sealOf('Plan de table') })], { encrypted: true });
+    await screen.findByText('Plan de table');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Actions sur « Plan de table »' }));
+    await screen.findByText('Supprimer');
+    assert.ok(!screen.queryByText('Dupliquer'));
+});

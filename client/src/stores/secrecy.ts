@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { SECRECY_STATE_EVENT, secrecyStatePushSchema, type SecrecyStatus } from '@deveye/types';
 
 import { ws, WsError } from '@/api/ws';
+import { onResourceChange } from './invalidation';
 import { getActiveInstanceId } from './workspace';
 
 /**
@@ -151,6 +152,18 @@ export function onSecrecyLocked(fn: () => void): () => void {
     return () => lockListeners.delete(fn);
 }
 
+const modeListeners = new Set<() => void>();
+
+/**
+ * Prévenu quand le chiffrement par mot de passe du compte s'allume ou
+ * s'éteint, ici ou depuis un autre appareil : qui garde des clés en mémoire
+ * les relit.
+ */
+export function onSecrecyModeChange(fn: () => void): () => void {
+    modeListeners.add(fn);
+    return () => modeListeners.delete(fn);
+}
+
 function locked(): void {
     for (const fn of lockListeners) fn();
 }
@@ -293,10 +306,13 @@ export function useSecrecyHold(active: boolean): void {
 function applyStatus(status: SecrecyStatus): void {
     // `re_auth_interval === 0` with encryption ON = validate on every action.
     windowMs = status.reAuthInterval && status.reAuthInterval > 0 ? status.reAuthInterval * 1000 : DEFAULT_WINDOW_MS;
+    const switched = state.enabled !== status.enabled;
     set({ enabled: status.enabled });
     setSingleUse(status.enabled && status.reAuthInterval === 0);
     // When the feature is off, treat the session as always unlocked.
     setUnlocked(!status.enabled || status.unlocked, status.unlockedUntil);
+    // Switched on or off, maybe from another device: the keys this tab holds were read under the other mode.
+    if (switched) for (const fn of modeListeners) fn();
 }
 
 /**
@@ -448,3 +464,5 @@ ws.onMessage((msg) => {
 ws.onStateChange((s) => {
     if (s === 'open') void refreshSecrecyStatus();
 });
+// Un autre onglet du compte vient d'allumer ou d'éteindre le chiffrement, ou de régler son délai.
+onResourceChange('secrecy.status', () => void refreshSecrecyStatus());

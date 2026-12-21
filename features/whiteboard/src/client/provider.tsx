@@ -14,11 +14,20 @@ import {
 } from 'deveye-sdk-client';
 import { useEffect, useState } from 'react';
 
-import { WHITEBOARD_TITLE_MAX } from '../contracts/domain';
+import { WHITEBOARD_TITLE_MAX, type BoardSummary } from '../contracts/domain';
 import { api } from './api';
+import { usePreviews } from './BoardGrid';
 import { sinceLabel, updatedLabel } from './format';
+import { boardTitle, useBoardSeals } from './sealed';
 import styles from './style.module.css';
-import { displayTitle } from './Whiteboard';
+
+const NO_BOARD: readonly BoardSummary[] = [];
+
+/**
+ * Le nom d'un tableau tel qu'un autre module le reçoit : celui d'un tableau
+ * scellé n'y entre pas, même ouvert ici. Ce module-là pourrait le ranger.
+ */
+const nameFor = (board: BoardSummary): string => boardTitle(board, undefined);
 
 /**
  * Ce que le module offre à l'onglet « Tableaux blancs » d'un projet : la liste
@@ -26,27 +35,6 @@ import { displayTitle } from './Whiteboard';
  * Dessiner se fait dans l'éditeur, à un clic : un canevas ne tient pas dans un
  * onglet.
  */
-
-/** L'aperçu d'un tableau, relu seulement quand sa version change. */
-function usePreview(boardId: number, version: number | null): string | null {
-    const [preview, setPreview] = useState<string | null>(null);
-    useEffect(() => {
-        if (version === null) {
-            setPreview(null);
-            return;
-        }
-        let alive = true;
-        api.send('whiteboard.previews', { boardIds: [boardId] })
-            .then(({ previews }) => {
-                if (alive) setPreview(previews[0]?.dataURL ?? null);
-            })
-            .catch(() => undefined);
-        return () => {
-            alive = false;
-        };
-    }, [boardId, version]);
-    return preview;
-}
 
 function LinkedBoard({ boardId, canWrite, onUnlink }: { boardId: number; canWrite: boolean; onUnlink: () => void }) {
     const list = useResource(
@@ -56,7 +44,9 @@ function LinkedBoard({ boardId, canWrite, onUnlink }: { boardId: number; canWrit
         []
     );
     const board = list.data?.boards.find((candidate) => candidate.id === boardId) ?? null;
-    const preview = usePreview(boardId, board?.hasPreview ? board.previewVersion : null);
+    const shown = board === null ? NO_BOARD : [board];
+    const { seals } = useBoardSeals(shown);
+    const preview = usePreviews(shown, seals).get(boardId);
 
     if (list.data === null) {
         return list.error === null ? <p className={styles.emptyText}>Chargement…</p> : <ErrorNote note={list.error} />;
@@ -76,7 +66,7 @@ function LinkedBoard({ boardId, canWrite, onUnlink }: { boardId: number; canWrit
         );
     }
 
-    const title = displayTitle(board);
+    const title = boardTitle(board, seals.get(board.id));
     return (
         <section className={styles.linkedBoard} aria-label={title}>
             <button
@@ -199,7 +189,7 @@ async function summarize(boardIds: readonly number[]): Promise<readonly SdkTileS
             return { itemId: id, title: 'Tableau supprimé', metrics: [], unavailable: 'Ce tableau n’est plus ici.' };
         return {
             itemId: id,
-            title: displayTitle(board),
+            title: nameFor(board),
             metrics: [
                 { key: 'updated', label: 'Modifié', value: sinceLabel(board.updatedAt) },
                 { key: 'size', label: 'Taille', value: formatBytesFr(board.byteSize) }
@@ -212,7 +202,7 @@ export const clientProvider: WhiteboardClientProvider = {
     listBoards: async () =>
         (await api.send('whiteboard.list', {})).boards.map((board) => ({
             id: board.id,
-            name: displayTitle(board),
+            name: nameFor(board),
             foreign: board.foreign
         })),
     summarize,

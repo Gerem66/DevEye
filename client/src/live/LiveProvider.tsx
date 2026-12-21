@@ -5,7 +5,7 @@ import { ws } from '@/api/ws';
 import { refreshLive, resetLiveCursors } from '@/stores/live';
 import { closeCursorChat, openCursorChat, rememberPointer } from './cursorChat';
 import { cursorKindAt } from './cursorKind';
-import { popupSurface, useDeclaredSurface, type CursorSurface } from './cursorSurface';
+import { popupSurface, useCursorsOff, useDeclaredSurface, type CursorSurface } from './cursorSurface';
 import { useHideLiveCursors } from './hideCursors';
 import { useActiveWorkspace, useWorkspaceState } from '@/stores/workspace';
 
@@ -49,7 +49,8 @@ export function LiveProvider({
     const workspace = useActiveWorkspace();
     const declared = useDeclaredSurface(view);
     const popup = useMemo(() => (container ? popupSurface(container) : null), [container]);
-    const surface: CursorSurface | null = declared ?? popup;
+    const off = useCursorsOff(view);
+    const surface: CursorSurface | null = off ? null : (declared ?? popup);
 
     useEffect(() => {
         // Le store prend en charge la reconnexion ; ce qu'il ne peut pas voir sans
@@ -147,7 +148,7 @@ export function LiveProvider({
     // il vit ici, seul endroit qui a déjà les écouteurs de fenêtre, la surface et
     // le drapeau de coupure. Échap, lui, passe par la pile de `dismissLayer`.
     useEffect(() => {
-        if (hidden || alone) {
+        if (hidden || alone || off) {
             closeCursorChat();
             return;
         }
@@ -164,7 +165,7 @@ export function LiveProvider({
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [hidden, alone]);
+    }, [hidden, alone, off]);
 
     return <SurfaceContext.Provider value={surface}>{children}</SurfaceContext.Provider>;
 }

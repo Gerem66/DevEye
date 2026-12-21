@@ -448,6 +448,14 @@ d'historique (voir [Projets](#projets--létage-choisi-par-lutilisateur)).
 - **Le verrou reste au serveur.** Le coffre ne se liste ni ne s'écrit sur une
   session verrouillée (`locked`), et l'onglet lâche ses clés en même temps :
   le serveur garde la porte, le navigateur garde la clé.
+- **Le mode change sur tous les appareils.** Allumer ou éteindre le
+  chiffrement par mot de passe bat le sujet `account` : chaque onglet assis du
+  compte relit l'état du chiffrement, puis ses clés (`onSecrecyModeChange`),
+  et lâche celles que le nouveau mode n'ouvre plus. Un onglet resté ouvert
+  ailleurs ne dit donc pas « de bout en bout » d'une clé que le serveur garde
+  de nouveau. Le changement périme les droits de toutes les connexions :
+  celles du compte les retrouvent aussitôt (`resync`), sans quoi les annonces
+  qui suivent leur échapperaient.
 - **Ce qui existait avant.** Une cellule restée sous l'étage de session passe
   à l'étage navigateur de deux façons. Là où le serveur garde la clé, il le
   fait seul au démarrage, une fois par colonne (`convertHeldCells`, noté dans
@@ -457,6 +465,9 @@ d'historique (voir [Projets](#projets--létage-choisi-par-lutilisateur)).
   (`clientKeys.stale`), le navigateur la scelle et la renvoie
   (`clientKeys.reseal`). Le droit de réécrire ne vaut que pour les cellules
   d'une page lue session déverrouillée, et expire au bout de cinq minutes.
+  Chaque page écrite bat le sujet des fonctionnalités réécrites : un autre
+  onglet du compte tient encore les cellules d'avant, que ses clés n'ouvriront
+  plus une fois l'ancienne oubliée.
 - **Le code de récupération d'abord.** Cette conversion attend, comme toute
   écriture de l'étage, que le code de récupération du compte couvre la clé du
   navigateur : tant qu'un code neuf n'est pas noté, les données restent sous
@@ -1314,7 +1325,8 @@ naître scellé par le navigateur (`shareTier: 'perItem'`, voir
 ### Un tableau scellé : une clé par tableau, à l'étage navigateur
 
 Un tableau créé scellé le reste (`features/whiteboard/src/server/handlers.ts`,
-`src/contracts/domain.ts`). Le navigateur tire pour lui une clé AES-256 et la
+`src/contracts/domain.ts`, et pour le navigateur `src/contracts/sealedBoard.ts`
+et `src/client/session.ts`). Le navigateur tire pour lui une clé AES-256 et la
 range en **une cellule de l'étage navigateur** (`ft_whiteboard_boards.board_key`,
 déclarée dans `clientTier`). Tout ce qui dit le dessin est scellé sous cette
 clé, hors de toute colonne déclarée : le titre, chaque élément, l'aperçu, les
@@ -1328,10 +1340,22 @@ blobs `I1.<…>`).
   tableau la suit en entier. Deux tableaux n'ont jamais la même clé : un
   élément ou une image recopiés dans un autre ne s'y ouvrent pas.
 - **Ce qui lie une partie à sa place.** Chaque blob est authentifié avec ce
-  qu'il porte (`title`, `element`, `preview`, `file`), et une image avec son
-  identifiant : mise à la place d'une autre, elle ne s'ouvre pas. Un élément
-  porte son identifiant et sa version dans le clair scellé, que le navigateur
-  confronte à ceux de l'enveloppe.
+  qu'il porte (`title`, `element`, `preview`, `file`), un élément avec son
+  identifiant, une image avec le pseudonyme sous lequel elle est rangée : mis
+  à la place d'un autre, ils ne s'ouvrent pas. Le clair scellé d'un élément
+  est l'élément entier, que le navigateur confronte à tout ce que l'enveloppe
+  dit de lui : une enveloppe dont la version, l'ordre ou la suppression ont
+  été changés n'est pas dessinée, et l'éditeur le signale.
+- **Le pseudonyme d'une image.** L'identifiant d'une image chez Excalidraw est
+  le condensé de son contenu : il la confirmerait à qui la possède déjà. Le
+  serveur n'en voit qu'un pseudonyme tiré au hasard, jamais dérivé. Le vrai
+  identifiant est dans le clair scellé de l'image et dans celui de l'élément
+  qui la montre, et le navigateur refuse une image dont l'identifiant scellé
+  n'est pas celui que l'élément attend sous ce pseudonyme.
+- **La compression.** Un élément long est compressé avant d'être scellé, seul :
+  aucun secret ne partage son flux avec un texte choisi par un autre. Sa
+  taille scellée, que le serveur voit, dit un peu plus de son contenu que sa
+  taille en clair.
 - **Ce que le serveur fusionne.** Une enveloppe par élément : `id`, `type:
 'sealed'`, `version`, `versionNonce`, `isDeleted`, `index`, `updated`, un
   `fileId` tiré au sort par le navigateur pour une image, et le blob. Le
@@ -1346,15 +1370,27 @@ blobs `I1.<…>`).
   serveur n'en lit que la taille. Un exploitant qui ne l'accepte pas interdit
   ces tableaux (`WHITEBOARD_SEALED_BOARDS=false`).
 - **Les curseurs** ne circulent pas : `whiteboard.join` n'assied personne au
-  canal d'un tableau scellé. Leurs positions y passeraient en clair, et
+  canal d'un tableau scellé, et l'éditeur coupe ceux que la popup émettrait à
+  sa place (`useLiveCursorsOff`). Leurs positions passeraient en clair, et
   pendant un trait à main levée la trace du curseur est le trait.
-- **La porte.** Entrer, écrire, relire une image, changer l'aperçu ou
-  l'apparence, supprimer : tout exige une session déverrouillée (`locked`), et
-  la liste ne rend alors pas même les enveloppes. Sans cette garde, une session
-  verrouillée pourrait écraser ou détruire ce qu'elle ne voit pas.
+- **La porte.** Entrer, créer, renommer, supprimer : tout exige une session
+  déverrouillée (`locked`), et la liste ne rend alors pas même les enveloppes.
+  Sans cette garde, une session verrouillée pourrait écraser ou détruire ce
+  qu'elle ne voit pas. Ce que l'éditeur ouvert envoie ensuite (éléments,
+  images, aperçu, apparence, retour à son siège) passe pour qui est assis :
+  s'asseoir a exigé le déverrouillage, et un compte qui valide chaque action
+  ne pourrait pas dessiner autrement. Ce n'est pas le serveur qui ferme la
+  porte derrière une session qui se verrouille : le navigateur rend son siège,
+  couvre l'éditeur et n'envoie plus rien, et la clé du tableau quitte sa
+  mémoire avec celle de l'étage. Le dessin déjà ouvert, lui, reste dans la
+  mémoire de l'onglet, sous le voile. Tant qu'un tableau scellé est ouvert, la
+  session ne se verrouille pas par inactivité.
 - **Ce qui ne se fait plus par le serveur** : projeter le tableau dans un
   autre espace, le déplacer, le copier, le dupliquer, l'écrire dans l'export
   des données (il y est cité, sans titre ni fichier).
+- **Ce qui sort du chiffrement.** Un `.excalidraw` enregistré depuis l'éditeur
+  est un fichier en clair sur le poste. Le titre, lui, ne sort pas : ce que le
+  module donne aux autres (la liste des Projets) dit « Tableau chiffré ».
 - **Qui lit.** Un tableau scellé ne naît que dans un espace personnel. Sous un
   compte chiffré par mot de passe, le navigateur seul. Sous un compte sans
   chiffrement par mot de passe, le serveur garde une copie de la clé de

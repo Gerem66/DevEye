@@ -1,5 +1,6 @@
 import {
     Button,
+    ClientProtectionNote,
     ConfirmDialog,
     ErrorNote,
     errorNote,
@@ -12,17 +13,22 @@ import {
     TextInput,
     useResource,
     useTaskRunner,
+    withSecrecy,
     type ConfirmRequest,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import type { SettingsPanelProps } from '@deveye/types/sdk/client';
 import { useEffect, useState } from 'react';
 
-import { WHITEBOARD_TITLE_MAX, type BoardAppearance } from '../contracts/domain';
+import { WHITEBOARD_TITLE_MAX, type BoardAppearance, type BoardSummary } from '../contracts/domain';
+import { manifest } from '../manifest';
 import { api } from './api';
 import { THEME_CHOICES } from './format';
+import { boardTitle, useBoardSeals } from './sealed';
 import styles from './style.module.css';
-import { displayTitle, duplicationOf } from './Whiteboard';
+import { duplicationOf } from './Whiteboard';
+
+const NO_BOARD: readonly BoardSummary[] = [];
 
 /** Le fond qu'Excalidraw donne à un tableau qui n'en a pas choisi. */
 const DEFAULT_BACKGROUND = '#ffffff';
@@ -54,6 +60,9 @@ export default function BoardGeneralPanel({ scope, canWrite, close, gone }: Sett
         []
     );
     const board = list.data?.boards.find((candidate) => candidate.id === boardId) ?? null;
+    const { seals, unlock } = useBoardSeals(board === null ? NO_BOARD : [board]);
+    const seal = board === null ? undefined : seals.get(board.id);
+    const sealed = board !== null && board.sealed !== null;
 
     const [title, setTitle] = useState('');
     const [theme, setTheme] = useState<ThemeValue>('profile');
@@ -64,7 +73,8 @@ export default function BoardGeneralPanel({ scope, canWrite, close, gone }: Sett
     const runTask = useTaskRunner();
 
     // Repris à chaque relecture : un autre participant a pu changer le thème ou le fond.
-    const savedTitle = board?.title ?? '';
+    // Le titre d'un tableau scellé ne se lit et ne s'écrit qu'avec sa clé.
+    const savedTitle = sealed ? (seal?.state === 'open' ? seal.title : '') : (board?.title ?? '');
     const savedTheme = themeValue(board?.theme ?? null);
     const savedBackground = pickerColor(board?.background ?? null);
     useEffect(() => {
@@ -78,14 +88,24 @@ export default function BoardGeneralPanel({ scope, canWrite, close, gone }: Sett
         return <p className={shell.empty}>{list.data === null ? 'Chargement…' : 'Ce tableau n’est plus ici.'}</p>;
     }
 
-    const name = displayTitle(board);
+    const name = boardTitle(board, seal);
+    const titleLocked = sealed && seal?.state !== 'open';
     const unchanged = title.trim() === savedTitle.trim() && theme === savedTheme && background === savedBackground;
 
     const save = async (): Promise<void> => {
         setError(null);
         try {
             if (title.trim() !== savedTitle.trim()) {
-                await api.send('whiteboard.rename', { boardId: board.id, title: title.trim() });
+                const next = title.trim();
+                const sealedTitle = seal?.state === 'open' ? await seal.codec.sealTitle(next) : undefined;
+                await withSecrecy(() =>
+                    api.send(
+                        'whiteboard.rename',
+                        sealedTitle === undefined
+                            ? { boardId: board.id, title: next }
+                            : { boardId: board.id, title: '', sealedTitle }
+                    )
+                );
             }
             const appearance: Partial<BoardAppearance> = {};
             if (theme !== savedTheme) appearance.theme = themeOf(theme);
@@ -123,7 +143,7 @@ export default function BoardGeneralPanel({ scope, canWrite, close, gone }: Sett
         setBusy(true);
         setError(null);
         try {
-            await api.send('whiteboard.remove', { boardId: board.id });
+            await withSecrecy(() => api.send('whiteboard.remove', { boardId: board.id }));
             // L'éditeur s'en va AVANT que la liste ne se relise : relue après
             // coup, elle chercherait un tableau qui n'existe plus.
             gone();
@@ -143,11 +163,41 @@ export default function BoardGeneralPanel({ scope, canWrite, close, gone }: Sett
                 <TextInput
                     value={title}
                     maxLength={WHITEBOARD_TITLE_MAX}
-                    placeholder='Sans titre'
-                    disabled={!editable}
+                    placeholder={titleLocked ? name : 'Sans titre'}
+                    disabled={!editable || titleLocked}
                     onChange={(e) => setTitle(e.target.value)}
                 />
+                {sealed && seal?.state === 'open' && (
+                    <ClientProtectionNote manifest={manifest} what='ce tableau' className={shell.fieldHint} />
+                )}
+                {seal?.state === 'unreadable' && (
+                    <span className={shell.fieldHint}>
+                        Ce tableau est chiffré de bout en bout, et les clés de ce navigateur n’ouvrent pas la sienne :
+                        son titre ne peut être ni lu ni changé d’ici.
+                    </span>
+                )}
             </label>
+            {seal?.state === 'locked' && (
+                <div className={shell.field}>
+                    <span className={shell.fieldHint}>
+                        Ce tableau est chiffré de bout en bout : son titre se lit et se change session déverrouillée.
+                    </span>
+                    <div className={shell.sectionActions}>
+                        <Button
+                            variant='secondary'
+                            icon='unlock'
+                            onClick={() =>
+                                void unlock().then(
+                                    () => invalidate('whiteboard.list'),
+                                    () => undefined
+                                )
+                            }
+                        >
+                            Déverrouiller
+                        </Button>
+                    </div>
+                </div>
+            )}
 
             <div className={shell.field}>
                 <span className={shell.sectionLabel}>Thème</span>
@@ -188,7 +238,7 @@ export default function BoardGeneralPanel({ scope, canWrite, close, gone }: Sett
                 </ReadOnlyNotice>
             )}
 
-            {canWrite && (
+            {canWrite && !sealed && (
                 <div className={shell.field}>
                     <span className={shell.sectionLabel}>Dupliquer ce tableau</span>
                     <span className={shell.fieldHint}>

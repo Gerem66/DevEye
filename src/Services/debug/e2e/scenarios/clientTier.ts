@@ -1,4 +1,10 @@
-import { isStaleKeyRefusal, type AccountIdentity, type ClientKey, type SecrecyStatus } from '@deveye/types';
+import {
+    isStaleKeyRefusal,
+    LIVE_CHANGED_EVENT,
+    type AccountIdentity,
+    type ClientKey,
+    type SecrecyStatus
+} from '@deveye/types';
 import {
     newClientKey,
     newIdentity,
@@ -48,6 +54,26 @@ const cipherOf = (account: TestSession) =>
     deviceCellCipher((command, input, opts) => account.client.send(command, input, opts), account.password, 'password');
 
 const crypt = (): Encryption => new Encryption(env.CRYPT_KEY_A, env.CRYPT_KEY_B);
+
+/** Les pages du compte apprennent, sans rien demander, que ces fonctionnalités sont à relire. */
+function toldToReread(account: TestSession, features: readonly string[]): Promise<void> {
+    const waiting = new Set(features);
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            off();
+            reject(new Error(`Aucune annonce de relecture pour ${[...waiting].join(', ')}`));
+        }, 10_000);
+        const off = account.client.onPush((command, data) => {
+            const frame = data as { workspaceId?: number; topics?: string[] };
+            if (command !== LIVE_CHANGED_EVENT || frame.workspaceId !== account.workspaceId) return;
+            for (const topic of frame.topics ?? []) waiting.delete(topic);
+            if (waiting.size > 0) return;
+            clearTimeout(timer);
+            off();
+            resolve();
+        });
+    });
+}
 
 function vaultCell() {
     const cell = moduleClientCells().find((c) => c.feature === 'password');
@@ -275,11 +301,17 @@ export const clientTier: E2eScenario = {
                     account.client.send('clientKeys.reseal', { ticket: 'un-ticket-invente', cells }),
                     'conflict'
                 );
+                const features = [...new Set(page.cells.map((cell) => cell.feature))];
+                // Une annonce ne va qu'aux pages assises dans l'espace.
+                await account.client.send('live.here', { path: [`view:${features[0]}`] });
+                const told = toldToReread(account, features);
                 const { written } = await account.client.send<{ written: number }>('clientKeys.reseal', {
                     ticket: page.ticket,
                     cells
                 });
                 check(written === 4, `Quatre cellules écrites attendues, reçu ${written}`);
+                // Un autre onglet du compte tient encore les cellules d'avant : il apprend qu'elles sont à relire.
+                await told;
                 // Le ticket est consommé : il ne donne pas le droit de réécrire une seconde fois.
                 await expectRefusal(
                     account.client.send('clientKeys.reseal', { ticket: page.ticket, cells }),

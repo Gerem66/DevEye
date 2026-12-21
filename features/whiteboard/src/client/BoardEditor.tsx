@@ -10,10 +10,14 @@ import {
     LoadingVeil,
     StickyHeader,
     TextInput,
+    useClientKey,
     useColorScheme,
     useCurrentUser,
     useDismissLayer,
     useRequestPopupWidth,
+    useSecrecy,
+    useLiveCursorsOff,
+    useSecrecyHold,
     useWorkspaceMembers,
     userColorVar,
     type ErrorNoteInput
@@ -21,12 +25,12 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 
 import type { BoardSummary, WhiteboardPeer } from '../contracts/domain';
-import { api } from './api';
+import { manifest } from '../manifest';
 import type { HostTools } from './excalidraw/Host';
 import ExportDialog from './ExportDialog';
+import { SEALED_TITLE, sealLabel } from './sealed';
 import { useBoardSession, type SceneBridge, type SessionStatus } from './session';
 import styles from './style.module.css';
-import { displayTitle } from './Whiteboard';
 
 /** Excalidraw et ses dépendances ne se chargent qu'à l'ouverture d'un tableau. */
 const Host = lazy(() => import('./excalidraw/Host'));
@@ -41,7 +45,10 @@ const STATUS: Record<SessionStatus, { label: string; tone: 'ok' | 'busy' | 'warn
     offline: { label: 'Hors ligne : reprise au retour du réseau', tone: 'warn' },
     quota: { label: 'Limite de stockage atteinte : les ajouts ne sont plus enregistrés', tone: 'warn' },
     tooLarge: { label: 'Tableau trop volumineux : les ajouts ne sont plus enregistrés', tone: 'warn' },
-    saveFailed: { label: 'Échec d’enregistrement : nouvel essai en cours', tone: 'warn' }
+    saveFailed: { label: 'Échec d’enregistrement : nouvel essai en cours', tone: 'warn' },
+    // Le voile et l'écran d'un tableau illisible disent déjà pourquoi rien ne se dessine.
+    locked: { label: '', tone: 'warn' },
+    unreadable: { label: '', tone: 'warn' }
 };
 
 const CLOSED = {
@@ -68,9 +75,16 @@ export default function BoardEditor({
 }) {
     const [view, session] = useBoardSession(boardId);
     const scheme = useColorScheme();
+    const secrecy = useSecrecy();
+    const { status: keyStatus } = useClientKey(manifest);
     const theme = view.appearance.theme ?? scheme;
     const canWrite = view.canWrite && canWriteRole;
-    const title = board ? displayTitle(board) : (view.initial?.title.trim() ?? '') || 'Sans titre';
+    // Le titre d'un tableau scellé n'existe en clair que dans la séance, qui l'a ouvert.
+    const sealed = view.sealed || (board !== undefined && board.sealed !== null);
+    const savedTitle = sealed ? view.title : (board?.title ?? view.title);
+    const paused = view.status === 'locked' || view.status === 'unreadable';
+    // Verrouillée, la session ne montre pas plus le titre que le dessin.
+    const title = sealed && paused ? SEALED_TITLE : savedTitle.trim() || 'Sans titre';
     const [draft, setDraft] = useState<string | null>(null);
     const [renameError, setRenameError] = useState<ErrorNoteInput | null>(null);
     const tools = useRef<HostTools | null>(null);
@@ -83,19 +97,33 @@ export default function BoardEditor({
     useRequestPopupWidth(1600);
     // Échap sert à Excalidraw (désélectionner, quitter un outil) : il ne ferme pas la vue.
     useDismissLayer(true, null);
+    // Sans canal, la vue retomberait sur les curseurs de la popup : pendant un trait, leur trace est le trait.
+    useLiveCursorsOff(sealed);
+    // Un tableau scellé ne s'écrit que session déverrouillée : la tenir ouverte évite l'invite au milieu d'un trait.
+    useSecrecyHold(view.sealed && !paused);
+
+    // La session s'est verrouillée (son délai, le bouton de la barre du haut) : le dessin se voile. Un compte
+    // qui valide chaque action n'a pas de session à tenir : la séance garde la clé du tableau tant qu'il est ouvert.
+    const lockedOut = view.sealed && secrecy.enabled && !secrecy.alwaysPrompt && !secrecy.unlocked;
+    useEffect(() => {
+        if (lockedOut) session.lock();
+        else void session.unlock();
+    }, [lockedOut, session]);
+
+    const listedTitle = board && board.sealed !== null && 'title' in board.sealed ? board.sealed.title : null;
+    useEffect(() => {
+        if (listedTitle !== null) void session.retitle(listedTitle);
+    }, [listedTitle, session, view.status]);
 
     const savePreview = useCallback(async () => {
         if (!drawnSincePreview.current || tools.current === null || !canWriteRef.current) return;
         drawnSincePreview.current = false;
         try {
-            const dataURL = await tools.current.preview();
-            if (dataURL === null) return;
-            await api.send('whiteboard.setPreview', { boardId, dataURL });
-            invalidate('whiteboard.list');
+            if (await session.savePreview(tools.current.preview())) invalidate('whiteboard.list');
         } catch {
             // Un aperçu manqué n'empêche rien : le suivant le remplacera.
         }
-    }, [boardId]);
+    }, [session]);
 
     useEffect(() => {
         const timer = setInterval(() => void savePreview(), PREVIEW_EVERY_MS);
@@ -120,9 +148,10 @@ export default function BoardEditor({
         if (draft === null) return;
         const next = draft.trim();
         setDraft(null);
-        if (next === (board?.title ?? '').trim()) return;
+        if (next === savedTitle.trim()) return;
         setRenameError(null);
-        api.send('whiteboard.rename', { boardId, title: next })
+        session
+            .rename(next)
             .then(() => invalidate('whiteboard.list'))
             .catch((e: unknown) => setRenameError(errorNote(e, 'Le tableau n’a pas pu être renommé.')));
     };
@@ -147,7 +176,29 @@ export default function BoardEditor({
         );
     }
 
-    const status = canWrite ? STATUS[view.status] : { label: 'Lecture seule', tone: 'ok' as const };
+    if (view.status === 'unreadable') {
+        return (
+            <div className={styles.root}>
+                <StickyHeader>
+                    <header className={styles.header}>
+                        <Button variant='ghost' icon='arrow-left' onClick={onBack}>
+                            Tableaux
+                        </Button>
+                    </header>
+                </StickyHeader>
+                <div className={styles.emptyState}>
+                    <p className={styles.emptyTitle}>Ce tableau ne s’ouvre pas dans ce navigateur</p>
+                    <p className={styles.emptyText}>
+                        Il est chiffré de bout en bout, et les clés que ce navigateur tient n’ouvrent pas la sienne. Le
+                        serveur ne peut pas le lire à votre place. S’il ne s’ouvre sur aucun de vos appareils, il ne
+                        reste qu’à le supprimer, depuis la liste des tableaux.
+                    </p>
+                </div>
+            </div>
+        );
+    }
+
+    const status = canWrite || paused ? STATUS[view.status] : { label: 'Lecture seule', tone: 'ok' as const };
     return (
         <div className={styles.editor}>
             <StickyHeader>
@@ -155,13 +206,13 @@ export default function BoardEditor({
                     <Button variant='ghost' icon='arrow-left' onClick={back}>
                         Tableaux
                     </Button>
-                    {canWrite ? (
+                    {canWrite && !paused ? (
                         <TextInput
                             className={styles.titleInput}
                             aria-label='Titre du tableau'
                             placeholder='Sans titre'
                             maxLength={200}
-                            value={draft ?? board?.title ?? ''}
+                            value={draft ?? savedTitle}
                             onChange={(e) => setDraft(e.target.value)}
                             onBlur={commitTitle}
                             onKeyDown={(e) => {
@@ -171,6 +222,12 @@ export default function BoardEditor({
                     ) : (
                         <h2 className={styles.editorTitle}>{title}</h2>
                     )}
+                    {sealed && (
+                        <span className={styles.sealedChip}>
+                            <span className='icon icon-lock' aria-hidden='true' />
+                            {sealLabel(keyStatus?.state === 'ready' ? keyStatus.protection : null)}
+                        </span>
+                    )}
                     <span className={styles.status} data-tone={status.tone} role='status'>
                         {status.label}
                     </span>
@@ -179,7 +236,7 @@ export default function BoardEditor({
                         <Button
                             variant='ghost'
                             icon='download'
-                            disabled={exportTools === null}
+                            disabled={exportTools === null || paused}
                             onClick={() => setExporting(true)}
                         >
                             Exporter
@@ -193,9 +250,29 @@ export default function BoardEditor({
                 </header>
             </StickyHeader>
             <ErrorNote note={renameError ?? view.error} />
+            {view.unreadable > 0 && (
+                <p className={styles.unreadableNote} role='status'>
+                    {view.unreadable === 1
+                        ? 'Un élément de ce tableau ne s’ouvre pas avec sa clé : il n’est pas dessiné.'
+                        : `${view.unreadable} éléments de ce tableau ne s’ouvrent pas avec sa clé : ils ne sont pas dessinés.`}
+                </p>
+            )}
             <div className={styles.canvas}>
+                {view.status === 'locked' && (
+                    <div className={styles.lockedVeil}>
+                        <span className={`icon icon-lock ${styles.lockedIcon}`} aria-hidden='true' />
+                        <p className={styles.emptyTitle}>Session verrouillée</p>
+                        <p className={styles.emptyText}>
+                            Ce tableau est chiffré de bout en bout : il se rouvre avec votre mot de passe.
+                            {view.initial !== null && ' Ce qui n’était pas encore enregistré le sera à ce moment-là.'}
+                        </p>
+                        <Button icon='unlock' onClick={() => void session.unlock()}>
+                            Déverrouiller
+                        </Button>
+                    </div>
+                )}
                 {view.initial === null ? (
-                    <LoadingVeil label='Ouverture du tableau…' />
+                    view.status !== 'locked' && <LoadingVeil label='Ouverture du tableau…' />
                 ) : (
                     <Suspense fallback={<LoadingVeil label='Chargement de l’éditeur…' />}>
                         <Host

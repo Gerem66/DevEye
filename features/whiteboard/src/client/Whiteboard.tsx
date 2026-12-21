@@ -6,21 +6,24 @@ import {
     useActiveWorkspace,
     useLiveItemTarget,
     useResource,
+    useSecrecy,
     useSubView,
     useTaskRunner,
     useWorkspacePermissions,
+    withSecrecy,
     type ConfirmRequest,
     type ErrorNoteInput,
     type TaskOptions
 } from 'deveye-sdk-client';
 import type { FeatureViewProps } from '@deveye/types/sdk/client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { BoardSummary } from '../contracts/domain';
 import { manifest } from '../manifest';
 import { api } from './api';
 import BoardEditor from './BoardEditor';
 import BoardGrid from './BoardGrid';
+import { boardTitle, useBoardSeals } from './sealed';
 
 export interface BoardActions {
     duplicate(board: BoardSummary): void;
@@ -59,6 +62,14 @@ export default function Whiteboard(_props: FeatureViewProps) {
         [workspaceId]
     );
     const boards = list.data?.boards ?? [];
+    const { seals, protection } = useBoardSeals(boards);
+    const secrecy = useSecrecy();
+
+    // Session verrouillée, la liste ne rend pas même le titre scellé d'un tableau : elle se relit au déverrouillage.
+    const withheld = boards.some((board) => board.sealed !== null && 'locked' in board.sealed);
+    useEffect(() => {
+        if (withheld && secrecy.unlocked) invalidate('whiteboard.list');
+    }, [withheld, secrecy.unlocked]);
 
     useLiveItemTarget('l1', openedId === null ? null : String(openedId), list.data !== null, (value) => {
         if (value === null) {
@@ -85,12 +96,13 @@ export default function Whiteboard(_props: FeatureViewProps) {
         },
         remove(board) {
             setConfirm({
-                title: `Supprimer « ${displayTitle(board)} » ?`,
+                title: `Supprimer « ${boardTitle(board, seals.get(board.id))} » ?`,
                 description: 'Le dessin et ses images sont effacés pour tous les membres. Cette action est définitive.',
                 confirmLabel: 'Supprimer',
                 onConfirm: () => {
                     setActionError(null);
-                    api.send('whiteboard.remove', { boardId: board.id })
+                    // Supprimer un tableau scellé demande une session déverrouillée, même à qui ne peut plus l'ouvrir.
+                    withSecrecy(() => api.send('whiteboard.remove', { boardId: board.id }))
                         .then(() => invalidate('whiteboard.list', 'whiteboard.count'))
                         .catch((e: unknown) => setActionError(errorNote(e, 'Le tableau n’a pas pu être supprimé.')));
                 }
@@ -112,6 +124,9 @@ export default function Whiteboard(_props: FeatureViewProps) {
             ) : (
                 <BoardGrid
                     boards={boards}
+                    seals={seals}
+                    protection={protection}
+                    canSeal={(list.data?.sealable ?? false) && secrecy.enabled}
                     loaded={list.data !== null}
                     usage={list.data?.usage ?? null}
                     canWrite={permissions.canFeature('whiteboard', 'write')}

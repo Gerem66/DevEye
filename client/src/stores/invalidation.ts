@@ -94,6 +94,8 @@ export type ResourceKey =
     | 'debug.tracking'
     /** L'offre du compte, dite par le module qui en tient une. */
     | 'user.plan'
+    /** Le chiffrement par mot de passe du compte, que son magasin relit. */
+    | 'secrecy.status'
     | 'projects.count'
     | 'projects.list'
     | 'projects.board'
@@ -188,8 +190,9 @@ const TOPIC_KEYS: Partial<Record<LiveTopic, ResourceKey[]>> = {
     home: ['workspace.activate'],
     /* Réglages de compte, diffusés dans l'espace personnel de leur auteur. L'offre
        se relit (un module la change depuis un service, sans commande), et les
-       bandeaux masqués, poussés à toutes les connexions du compte. */
-    account: ['user.plan', 'notify.noticeGet', 'notify.noticeCount'],
+       bandeaux masqués, poussés à toutes les connexions du compte. Le chiffrement
+       par mot de passe aussi : un autre onglet l'allume, l'éteint ou règle son délai. */
+    account: ['user.plan', 'notify.noticeGet', 'notify.noticeCount', 'secrecy.status'],
     /* Un compte a changé, ou un réglage d'administration : reçu par compte, jamais en salle. */
     admin: ['admin.userList', 'admin.maintenanceGet', 'debug.overview', 'debug.tracking'],
     /* Poussé compte par compte aux modérateurs et aux administrateurs : l'espace de la trame n'y change rien. */

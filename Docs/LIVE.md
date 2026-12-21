@@ -200,7 +200,9 @@ L'appartenance reste la frontière, et la présence ne la contourne pas.
   pour un rôle simplement rétréci, `share.grantSet` compris
   (`src/features/sharing/index.ts`) : sans lui, l'époque périmée ferait tomber
   la trame « les appareils ont changé » pour tout le monde, et une permission
-  réglée n'aurait l'air de prendre qu'au rechargement. `userChanged`, lui, vise
+  réglée n'aurait l'air de prendre qu'au rechargement. Le chiffrement par mot
+  de passe qui change de mode (`src/features/secrecy/index.ts`) resynchronise
+  de même la salle personnelle du compte. `userChanged`, lui, vise
   un compte **hors de sa salle** : gagner ou perdre un espace se décide depuis
   cet espace pendant que l'intéressé est assis ailleurs, et sans cette voie sa
   liste d'espaces resterait figée jusqu'au rechargement.
@@ -448,6 +450,15 @@ Le glissement se calcule dans les coordonnées de la surface, puis se projette
 à l'écran (`LiveCursors`) : un défilement ou un zoom emporte le curseur d'un
 bloc avec ce qu'il désigne, seul son propre mouvement glisse. La popup en
 profite aussi.
+
+### Une vue sans curseurs
+
+Une vue qui ne déclare rien garde les curseurs de la popup. Là où la trace du
+pointeur dit le contenu (un tableau chiffré de bout en bout : pendant un trait
+à main levée, le curseur est le trait), la vue les coupe par
+`useLiveCursorsOff(active)` (SDK client) : rien n'est émis, rien n'est montré,
+la bulle ne s'ouvre pas. La coupure tient à la vue ouverte, comme une surface
+déclarée, et tombe avec elle.
 
 Les pairs ne sont plus ceux du même chemin mais ceux d'un **canal**,
 `feature:clé`, d'où que vienne leur connexion : un élément projeté réunit des

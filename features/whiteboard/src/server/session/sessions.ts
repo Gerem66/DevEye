@@ -146,6 +146,15 @@ export class Sessions {
         return this.sessions.get(boardId)?.sealed ?? false;
     }
 
+    /** Ce compte est-il assis à la séance ouverte de ce tableau ? Avec `clientId` : sous ce siège-là. */
+    seats(boardId: number, userId: number, clientId?: string): boolean {
+        const peers = this.sessions.get(boardId)?.peers;
+        if (!peers) return false;
+        if (clientId !== undefined) return peers.get(clientId)?.userId === userId;
+        for (const peer of peers.values()) if (peer.userId === userId) return true;
+        return false;
+    }
+
     async join(input: JoinInput): Promise<{
         seq: number;
         elements: SceneElement[];

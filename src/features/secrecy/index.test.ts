@@ -29,6 +29,7 @@ import { clearAttempts } from '@/Services/attempts';
 import { listClientKeys } from '@/Services/clientKeys';
 import { deviceCrypto, deviceKeys, freshKdf } from '@/Services/debug/e2e/device';
 import { createSecureStore, forgetSessionDek } from '@/Services/SecureStore';
+import { accessEpochNow } from '../_access';
 import { FeatureError, type FeatureContext } from '../_define';
 import {
     secrecyDisableFeature,
@@ -354,6 +355,23 @@ describe('secrecy.enable', () => {
                 recovery_wrapped: sent.identity.recoveryWrapped
             }
         ]);
+    });
+
+    it('rend leurs droits aux connexions assises du compte, que le changement de mode vient de périmer', async () => {
+        const account = await serverAccount(206);
+        const sent = await enabling(206, true);
+        const resynced: number[] = [];
+        Object.assign(account.ctx.db, {
+            workspaces: { findAccessibleByUser: async () => [] },
+            workspaceMembers: { listByWorkspaceIds: async () => [] }
+        });
+        Object.assign(account.ctx, {
+            workspaceId: 9,
+            live: { resync: async (_db: Database, workspaceId: number) => void resynced.push(workspaceId) }
+        });
+        const before = accessEpochNow();
+        await secrecyEnableFeature.handler(account.ctx, sent.input);
+        assert.deepEqual([resynced, accessEpochNow() > before], [[9], true]);
     });
 
     it('refuse un code sans ses copies de clés, une clé hors de son rang, un mot de passe faux, sans rien écrire', async () => {

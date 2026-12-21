@@ -224,8 +224,11 @@ ordinaire) et scelle sous elle tout ce qui dit le dessin :
 | Le titre     | Un blob scellé ; `title` est vide dans les réponses                          |
 | Un élément   | Une **enveloppe** : ce que la fusion lit, et l'élément entier scellé         |
 | L'aperçu     | Un blob scellé, rendu à part (`previews.sealed`)                             |
-| Une image    | Les octets scellés, liés à l'identifiant de l'image ; `mime` vaut `sealed`   |
+| Une image    | Les octets scellés, liés au pseudonyme qui la range ; `mime` vaut `sealed`   |
 | Les curseurs | Rien : `whiteboard.join` n'ouvre pas le canal des curseurs (`channel: null`) |
+
+Sans canal, la vue retomberait sur les curseurs de la popup, qui diraient le
+trait pendant qu'on le dessine : l'éditeur les coupe (`useLiveCursorsOff`).
 
 L'enveloppe d'un élément ne porte en clair que `id`, `type: 'sealed'`,
 `version`, `versionNonce`, `isDeleted`, `index`, `updated` et, pour une image,
@@ -236,10 +239,14 @@ lire.
 
 Le serveur tient la frontière des deux côtés : un tableau scellé refuse tout ce
 qui arrive en clair (titre, élément, aperçu, image), un tableau ordinaire
-refuse toute enveloppe. Il garde aussi la porte d'une session verrouillée, qui
-n'entre pas dans un tableau scellé, n'y écrit rien et ne le supprime pas
-(`locked`) ; la liste le cite alors sans même ses enveloppes
-(`sealed: { locked: true }`).
+refuse toute enveloppe. Il garde aussi la porte d'une session verrouillée :
+entrer dans un tableau scellé, en créer un, le renommer et le supprimer exigent
+la session déverrouillée (`locked`), et la liste le cite alors sans même ses
+enveloppes (`sealed: { locked: true }`). Ce que l'éditeur ouvert envoie ensuite
+(ses éléments, une image, l'aperçu, le fond, le retour à son siège après une
+trame perdue) passe pour qui est assis, sans rien redemander : un compte qui
+valide chaque action ne pourrait pas dessiner autrement. Le navigateur rend son
+siège quand la session se verrouille.
 
 Ce que le serveur range reste sous ses propres couches, comme pour un tableau
 ordinaire (l'étage ouvert pour la ligne, la clé du module pour les images) :
@@ -257,6 +264,44 @@ son thème, le nombre de ses éléments, leurs identifiants, versions, ordre et
 tailles, lesquels montrent une image, la sélection et le laser de chacun, qui
 dessine et quand. Il peut supprimer, retenir ou rejouer une version d'un
 élément ; il ne peut ni la lire ni en forger une.
+
+### Dans le navigateur
+
+`src/contracts/sealedBoard.ts` est le codec d'un tableau scellé, sous la clé de
+ce tableau (`newItemKey` et `openItemKey` du SDK client). Le client et le
+parcours d'essai du serveur passent par lui.
+
+- **Un élément** part en entier, en JSON, compressé au-delà de 1 Ko (un trait à
+  main levée est une longue liste de points), lié à son identifiant. À
+  l'ouverture, le clair est confronté à ce que l'enveloppe dit : identifiant,
+  version, `versionNonce`, suppression, ordre, date, présence d'une image. Une
+  enveloppe qui ne s'ouvre pas ou qui ment n'est pas dessinée, et l'éditeur
+  dit combien sont dans ce cas.
+- **Une image** part avec son type et son identifiant chez Excalidraw dans le
+  clair scellé, sous un pseudonyme tiré au hasard (un condensé de
+  l'identifiant confirmerait une image connue). Le pseudonyme voyage dans
+  l'enveloppe de l'élément qui la montre : un autre onglet l'apprend en
+  l'ouvrant, et le dernier lu gagne. Une image rendue sous le pseudonyme d'une
+  autre ne s'ouvre pas.
+- **Le titre et l'aperçu** sont scellés tels quels. L'aperçu rouvert n'est
+  accepté que s'il est une image PNG ou WebP.
+
+La séance (`src/client/session.ts`) n'entre dans un tableau scellé qu'avec sa
+clé. Session verrouillée, elle rend son siège et n'envoie plus rien, et
+l'éditeur se couvre d'un voile qui propose de déverrouiller ; ce qui n'était
+pas encore parti part au déverrouillage. Tant qu'un tableau scellé est ouvert,
+la session ne se verrouille pas d'elle-même (`useSecrecyHold`). Une clé que ce
+navigateur n'ouvre pas donne l'état `unreadable` : rien ne s'affiche, rien ne
+part. Les clés que l'onglet tenait avant l'invite du mot de passe peuvent dater
+d'un autre mode du compte : celles qu'il tient après elle ont le dernier mot.
+
+L'écran propose « Nouveau tableau chiffré » et l'import chiffré d'un
+`.excalidraw` aux seuls comptes chiffrés par mot de passe, dans un espace
+personnel d'une instance qui les permet. Une pastille dit, sur chaque tableau
+scellé, qui en garde la clé. Le titre ne se lit qu'ici : ce que le module donne
+aux autres (la liste et le résumé des Projets) dit « Tableau chiffré ». Un
+`.excalidraw` enregistré depuis l'éditeur sort du chiffrement : c'est un
+fichier en clair sur le poste.
 
 ## L'image d'un tableau
 
@@ -342,8 +387,12 @@ Les tests node couvrent la fusion, la séance (chargement unique, numérotation,
 diffusion par salle, écritures, fusion d'une version écrite ailleurs, offre
 pleine), la lecture des images et des `.excalidraw`, et les briques de
 synchronisation du client ; pour un tableau chiffré de bout en bout, la garde
-des enveloppes (avec ses propriétés tirées au hasard), les images scellées et
-les handlers sur le harnais du SDK, session verrouillée comprise. La page Tests
+des enveloppes et le codec du navigateur (avec leurs propriétés tirées au
+hasard), les images scellées et les handlers sur le harnais du SDK, session
+verrouillée comprise. Deux tests d'écran suivent un tableau scellé dans la
+liste (titre ouvert, session verrouillée, clé illisible, création) et dans la
+séance (envoi scellé, enveloppe falsifiée, image sous pseudonyme, verrouillage
+en cours de dessin). La page Tests
 et débogage joue cinq scénarios : créer, coller une image et supprimer ;
 dessiner à deux, fond et thème compris ; partager, copier et déplacer ; relier
 à un projet, depuis le projet puis depuis les réglages du tableau, et voir la

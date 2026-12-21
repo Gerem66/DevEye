@@ -5,6 +5,15 @@ export interface Versioned {
 }
 
 /**
+ * Un texte encore vide, en cours de frappe : il ne part pas. Excalidraw
+ * restaure un texte vide reçu en le supprimant sous une version de plus, que
+ * le pair renverrait : le texte tapé ensuite perdrait contre cette suppression.
+ */
+export function isBlankText(el: { type: string; isDeleted: boolean; text?: unknown }): boolean {
+    return el.type === 'text' && !el.isDeleted && (typeof el.text !== 'string' || el.text === '');
+}
+
+/**
  * Ce que le serveur tient de chaque élément, vu d'ici : la version envoyée ou
  * reçue la plus haute. Un élément part quand sa version locale la dépasse, et
  * jamais deux fois pour la même version tant qu'un envoi est en route.

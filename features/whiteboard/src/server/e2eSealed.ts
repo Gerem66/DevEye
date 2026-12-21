@@ -5,14 +5,12 @@ import type { SdkE2eContext, SdkE2eScenario } from '@deveye/types/sdk/server';
 
 import {
     BOARD_KEY_CELL,
-    SEALED_ELEMENT,
-    SEALED_FILE,
-    SEALED_PREVIEW,
-    SEALED_TITLE,
     type BoardSeal,
     type BoardSummary,
-    type SceneElement
+    type SceneElement,
+    type SealedFile
 } from '../contracts/domain';
+import { sealedBoardCodec, type SealedBoardCodec } from '../contracts/sealedBoard';
 import { openScene, openTitle, whiteboard } from './_shared';
 import { SEALED_MIME } from './files';
 import type { WhiteboardRepo } from './repo';
@@ -25,16 +23,21 @@ const TITLE = 'Plan de table confidentiel';
 const TEXT = 'Texte que le serveur ne doit jamais lire';
 const PREVIEW = 'data:image/webp;base64,UklGRhIAAABXRUJQVlA4TAYAAAAvQWxvAGs=';
 const IMAGE = Buffer.from('Octets d’une image que le serveur ne doit jamais lire');
-/** Un pseudonyme tiré par le navigateur : l'identifiant d'Excalidraw dirait l'image. */
-const FILE_ID = 'e2e-sealed-file';
+const IMAGE_URL = `data:image/png;base64,${IMAGE.toString('base64')}`;
+/** L'identifiant de l'image chez Excalidraw : le serveur n'en voit que le pseudonyme tiré par le codec. */
+const FILE_ID = 'e2e-excalidraw-file';
 
 interface Sealed {
     boardId: number;
-    cipher: ItemCipher;
+    /** Le codec du premier onglet, celui du navigateur. */
+    codec: SealedBoardCodec;
     /** Deux onglets du même compte. */
     a: string;
     b: string;
 }
+
+const codecOf = (cipher: ItemCipher): SealedBoardCodec =>
+    sealedBoardCodec(cipher, () => randomUUID().replaceAll('-', ''));
 
 const sealedOf = (ctx: Ctx) => ctx.state.get('sealed') as Sealed;
 
@@ -42,13 +45,13 @@ const sealedOf = (ctx: Ctx) => ctx.state.get('sealed') as Sealed;
 const sealOf = (board: BoardSummary): BoardSeal | null =>
     board.sealed !== null && 'key' in board.sealed ? board.sealed : null;
 
-/** Ce que le navigateur scelle d'un élément : l'élément entier, sous le chiffre du tableau. */
-async function envelope(
-    cipher: ItemCipher,
+/** L'enveloppe que le navigateur envoie d'un élément : un texte, ou une image quand `fileId` est donné. */
+function envelope(
+    codec: SealedBoardCodec,
     id: string,
     over: { version?: number; versionNonce?: number; fileId?: string } = {}
 ): Promise<SceneElement> {
-    const clear = {
+    return codec.sealElement({
         id,
         type: over.fileId === undefined ? 'text' : 'image',
         version: over.version ?? 1,
@@ -57,18 +60,7 @@ async function envelope(
         index: 'a0',
         updated: Date.now(),
         ...(over.fileId === undefined ? { text: TEXT } : { fileId: over.fileId })
-    };
-    return {
-        id,
-        type: 'sealed',
-        version: clear.version,
-        versionNonce: clear.versionNonce,
-        isDeleted: false,
-        index: clear.index,
-        updated: clear.updated,
-        ...(over.fileId === undefined ? {} : { fileId: over.fileId }),
-        sealed: await cipher.seal(JSON.stringify(clear), SEALED_ELEMENT)
-    };
+    });
 }
 
 async function refused(attempt: Promise<unknown>, code: string, what: string): Promise<void> {
@@ -97,10 +89,11 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
             label: 'Créer un tableau dont l’appareil tire la clé',
             run: async (ctx) => {
                 const made = await newItemKey(provider, await ctx.clientCipher(), BOARD_KEY_CELL);
+                const codec = codecOf(made.cipher);
                 const { board } = await ctx.send<{ board: BoardSummary }>('whiteboard.add', {
                     title: '',
-                    sealed: { key: made.cell, title: await made.cipher.seal(TITLE, SEALED_TITLE) },
-                    elements: [await envelope(made.cipher, 'e2e-text')]
+                    sealed: { key: made.cell, title: await codec.sealTitle(TITLE) },
+                    elements: [await envelope(codec, 'e2e-text')]
                 });
                 ctx.defer('Supprimer le tableau chiffré', async () => {
                     try {
@@ -114,7 +107,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 }
                 ctx.state.set('sealed', {
                     boardId: board.id,
-                    cipher: made.cipher,
+                    codec,
                     a: randomUUID(),
                     b: randomUUID()
                 } satisfies Sealed);
@@ -126,11 +119,11 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Refuser tout ce qui arrive en clair',
             run: async (ctx) => {
-                const { boardId, cipher, a } = sealedOf(ctx);
+                const { boardId, codec, a } = sealedOf(ctx);
                 const tier = await ctx.clientCipher();
                 const fresh = await newItemKey(provider, tier, BOARD_KEY_CELL);
-                const seal = { key: fresh.cell, title: await fresh.cipher.seal(TITLE, SEALED_TITLE) };
-                const clear = { ...(await envelope(cipher, 'e2e-clear')), type: 'text', text: TEXT };
+                const seal = { key: fresh.cell, title: await codecOf(fresh.cipher).sealTitle(TITLE) };
+                const clear = { ...(await envelope(codec, 'e2e-clear')), type: 'text', text: TEXT };
 
                 await refused(
                     ctx.send('whiteboard.add', { title: TITLE, sealed: seal }),
@@ -166,7 +159,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                     ctx.send('whiteboard.push', {
                         boardId,
                         clientId: a,
-                        elements: [{ ...(await envelope(cipher, 'e2e-extra')), text: TEXT }]
+                        elements: [{ ...(await envelope(codec, 'e2e-extra')), text: TEXT }]
                     }),
                     'validation',
                     'Une enveloppe qui porte un champ en clair'
@@ -186,7 +179,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                         boardId,
                         fileId: 'e2e-clear-file',
                         mimeType: 'image/png',
-                        dataURL: `data:image/png;base64,${IMAGE.toString('base64')}`
+                        dataURL: IMAGE_URL
                     }),
                     'validation',
                     'Une image en clair'
@@ -203,7 +196,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                     ctx.send('whiteboard.push', {
                         boardId: ordinary.id,
                         clientId: a,
-                        elements: [await envelope(cipher, 'e2e-stray')]
+                        elements: [await envelope(codec, 'e2e-stray')]
                     }),
                     'validation',
                     'Une enveloppe sur un tableau ordinaire'
@@ -214,13 +207,13 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Dessiner à deux onglets : des enveloppes fusionnées sans être lues',
             run: async (ctx) => {
-                const { boardId, cipher, a, b } = sealedOf(ctx);
+                const { boardId, codec, a, b } = sealedOf(ctx);
                 await ctx.send('whiteboard.push', {
                     boardId,
                     clientId: a,
                     elements: [
-                        await envelope(cipher, 'e2e-text', { version: 2, versionNonce: 500 }),
-                        await envelope(cipher, 'e2e-image', { fileId: FILE_ID })
+                        await envelope(codec, 'e2e-text', { version: 2, versionNonce: 500 }),
+                        await envelope(codec, 'e2e-image', { fileId: FILE_ID })
                     ]
                 });
                 const joined = await ctx.send<{
@@ -233,16 +226,27 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 if (joined.title !== '' || joined.sealed === null) throw new Error('La séance rend un titre en clair');
 
                 // Le second onglet repart de la cellule que le serveur lui rend.
-                const mine = await openItemKey(provider, await ctx.clientCipher(), BOARD_KEY_CELL, joined.sealed.key);
-                if ((await mine.open(joined.sealed.title, SEALED_TITLE)) !== TITLE) {
+                const mine = codecOf(
+                    await openItemKey(provider, await ctx.clientCipher(), BOARD_KEY_CELL, joined.sealed.key)
+                );
+                if ((await mine.openTitle(joined.sealed.title)) !== TITLE) {
                     throw new Error('Le titre rendu ne s’ouvre pas sous la clé du tableau');
                 }
                 const text = joined.elements.find((el) => el.id === 'e2e-text');
-                if (text?.type !== 'sealed' || text.version !== 2 || typeof text.sealed !== 'string') {
+                if (text?.type !== 'sealed' || text.version !== 2) {
                     throw new Error('Le second onglet ne reçoit pas l’enveloppe gagnante');
                 }
-                const opened = JSON.parse(await mine.open(text.sealed, SEALED_ELEMENT)) as { text: string };
-                if (opened.text !== TEXT) throw new Error('L’élément rendu ne s’ouvre pas sous la clé du tableau');
+                if ((await mine.openElement(text))?.text !== TEXT) {
+                    throw new Error('L’élément rendu ne s’ouvre pas sous la clé du tableau');
+                }
+                const image = joined.elements.find((el) => el.id === 'e2e-image');
+                const alias = codec.aliasOf(FILE_ID);
+                if (image?.fileId !== alias || alias === FILE_ID || JSON.stringify(joined).includes(FILE_ID)) {
+                    throw new Error('L’image voyage sous l’identifiant qui la dit');
+                }
+                if ((await mine.openElement(image))?.fileId !== FILE_ID || mine.aliasOf(FILE_ID) !== alias) {
+                    throw new Error('Le second onglet n’apprend pas le pseudonyme de l’image');
+                }
 
                 const loser = await ctx.send<{ accepted: number }>('whiteboard.push', {
                     boardId,
@@ -255,53 +259,51 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Une image scellée, que ni le serveur ni la modération ne voient',
             run: async (ctx) => {
-                const { boardId, cipher } = sealedOf(ctx);
-                const sealed = Buffer.from(await cipher.sealBytes(IMAGE, SEALED_FILE, FILE_ID)).toString('base64');
-                const input = { boardId, fileId: FILE_ID, sealed };
+                const { boardId, codec } = sealedOf(ctx);
+                const packed = await codec.sealFile({ id: FILE_ID, mimeType: 'image/png', dataURL: IMAGE_URL });
+                if (packed === null) throw new Error('L’image ne se scelle pas');
+                const input = { boardId, ...packed };
                 const first = await ctx.send<{ created: boolean }>('whiteboard.fileAdd', input);
                 const again = await ctx.send<{ created: boolean }>('whiteboard.fileAdd', input);
                 if (!first.created || again.created) throw new Error('Le second envoi aurait dû être reconnu');
 
-                const read = await ctx.send<{ files: unknown[]; sealed: { id: string; data: string }[] }>(
-                    'whiteboard.files',
-                    { boardId, fileIds: [FILE_ID] }
-                );
-                if (read.files.length !== 0 || read.sealed[0]?.data !== sealed) {
+                const read = await ctx.send<{ files: unknown[]; sealed: SealedFile[] }>('whiteboard.files', {
+                    boardId,
+                    fileIds: [packed.fileId]
+                });
+                const back = read.sealed[0];
+                if (read.files.length !== 0 || back?.data !== packed.sealed) {
                     throw new Error('L’image ne revient pas telle que le navigateur l’a scellée');
                 }
-                const back = Buffer.from(read.sealed[0].data, 'base64');
-                const bytes = await cipher.openBytes(back, SEALED_FILE, FILE_ID);
-                if (!Buffer.from(bytes).equals(IMAGE)) throw new Error('L’image rendue ne s’ouvre pas');
-                const elsewhere = await cipher.openBytes(back, SEALED_FILE, 'autre-image').then(
-                    () => true,
-                    () => false
-                );
-                if (elsewhere) throw new Error('L’image s’ouvre à la place d’une autre');
+                const opened = await codec.openFile(back);
+                if (opened?.id !== FILE_ID || opened.mimeType !== 'image/png' || opened.dataURL !== IMAGE_URL) {
+                    throw new Error('L’image rendue ne s’ouvre pas');
+                }
+                if ((await codec.openFile({ ...back, id: 'autre-image' })) !== null) {
+                    throw new Error('L’image s’ouvre à la place d’une autre');
+                }
 
-                const row = await ctx.repo.files.find(boardId, FILE_ID);
+                const row = await ctx.repo.files.find(boardId, packed.fileId);
                 if (row?.mime !== SEALED_MIME) throw new Error('La ligne de l’image dit son type');
             }
         },
         {
             label: 'Renommer et poser un aperçu, scellés eux aussi',
             run: async (ctx) => {
-                const { boardId, cipher } = sealedOf(ctx);
+                const { boardId, codec } = sealedOf(ctx);
                 await ctx.send('whiteboard.rename', {
                     boardId,
                     title: '',
-                    sealedTitle: await cipher.seal(`${TITLE} (bis)`, SEALED_TITLE)
+                    sealedTitle: await codec.sealTitle(`${TITLE} (bis)`)
                 });
-                await ctx.send('whiteboard.setPreview', {
-                    boardId,
-                    sealed: await cipher.seal(PREVIEW, SEALED_PREVIEW)
-                });
+                await ctx.send('whiteboard.setPreview', { boardId, sealed: await codec.sealPreview(PREVIEW) });
                 const { boards } = await ctx.send<{ boards: BoardSummary[] }>('whiteboard.list', {});
                 const mine = boards.find((board) => board.id === boardId);
                 const listed = mine && sealOf(mine);
                 if (!mine || !listed || mine.title !== '' || !mine.hasPreview) {
                     throw new Error('La liste ne montre pas le tableau scellé et son aperçu');
                 }
-                if ((await cipher.open(listed.title, SEALED_TITLE)) !== `${TITLE} (bis)`) {
+                if ((await codec.openTitle(listed.title)) !== `${TITLE} (bis)`) {
                     throw new Error('Le titre renommé ne s’ouvre pas');
                 }
                 const read = await ctx.send<{
@@ -311,7 +313,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 if (read.previews.length !== 0 || read.sealed.length !== 1) {
                     throw new Error('L’aperçu ne revient pas scellé');
                 }
-                if ((await cipher.open(read.sealed[0].preview, SEALED_PREVIEW)) !== PREVIEW) {
+                if ((await codec.openPreview(read.sealed[0]?.preview ?? '')) !== PREVIEW) {
                     throw new Error('L’aperçu rendu ne s’ouvre pas');
                 }
             }
@@ -319,7 +321,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Vérifier que la base ne garde que des enveloppes',
             run: async (ctx) => {
-                const { boardId, a, b } = sealedOf(ctx);
+                const { boardId, codec, a, b } = sealedOf(ctx);
                 await ctx.send('whiteboard.leave', { boardId, clientId: a });
                 await ctx.send('whiteboard.leave', { boardId, clientId: b });
 
@@ -342,14 +344,14 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 ];
                 if (!stored.every(isItemSealed)) throw new Error('Une valeur en base n’est pas une enveloppe');
                 const everything = JSON.stringify([stored, elements]);
-                for (const secret of [TITLE, TEXT, PREVIEW]) {
+                for (const secret of [TITLE, TEXT, PREVIEW, FILE_ID]) {
                     if (everything.includes(secret)) throw new Error('Un clair se lit en base');
                 }
                 if (elements.some((el) => el.type !== 'sealed' || 'text' in el)) {
                     throw new Error('Un élément en base n’est pas une enveloppe');
                 }
 
-                const file = await ctx.repo.files.find(boardId, FILE_ID);
+                const file = await ctx.repo.files.find(boardId, codec.aliasOf(FILE_ID));
                 if (file === null) throw new Error('Ligne de l’image absente');
                 const parts: Buffer[] = [];
                 for await (const part of whiteboard().objects.get(file.object_key)) parts.push(part);
@@ -359,7 +361,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Ni projeté, ni copié, ni déplacé par le serveur',
             run: async (ctx) => {
-                const { boardId, cipher } = sealedOf(ctx);
+                const { boardId, codec } = sealedOf(ctx);
                 const ref = { feature: 'whiteboard', itemId: String(boardId) };
                 const { workspace } = await ctx.send<{ workspace: { id: number } }>('workspace.add', {
                     name: 'Essai tableau chiffré'
@@ -393,7 +395,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 await refused(
                     ctx.send(
                         'whiteboard.add',
-                        { title: '', sealed: { key: shared.cell, title: await cipher.seal(TITLE, SEALED_TITLE) } },
+                        { title: '', sealed: { key: shared.cell, title: await codec.sealTitle(TITLE) } },
                         there
                     ),
                     'validation',

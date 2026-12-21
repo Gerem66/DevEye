@@ -85,6 +85,38 @@ export function useLiveCursorSurface(surface: LiveCursorSurface | null): void {
     }, [view, surface]);
 }
 
+/** Les vues qui coupent les curseurs, comptées par appelant. */
+const silenced = new Map<string, number>();
+
+/**
+ * Coupe les curseurs de la vue ouverte tant que `active` : rien n'est émis,
+ * rien n'est montré. Pour un écran où la trace du pointeur dit le contenu
+ * (un dessin que le serveur ne lit pas).
+ */
+export function useLiveCursorsOff(active: boolean): void {
+    const view = useContext(ViewScopeContext);
+    useEffect(() => {
+        if (!active || view === null) return;
+        silenced.set(view, (silenced.get(view) ?? 0) + 1);
+        notify();
+        return () => {
+            const left = (silenced.get(view) ?? 1) - 1;
+            if (left > 0) silenced.set(view, left);
+            else silenced.delete(view);
+            notify();
+        };
+    }, [view, active]);
+}
+
+/** La vue `view` a-t-elle coupé les curseurs. */
+export function useCursorsOff(view: string | null): boolean {
+    return useSyncExternalStore(
+        subscribe,
+        () => view !== null && silenced.has(view),
+        () => false
+    );
+}
+
 /** La surface qu'a déclarée la vue `view`, ou `null`. */
 export function useDeclaredSurface(view: string | null): LiveCursorSurface | null {
     return useSyncExternalStore(

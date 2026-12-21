@@ -31,14 +31,18 @@ declare const styles: {
     readonly linkedPreview: string;
     readonly linkedText: string;
     readonly linkedTitle: string;
+    readonly lockedIcon: string;
+    readonly lockedVeil: string;
     readonly participant: string;
     readonly participants: string;
     readonly preview: string;
     readonly previewIcon: string;
     readonly previewImage: string;
     readonly root: string;
+    readonly sealedChip: string;
     readonly status: string;
     readonly subheading: string;
     readonly titleInput: string;
+    readonly unreadableNote: string;
 };
 export = styles;

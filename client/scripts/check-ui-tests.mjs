@@ -9,6 +9,9 @@
  * `--prune` retire de la liste ce qui a reçu son test ou n'existe plus, et
  * abaisse le plafond d'autant.
  *
+ * Un `X.test.tsx` nomme un fichier présent : son composant, ou le `X.ts`
+ * (magasin, séance, hook) qui a besoin du même harnais.
+ *
  * Le contrôle refuse aussi, dans un test, la comparaison d'un élément du DOM
  * par `assert.equal` et ses semblables : à l'échec, Node inspecte l'élément
  * et, par les fibres que React y accroche, l'application entière, jusqu'à
@@ -69,7 +72,8 @@ for (const file of components) {
     }
 }
 for (const file of tested) {
-    if (!components.includes(file)) problems.push(`${file.replace(/\.tsx$/, '.test.tsx')} teste un fichier absent.`);
+    if (components.includes(file) || existsSync(join(APP, file.replace(/\.tsx$/, '.ts')))) continue;
+    problems.push(`${file.replace(/\.tsx$/, '.test.tsx')} teste un fichier absent.`);
 }
 for (const file of list.untested) {
     if (!components.includes(file)) problems.push(`${file} n'existe plus : retirez-le de ui-tests.json (--prune).`);
@@ -130,5 +134,5 @@ if (problems.length > 0) {
     process.exit(1);
 }
 console.log(
-    `Tests de composants : ${tested.size} composant(s) testé(s), ${list.untested.length} sans test (plafond ${list.ceiling}).`
+    `Tests de composants : ${components.filter((file) => tested.has(file)).length} composant(s) testé(s), ${list.untested.length} sans test (plafond ${list.ceiling}).`
 );

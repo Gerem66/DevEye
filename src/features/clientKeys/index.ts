@@ -6,7 +6,8 @@ import {
     clientKeysPending,
     clientKeysReseal,
     clientKeysStale,
-    clientKeysWorkspace
+    clientKeysWorkspace,
+    type LiveTopic
 } from '@deveye/types';
 
 import { ownedWorkspaces } from '@/Services/accountExport/folders';
@@ -19,6 +20,7 @@ import {
     lostWorkspaceKids
 } from '@/Services/clientKeys';
 import {
+    featuresOfRefs,
     issueResealTicket,
     pendingCells,
     redeemResealTicket,
@@ -172,6 +174,9 @@ export const clientKeysResealFeature: FeatureDefinition<
             input.cells
         );
         if (written > 0) {
+            // Les autres onglets du compte tiennent encore les cellules d'avant : ces fonctionnalités se relisent.
+            const refs = input.cells.map((cell) => cell.ref);
+            ctx.live?.changed(ctx.workspaceId, featuresOfRefs(moduleClientCells(), refs) as LiveTopic[], ctx.userId);
             ctx.audit({
                 action: 'clientKeys.reseal',
                 description: 'Données rescellées par le navigateur sous sa clé courante',
