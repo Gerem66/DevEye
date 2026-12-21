@@ -28,11 +28,11 @@ interface MessageListProps {
 
 function formatDate(epochSeconds: number): string {
     const date = new Date(epochSeconds * 1000);
-    const today = new Date();
-    const sameDay = date.toDateString() === today.toDateString();
-    return sameDay
-        ? date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
-        : date.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+    const day = new Date();
+    if (date.toDateString() === day.toDateString()) return 'Aujourd’hui';
+    day.setDate(day.getDate() - 1);
+    if (date.toDateString() === day.toDateString()) return 'Hier';
+    return date.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
 }
 
 interface MessageRowProps {

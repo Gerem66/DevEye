@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 626,
+  "ceiling": 625,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -448,7 +448,6 @@
     "features/mail/src/client/MailSyncPanel.tsx",
     "features/mail/src/client/MailWidget.tsx",
     "features/mail/src/client/MessageInfoPopup.tsx",
-    "features/mail/src/client/MessageList.tsx",
     "features/mail/src/client/MessagePane.tsx",
     "features/mail/src/client/MessagePopup.tsx",
     "features/mail/src/client/ProviderCard.tsx",
