@@ -54,6 +54,7 @@ function contextFor(rows: LocalArchiveRow[], out: SdkExportWriter): SdkWorkspace
         userId: 1,
         out,
         includes: () => true,
+        leftToBrowser: () => undefined,
         keys,
         signal: new AbortController().signal,
         logger: { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined },

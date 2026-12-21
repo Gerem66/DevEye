@@ -1,52 +1,22 @@
 import type { FeatureAccountExport } from '@deveye/types/sdk/server';
 
-import type { BoardAppearance } from '../contracts/domain';
+import { boardFileStem, excalidrawFile, type ExcalidrawImage } from '../contracts/excalidrawFile';
 import { appearanceOf, openScene, openTitle, untitled } from './_shared';
 import { readFileBytes } from './files';
 import type { FileRow, WhiteboardRepo } from './repo';
 
-const encoder = new TextEncoder();
-
-/** Un nom de fichier sans ce qu'un système refuserait. */
-function safeName(title: string): string {
-    return untitled(title)
-        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
-        .slice(0, 120);
-}
-
-/**
- * Un `.excalidraw` que l'application d'origine rouvre telle quelle : la scène,
- * puis chaque image en data URL, écrites l'une après l'autre plutôt qu'en un
- * seul bloc en mémoire.
- */
-async function* excalidrawFile(
-    elementsJson: string,
-    appearance: BoardAppearance,
-    files: readonly FileRow[],
-    withImages: boolean,
-    signal: AbortSignal
-): AsyncGenerator<Uint8Array> {
-    const appState = {
-        ...(appearance.background !== null ? { viewBackgroundColor: appearance.background } : {}),
-        ...(appearance.theme !== null ? { theme: appearance.theme } : {})
-    };
-    yield encoder.encode(
-        `{"type":"excalidraw","version":2,"source":"DevEye","elements":${elementsJson},"appState":${JSON.stringify(appState)},"files":{`
-    );
-    let first = true;
-    for (const file of withImages ? files : []) {
+/** Les images d'un tableau, lues et déchiffrées l'une après l'autre. */
+async function* imagesOf(files: readonly FileRow[], signal: AbortSignal): AsyncGenerator<ExcalidrawImage> {
+    for (const file of files) {
         if (signal.aborted) return;
         const bytes = await readFileBytes(file.object_key);
-        const entry = JSON.stringify({
-            mimeType: file.mime,
+        yield {
             id: file.file_id,
+            mimeType: file.mime,
             dataURL: `data:${file.mime};base64,${bytes.toString('base64')}`,
             created: Number(file.created) * 1000
-        });
-        yield encoder.encode(`${first ? '' : ','}${JSON.stringify(file.file_id)}:${entry}`);
-        first = false;
+        };
     }
-    yield encoder.encode('}}');
 }
 
 /**
@@ -54,8 +24,9 @@ async function* excalidrawFile(
  * quand le titulaire les garde, plus `tableaux.json` qui les liste. La clé du
  * module ne sort jamais : les images partent déchiffrées.
  *
- * Un tableau scellé n'a pas de fichier : le serveur n'en garde que des
- * enveloppes. `tableaux.json` le cite, sans titre.
+ * Un tableau scellé n'a pas de fichier ici : le serveur n'en garde que des
+ * enveloppes. `tableaux.json` le cite, sans titre, et le navigateur du
+ * titulaire écrit son `.excalidraw` (`client/accountExport.ts`).
  */
 export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
     tables: {
@@ -72,7 +43,7 @@ export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
                 const rows = await q.query<{ n: number | null }>(
                     `SELECT COALESCE(SUM(f.bytes), 0) AS n FROM ft_whiteboard_files f
                        JOIN ft_whiteboard_boards b ON b.id = f.board_id
-                      WHERE b.workspace_id IN (?) AND f.orphaned_at IS NULL AND b.board_key IS NULL`,
+                      WHERE b.workspace_id IN (?) AND f.orphaned_at IS NULL`,
                     [[...workspaceIds]]
                 );
                 return Number(rows[0]?.n ?? 0);
@@ -98,7 +69,7 @@ export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
         const cipher = ctx.cipher();
         const withImages = ctx.includes('images');
         const titles = await Promise.all(
-            boards.map(async (b) => (Number(b.sealed) === 1 ? '' : safeName(await openTitle(cipher, b.content))))
+            boards.map(async (b) => (Number(b.sealed) === 1 ? '' : boardFileStem(await openTitle(cipher, b.content))))
         );
         const counts = new Map<string, number>();
         for (const title of titles) counts.set(title, (counts.get(title) ?? 0) + 1);
@@ -134,10 +105,12 @@ export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
             try {
                 await ctx.out.file(
                     file,
-                    excalidrawFile(JSON.stringify(elements), appearanceOf(board), files, withImages, ctx.signal),
-                    {
-                        mtime: Number(board.updated)
-                    }
+                    excalidrawFile(
+                        JSON.stringify(elements),
+                        appearanceOf(board),
+                        imagesOf(withImages ? files : [], ctx.signal)
+                    ),
+                    { mtime: Number(board.updated) }
                 );
             } catch (error) {
                 if (ctx.signal.aborted) throw error;
@@ -153,6 +126,7 @@ export const whiteboardAccountExport: FeatureAccountExport<WhiteboardRepo> = {
             });
         }
         await ctx.out.json('tableaux.json', index);
+        ctx.leftToBrowser(index.filter((board) => board.endToEnd).length);
         if (unreadable > 0) throw new Error(`${unreadable} tableau(x) blanc(s) illisible(s)`);
     }
 };

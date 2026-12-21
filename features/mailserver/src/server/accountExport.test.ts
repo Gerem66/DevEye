@@ -34,6 +34,7 @@ function contextFor(engine: ReturnType<typeof createTestEngine>) {
         userId: 1,
         out,
         includes: () => true,
+        leftToBrowser: () => undefined,
         keys: engine.deps.keys,
         signal: new AbortController().signal,
         logger: engine.deps.logger,

@@ -502,8 +502,12 @@ clientTier: {
   (`isItemSealed`) et borne les tailles. La cellule d'une table que le module
   exporte lui-même
   (`'custom'`) n'entre ni dans l'archive ni dans le fichier compagnon : la clé
-  d'un élément ne sert à rien sans ses parties, et c'est l'export du module
-  qui dit ce qu'il en fait. Le tableau blanc scelle ainsi un tableau
+  d'un élément ne sert à rien sans ses parties. C'est l'export du module qui
+  dit ce qu'il en fait : son serveur compte l'élément (`ctx.leftToBrowser`),
+  et son client l'ouvre et l'écrit en fichier dans l'archive du navigateur
+  (`FeatureClient.accountExport`,
+  [ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#les-fichiers-dun-module)). Le
+  tableau blanc scelle ainsi un tableau
   ([SECURITY_MODEL.md](./SECURITY_MODEL.md#un-tableau-scellé--une-clé-par-tableau-à-létage-navigateur)).
 - **Copier un élément** : l'arbre de copie du module nomme la valeur du palier
   (`tier: { column: 'is_private', open: 0, client: 1 }`), et l'hôte fait voyager
@@ -604,7 +608,10 @@ mesure les parties lourdes pour la popup. La déclaration est confrontée au
 schéma réel au boot (`assertExportCoverage`, les tables de l'app dans
 `CORE_EXPORT_TABLES`) ; les crochets reçoivent les deux étages du compte pour
 la durée de l'export (`cipher(mode)`, `open(blob)`) et un `signal` qui tombe
-quand le téléchargement s'arrête. Chaque module installé en déclare un.
+quand le téléchargement s'arrête. Chaque module installé en déclare un. Ce
+que le serveur ne sait pas lire se compte par `leftToBrowser(n)`, et le client
+du module l'écrit par `FeatureClient.accountExport` dans l'archive du
+navigateur ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#les-fichiers-dun-module)).
 
 ### Les variables d'environnement
 
@@ -1180,4 +1187,4 @@ Par service créé (`FeatureService`) : `start`, `stop`, `agentHooks`,
 
 Par entrée client (`FeatureClient`) : `Widget`, `Full`, `AccountView`,
 `AdminTabs`, `Art`, `settingsPanels`, `TopbarWidget`, `cacheDurationMinutes`,
-`preload`, `holdSecrecy`, `carryItem`, `providers`.
+`preload`, `holdSecrecy`, `carryItem`, `accountExport`, `providers`.

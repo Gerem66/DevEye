@@ -356,8 +356,18 @@ L'export des données d'un compte écrit chaque tableau en
 `<titre>.excalidraw`, que l'application d'origine rouvre telle quelle, avec son
 fond et son thème, images comprises quand le titulaire les garde, plus
 `tableaux.json` qui les liste. L'import relit le fond et le thème d'un tel
-fichier. Un tableau chiffré de bout en bout n'a pas de fichier : `tableaux.json`
-le cite sans titre (`endToEnd: true`), et ses images ne sont pas comptées.
+fichier.
+
+Un tableau chiffré de bout en bout n'a pas de fichier dans l'archive du
+serveur : `tableaux.json` le cite sans titre (`endToEnd: true`), et le serveur
+le compte parmi ce qu'il laisse au navigateur. C'est le navigateur du
+titulaire qui l'ouvre et écrit `<titre> (<id>).excalidraw` dans sa propre
+archive, au même dossier (`client/accountExport.ts`), par la même écriture
+que le serveur (`contracts/excalidrawFile.ts`). L'id suit toujours le titre,
+que `tableaux.json` ne connaît pas. Ses images comptent dans la partie
+facultative comme les autres : laissées de côté, elles ne sont pas même lues.
+Un tableau qui ne s'ouvre pas avec les clés de ce navigateur est compté, et
+la popup de l'export le dit.
 
 ## Exploitation
 

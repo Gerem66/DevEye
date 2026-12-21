@@ -77,12 +77,14 @@ const FILES_PER_CALL = 500;
  * Lit un tableau scellé sous sa clé, depuis un siège de sa séance : ce qu'elle
  * tient, y compris ce qui n'est pas encore écrit en base. Le siège se rend par
  * `leave`, une fois les images lues. Un élément qui ne s'ouvre pas arrête
- * tout : un tableau porté à moitié passerait pour entier.
+ * tout : un tableau porté à moitié passerait pour entier. `preview: false`
+ * pour qui n'a que faire de la vignette : elle n'est pas demandée.
  */
 export async function openSealedBoard(
     port: BoardPort,
     boardId: number,
-    codecOf: (key: string) => Promise<SealedBoardCodec>
+    codecOf: (key: string) => Promise<SealedBoardCodec>,
+    opts: { preview?: boolean } = {}
 ): Promise<{ draft: BoardDraft; leave(): Promise<void> }> {
     const seat = { boardId, clientId: port.seat() };
     const joined = await port.unlocked(() => port.join(seat));
@@ -107,10 +109,13 @@ export async function openSealedBoard(
         const aliases = [
             ...new Set(elements.flatMap((el) => (typeof el.fileId === 'string' ? [codec.aliasOf(el.fileId)] : [])))
         ].filter((alias) => stored.has(alias));
-        const preview = await port.previews({ boardIds: [boardId] }).then(
-            ({ sealed }) => (sealed[0] ? codec.openPreview(sealed[0].preview) : null),
-            () => null
-        );
+        const preview =
+            opts.preview === false
+                ? null
+                : await port.previews({ boardIds: [boardId] }).then(
+                      ({ sealed }) => (sealed[0] ? codec.openPreview(sealed[0].preview) : null),
+                      () => null
+                  );
         return {
             leave,
             draft: {

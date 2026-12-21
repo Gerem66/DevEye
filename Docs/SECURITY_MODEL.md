@@ -1397,8 +1397,10 @@ blobs `I1.<…>`).
   par mot de passe depuis un compte qui l'a, le navigateur refuse au lieu
   d'affaiblir en silence. Un élément ou une image qui ne s'ouvre pas arrête
   tout : rien n'est copié à moitié. Le titre d'un tableau dupliqué ne passe
-  pas par le serveur. L'export des données cite le tableau, sans titre ni
-  fichier.
+  pas par le serveur. Dans l'export des données, l'archive du serveur cite
+  le tableau, sans titre ni fichier, et le navigateur du titulaire écrit son
+  `.excalidraw` dans une seconde archive que le serveur ne voit pas
+  ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#larchive-du-navigateur)).
 - **Ce qui sort du chiffrement.** Un `.excalidraw` enregistré depuis l'éditeur
   est un fichier en clair sur le poste. Le titre, lui, ne sort pas : ce que le
   module donne aux autres (la liste des Projets) dit « Tableau chiffré ».

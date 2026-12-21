@@ -346,7 +346,11 @@ export async function newItemKey(cipher: ClientCipher, label: string): Promise<{
 }
 
 /** Le chiffre d'un élément, depuis la cellule de sa clé. Lève quand `cipher` n'ouvre pas la cellule. */
-export async function openItemKey(cipher: ClientCipher, label: string, cell: string): Promise<ItemCipher> {
+export async function openItemKey(
+    cipher: Pick<ClientCipher, 'open'>,
+    label: string,
+    cell: string
+): Promise<ItemCipher> {
     return openItemKeyOf(await cryptoProvider(), cipher, label, cell);
 }
 

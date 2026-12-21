@@ -3,9 +3,9 @@
 Profil → « Vos données » → « Exporter mes données » : tout ce que le compte
 possède sur ce serveur, dans un `.zip` (portabilité et droit d'accès du RGPD).
 La même carte porte la suppression du compte, dont la popup propose d'exporter
-d'abord. Un compte chiffré par mot de passe reçoit deux fichiers : l'archive,
-écrite par le serveur, et un fichier compagnon que son navigateur écrit
-lui-même, pour ce que le serveur ne sait pas lire.
+d'abord. Le titulaire dont le navigateur chiffre quelque chose reçoit deux
+archives : celle du serveur, et une seconde que son navigateur écrit lui-même,
+pour ce que le serveur ne sait pas lire.
 
 ## Deux temps, rien sur disque
 
@@ -63,10 +63,41 @@ exceptions, que le serveur ne sait pas ouvrir : un partage CloudSync chiffré de
 bout en bout ne laisse dans l'archive qu'un `LISEZMOI.txt` à la place de ses
 fichiers, et ce que le navigateur scelle sous une clé que le serveur ne garde
 pas (l'étage navigateur d'un compte chiffré par mot de passe, une
-fonctionnalité d'un espace partagé chiffrée de bout en bout) y est laissé
-vide, puis écrit dans le fichier compagnon.
+fonctionnalité d'un espace partagé chiffrée de bout en bout, un élément scellé
+sous sa propre clé) y est laissé vide ou de côté, puis écrit dans l'archive du
+navigateur.
 
-## Le fichier compagnon
+## L'archive du navigateur
+
+Ce que le serveur ne sait pas lire sort par le navigateur du titulaire : il
+l'ouvre avec les clés tirées du mot de passe qui vient d'être saisi, et
+l'enregistre dans une seconde archive,
+`deveye-<pseudo>-<jour>-navigateur.zip`, à côté de la première
+(`client/src/Features/Profile/browserArchive.ts`). Le serveur ne la voit
+jamais. Elle tient :
+
+- `navigateur.json`, le fichier compagnon : les valeurs que l'archive du
+  serveur a laissées vides ;
+- les fichiers que le client d'un module écrit, sous le dossier que l'archive
+  du serveur donne à ce module dans chaque espace
+  (`Espaces/<Nom>/Tableau blanc/<titre> (<id>).excalidraw` pour un tableau
+  chiffré de bout en bout) ;
+- `LISEZMOI-navigateur.txt`, qui dit ce qu'elle contient et ce qui y manque.
+
+Décompressées au même endroit, les deux archives n'en font qu'une : les
+dossiers des espaces viennent de `user.exportPreview`, qui les tire de
+`ownedWorkspaces` comme l'archive du serveur, et les noms passent par les
+mêmes fonctions (`safeSegment`, `NameBook` de `@deveye/types/sdk`). Elle
+s'assemble sans compression, part de `Blob` après part de `Blob`
+(`client/src/Features/Profile/zip.ts`), sous les 4 Gio d'un zip sans ZIP64.
+
+Quand rien n'attend le navigateur, il n'y a pas de seconde archive. Un module
+qui échoue garde ce qu'il a écrit et n'arrête pas les autres : la popup dit
+que l'archive est incomplète, et `LISEZMOI-navigateur.txt` ce qui manque. Si
+toute l'écriture échoue, la popup le dit et l'archive du serveur reste valable
+pour tout le reste.
+
+### Le fichier compagnon
 
 L'étage navigateur ([SECURITY_MODEL.md](./SECURITY_MODEL.md#létage-navigateur))
 tient ce que le navigateur scelle lui-même : le coffre de mots de passe, les
@@ -78,15 +109,13 @@ lignes d'un projet confidentiel sont laissées au navigateur.
 
 - Là où le serveur garde la clé (un espace partagé, un compte sans chiffrement
   par mot de passe), il ouvre ces cellules comme les autres : tout est dans
-  l'archive, et il n'y a pas de second fichier.
+  l'archive, et il n'y a pas de fichier compagnon.
 - Pour un compte chiffré par mot de passe, il ne le peut pas. La cellule est
   écrite `null` dans l'archive, comptée (`browserOnly` dans `export.json`, une
   ligne dans `LISEZMOI.txt`), et le navigateur prend le relais : il demande ces
   cellules (`clientKeys.export`), les ouvre avec les clés tirées du mot de
-  passe qui vient d'être saisi, et enregistre
-  `deveye-<pseudo>-<jour>-navigateur.json` à côté de l'archive
-  (`client/src/Features/Profile/exportCompanion.ts`). Le serveur ne voit jamais
-  ce fichier.
+  passe qui vient d'être saisi, et écrit `navigateur.json` dans son archive
+  (`client/src/Features/Profile/exportCompanion.ts`).
 - Une fonctionnalité d'un espace partagé passée de bout en bout
   ([SECURITY_MODEL.md](./SECURITY_MODEL.md#les-clés-des-membres)) n'est sous
   aucune clé que le serveur garde. Ses cellules sont écrites `null` dans
@@ -122,8 +151,7 @@ lignes d'un projet confidentiel sont laissées au navigateur.
 Chaque entrée de `fichiers` porte le chemin d'un fichier de l'archive, et les
 lignes de ce fichier dont une valeur y est vide : la clé de la ligne, puis la
 valeur ouverte. `illisibles` compte ce que le navigateur n'a pas su ouvrir : une
-clé abandonnée, ou celle d'un espace partagé que ce compte ne détient pas. Si l'écriture échoue, la popup le
-dit et l'archive reste valable pour tout le reste.
+clé abandonnée, ou celle d'un espace partagé que ce compte ne détient pas.
 
 Portée : l'espace personnel et les espaces partagés que le compte **possède**.
 Ceux dont il n'est que membre sont nommés dans `compte.json`, pas exportés :
@@ -131,9 +159,37 @@ leurs données sont à leur propriétaire. Le fichier compagnon suit la même
 règle : un membre qui détient la clé d'un coffre partagé ne le reçoit pas dans
 son export, `memberKeys.export` ne lui rend rien.
 
+### Les fichiers d'un module
+
+Un élément scellé sous sa propre clé (un tableau blanc chiffré de bout en
+bout) n'est pas une cellule qu'on glisse dans un JSON : c'est un fichier, que
+seul le client de son module sait écrire.
+
+- Côté serveur, l'export du module le cite sans l'écrire et le compte par
+  `ctx.leftToBrowser(n)`, qui s'ajoute à `browserOnly`.
+- Côté navigateur, le client du module déclare `accountExport(ctx)`
+  (`FeatureClient`). Il reçoit les espaces que l'export couvre, avec pour
+  chacun `opener()`, de quoi ouvrir l'étage navigateur du module là-bas (les
+  clés du compte dans l'espace personnel, celles d'une fonctionnalité chiffrée
+  de bout en bout dans un espace partagé, `null` sinon), et `file(chemin,
+octets)`, qui écrit sous son dossier. Ce qu'il reçoit ouvre et ne scelle
+  rien. `includes(clé)` répond comme côté serveur à une partie laissée de
+  côté.
+- Ses commandes passent par `unlocked(run)` : une session verrouillée se
+  rouvre par la clé que le mot de passe vient de donner (`secrecy.unlock`),
+  sans le redemander. Une fois le dernier module passé, la session que
+  l'export a rouverte est reverrouillée (`secrecy.lock`) : il la rend comme il
+  l'a trouvée.
+- Il lève une fois fini pour dire ce qu'il n'a pas pu écrire : sa phrase suit
+  le nom du module dans la popup et dans `LISEZMOI-navigateur.txt`.
+
+Un compte qui a quitté le chiffrement par mot de passe peut encore tenir de
+tels éléments : le navigateur ouvre alors les clés que le serveur garde, et
+la seconde archive ne tient que ces fichiers.
+
 Une fonctionnalité qui échoue est notée dans le rapport et les autres
 continuent ; une cellule qu'aucune clé n'ouvre est laissée vide et comptée, à
-part de celles qui attendent le fichier compagnon.
+part de ce qui attend l'archive du navigateur.
 Seuls une erreur d'écriture, un téléchargement interrompu ou une clé retirée
 arrêtent tout.
 

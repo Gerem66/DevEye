@@ -11,6 +11,7 @@ import {
 } from '@deveye/types/sdk/server';
 
 import { sealedKid } from '@deveye/types/crypto';
+import { NameBook, safeSegment } from '@deveye/types/sdk';
 
 import type { Database } from '@/db';
 import { featureTierKeysOf, isHeld, openHeld, type ClientCell, type TierKeys } from '@/Services/clientTier';
@@ -19,7 +20,6 @@ import { cipherOfTier, createOpenCipher, type Cipher } from '@/Services/SecureSt
 import { phoneContext } from '@/Services/sealContexts';
 import { SecretKeyService } from '@/Services/SecretKeyService';
 import { ownedWorkspaces } from './folders';
-import { NameBook, safeSegment } from './names';
 import type { ZipWriter } from './zip';
 
 /** Un module, tel que l'export le parcourt : ce qu'il déclare, lié à son repo. */
@@ -62,7 +62,7 @@ interface FeatureReport {
     status: FeatureStatus;
     skipped: { table: string; reason: string }[];
     unreadable: number;
-    /** Les valeurs que seul le navigateur du titulaire ouvre : laissées vides ici, écrites par lui dans le fichier compagnon. */
+    /** Ce que seul le navigateur du titulaire ouvre : laissé de côté ici, écrit par lui dans sa propre archive. */
     browserOnly: number;
     errors: string[];
     /** Les fichiers écrits sous ses dossiers. */
@@ -415,6 +415,9 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
     };
 
     const includes = (m: ExportModule) => (key: string) => !req.leaveOut.has(`${m.id}.${key}`);
+    const leftToBrowser = (report: FeatureReport) => (count: number) => {
+        report.browserOnly += Math.max(0, Math.trunc(count));
+    };
 
     // Ce que les fonctionnalités gardent par compte, une fois.
     for (const m of modules) {
@@ -434,6 +437,7 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
                 userId: req.userId,
                 out: writerFor(m, root, { kind: 'account' }, report),
                 includes: includes(m),
+                leftToBrowser: leftToBrowser(report),
                 keys: m.keys,
                 signal: req.signal,
                 logger: host.logger,
@@ -473,6 +477,7 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
                     userId: req.userId,
                     out: writerFor(m, root, { kind: 'workspace', id: workspace.id }, report),
                     includes: includes(m),
+                    leftToBrowser: leftToBrowser(report),
                     keys: m.keys,
                     signal: req.signal,
                     logger: host.logger,
@@ -657,7 +662,7 @@ function readme(report: ExportReport, foreign: number): string {
         ...(browserOnly > 0
             ? [
                   '',
-                  `${browserOnly} valeur(s) que le serveur ne sait pas lire, laissée(s) vide(s) ici : elles sont chiffrées par votre navigateur, qui les a écrites en clair dans le fichier compagnon téléchargé avec cette archive.`
+                  `${browserOnly} valeur(s) ou élément(s) que le serveur ne sait pas lire, laissé(s) de côté ici : votre navigateur les chiffre, et il les a écrits en clair dans une seconde archive, téléchargée avec celle-ci. Décompressées au même endroit, les deux n’en font qu’une.`
               ]
             : []),
         ...(unreadable > 0 ? ['', `${unreadable} valeur(s) chiffrée(s) illisible(s), laissée(s) vide(s).`] : []),

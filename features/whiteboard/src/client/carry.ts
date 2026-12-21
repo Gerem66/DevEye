@@ -14,7 +14,7 @@ type Target = ItemCarryContext['to'];
 const SLOW = { timeoutMs: 120_000 };
 
 /** Les commandes vers `to`, ou vers l'espace actif. `unlocked` rouvre la session, qu'un tableau scellé exige. */
-function portOf(to: Target | null, unlocked: BoardPort['unlocked']): BoardPort {
+export function portOf(to: Target | null, unlocked: BoardPort['unlocked']): BoardPort {
     const common = { unlocked, seat: randomUuid };
     if (to === null) {
         return {
@@ -48,8 +48,8 @@ const here = portOf(null, withSecrecy);
 /** Pour un tableau ordinaire : rien n'y répond `locked`, et la session n'a pas à être tenue. */
 const plain = portOf(null, (run) => run());
 
-const codecUnder =
-    (tier: ClientCipher) =>
+export const codecUnder =
+    (tier: Pick<ClientCipher, 'open'>) =>
     async (key: string): ReturnType<Parameters<typeof openSealedBoard>[2]> =>
         sealedBoardCodec(await openItemKey(tier, BOARD_KEY_CELL, key), aliasId);
 

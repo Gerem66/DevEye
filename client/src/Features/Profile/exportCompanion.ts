@@ -5,9 +5,10 @@ import { openFeatureKeys } from '@/keys/memberKeys';
 import type { Keyring } from '@/keys/ring';
 
 /**
- * Le fichier compagnon d'un export : ce que l'archive du serveur a laissé vide
- * parce que seul ce navigateur sait l'ouvrir. Il est écrit ici, en clair, et le
- * serveur ne le voit jamais.
+ * Le fichier compagnon d'un export, `navigateur.json` dans l'archive du
+ * navigateur : ce que l'archive du serveur a laissé vide parce que seul ce
+ * navigateur sait l'ouvrir. Il est écrit ici, en clair, et le serveur ne le
+ * voit jamais.
  */
 
 /** Ce qu'il faut de la socket du compte pour l'écrire. */
@@ -36,7 +37,7 @@ export interface ExportCompanion {
 }
 
 const NOTE =
-    'Ce fichier complète l’archive téléchargée en même temps que lui. Il contient, en clair, ce que le serveur ne sait pas lire parce que votre navigateur le chiffre : le serveur ne l’a jamais vu. Chaque entrée de « fichiers » porte le chemin d’un fichier de l’archive, et les lignes de ce fichier dont une valeur y est restée vide. Gardez-le en lieu sûr, et supprimez-le quand vous n’en avez plus besoin.';
+    'Ce fichier complète l’archive du serveur, téléchargée avec celle-ci. Il contient, en clair, ce que le serveur ne sait pas lire parce que votre navigateur le chiffre : le serveur ne l’a jamais vu. Chaque entrée de « fichiers » porte le chemin d’un fichier de l’archive, et les lignes de ce fichier dont une valeur y est restée vide. Gardez-le en lieu sûr, et supprimez-le quand vous n’en avez plus besoin.';
 
 /** Le nom d'une colonne tel que l'archive l'écrit : sans le suffixe d'une colonne chiffrée. */
 const written = (column: string): string => (column.endsWith('_enc') ? column.slice(0, -4) : column);
@@ -139,7 +140,3 @@ export async function buildExportCompanion(
         illisibles: unreadable
     };
 }
-
-/** Le nom du fichier compagnon : celui de l'archive du jour, qu'il suit dans un dossier trié. */
-export const companionFileName = (username: string, now: Date = new Date()): string =>
-    `deveye-${username}-${now.toISOString().slice(0, 10)}-navigateur.json`;

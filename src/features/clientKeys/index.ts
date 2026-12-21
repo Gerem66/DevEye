@@ -9,9 +9,9 @@ import {
     clientKeysWorkspace,
     type LiveTopic
 } from '@deveye/types';
+import { safeSegment } from '@deveye/types/sdk';
 
 import { ownedWorkspaces } from '@/Services/accountExport/folders';
-import { safeSegment } from '@/Services/accountExport/names';
 import {
     addWrappedClientKey,
     listClientKeys,

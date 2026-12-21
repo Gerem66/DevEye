@@ -107,10 +107,17 @@ serveur, une seule garde : `assertAccountPassword`
   `client/src/crypto/deviceKeys.ts`), et en fait une DEK prêtée à lui seul
   (voir [SECURITY_MODEL.md](./SECURITY_MODEL.md#la-dek-prêtée-à-une-exportation)),
   la session reste verrouillée. Du même mot de passe, la fenêtre tire les clés
-  du navigateur et ouvre la paire de clés du compte pour écrire le fichier
-  compagnon
-  ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#le-fichier-compagnon)), sans les
+  du navigateur et ouvre la paire de clés du compte pour écrire la seconde
+  archive
+  ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#larchive-du-navigateur)), sans les
   garder.
+- Le client d'un module qui écrit dans cette seconde archive peut avoir besoin
+  d'une session ouverte (un tableau blanc chiffré de bout en bout se lit par
+  ses commandes ordinaires). Une commande refusée `locked` fait alors partir
+  `secrecy.unlock` avec la même clé de session, sans seconde invite, et
+  `secrecy.lock` suit le dernier module : la session n'est ouverte que le
+  temps de l'écriture, et seulement si elle était verrouillée
+  (`reopening`, `client/src/Features/Profile/browserArchive.ts`).
 
 ## 1 ter bis. Les gestes sur le chiffrement du compte
 

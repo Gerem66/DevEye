@@ -1,5 +1,6 @@
+import { NameBook } from '@deveye/types/sdk';
+
 import type { Queryable } from '@/db/pool';
-import { NameBook } from './names';
 
 export interface OwnedWorkspace {
     id: number;

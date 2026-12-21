@@ -4,12 +4,7 @@ import type { CommandInput, CommandOutput } from '@deveye/types';
 import { cellCipher, newMemberKey, toBase64Url, type AesKey } from '@deveye/types/crypto';
 
 import { cryptoProvider } from '@/crypto/provider';
-import {
-    buildExportCompanion,
-    companionFileName,
-    type CompanionConnection,
-    type CompanionKeys
-} from './exportCompanion';
+import { buildExportCompanion, type CompanionConnection, type CompanionKeys } from './exportCompanion';
 
 const provider = await cryptoProvider();
 const key: AesKey = await provider.importAesKey(provider.randomBytes(32));
@@ -208,9 +203,5 @@ describe('le fichier compagnon de l’export', () => {
             NOW
         );
         assert.equal(companion, null);
-    });
-
-    it('porte le nom de l’archive du jour', () => {
-        assert.equal(companionFileName('camille', NOW), 'deveye-camille-2026-11-26-navigateur.json');
     });
 });

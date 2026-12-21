@@ -11,6 +11,7 @@ import {
     type SceneElement,
     type SealedFile
 } from '../contracts/domain';
+import { draftFile } from '../contracts/excalidrawFile';
 import { sealedBoardCodec, type SealedBoardCodec } from '../contracts/sealedBoard';
 import { openSealedBoard, writeBoard, type BoardPort } from '../contracts/transfer';
 import { openScene, openTitle, whiteboard } from './_shared';
@@ -476,6 +477,45 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                     throw new Error('L’original a changé');
                 }
                 await ctx.send('whiteboard.remove', { boardId: copy.id }, there);
+            }
+        },
+        {
+            label: 'Pour l’export du compte, le navigateur écrit son .excalidraw, images comprises ou non',
+            run: async (ctx) => {
+                const { boardId } = sealedOf(ctx);
+                const tier = await ctx.clientCipher();
+                const written = async (withImages: boolean) => {
+                    const source = await openSealedBoard(portOf(ctx), boardId, async (key) =>
+                        codecOf(await openItemKey(provider, tier, BOARD_KEY_CELL, key))
+                    );
+                    try {
+                        const parts: Buffer[] = [];
+                        for await (const chunk of draftFile(source.draft, 1_700_000_000_000, withImages)) {
+                            parts.push(Buffer.from(chunk));
+                        }
+                        return JSON.parse(Buffer.concat(parts).toString('utf8')) as {
+                            type: string;
+                            elements: SceneElement[];
+                            files: Record<string, { dataURL: string; mimeType: string }>;
+                        };
+                    } finally {
+                        await source.leave();
+                    }
+                };
+                const full = await written(true);
+                if (full.type !== 'excalidraw' || full.elements.find((el) => el.id === 'e2e-text')?.text !== TEXT) {
+                    throw new Error('Le fichier ne porte pas le texte du tableau');
+                }
+                if (full.elements.find((el) => el.type === 'image')?.fileId !== FILE_ID) {
+                    throw new Error('L’image du fichier n’a pas retrouvé son identifiant d’origine');
+                }
+                if (full.files[FILE_ID]?.dataURL !== IMAGE_URL || Object.keys(full.files).length !== 1) {
+                    throw new Error('Le fichier ne porte pas l’image du tableau');
+                }
+                const light = await written(false);
+                if (Object.keys(light.files).length !== 0 || light.elements.length !== full.elements.length) {
+                    throw new Error('Sans les images, le fichier doit garder la scène et elle seule');
+                }
             }
         },
         {

@@ -1,5 +1,6 @@
 import { userExportPreview } from '@deveye/types';
 
+import { ownedWorkspaces } from '@/Services/accountExport/folders';
 import { defineFeature, type FeatureDefinition } from '../_define';
 import { moduleExportParts } from '../_sdk/register';
 
@@ -12,10 +13,15 @@ export const userExportPreviewFeature: FeatureDefinition<
     ...userExportPreview,
     access: { scope: 'account' },
     handler: async (ctx) => {
-        const owned = await ctx.db.workspaces.listOwnedIds(ctx.userId);
+        const owned = await ownedWorkspaces(ctx.db.queryable, ctx.userId);
         const accessible = await ctx.db.workspaces.findAccessibleByUser(ctx.userId);
         return {
-            parts: await moduleExportParts(ctx.db, ctx.userId, owned),
+            parts: await moduleExportParts(
+                ctx.db,
+                ctx.userId,
+                owned.map((w) => w.id)
+            ),
+            workspaces: owned.map(({ id, kind, folder }) => ({ id, kind, folder })),
             foreignWorkspaces: accessible.filter((w) => w.owner_user_id !== ctx.userId).length
         };
     }

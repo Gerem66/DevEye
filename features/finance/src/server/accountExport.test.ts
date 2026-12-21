@@ -46,6 +46,7 @@ describe('export du compte', () => {
             userId: 1,
             out,
             includes: () => true,
+            leftToBrowser: () => undefined,
             keys: ctx.keys,
             signal: new AbortController().signal,
             logger: ctx.logger,
