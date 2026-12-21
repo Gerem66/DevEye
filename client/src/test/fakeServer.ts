@@ -190,9 +190,12 @@ export function fakeServer(): FakeServer {
         unavailable: null,
         asked: 0,
         kid: 1,
-        renewedTo: null
+        renewedTo: null,
+        lost: []
     };
     let restoreCiphers = (): void => undefined;
+    /** Les modules du test : le propriétaire y a tous les droits, comme sur le vrai serveur. */
+    const features = new Set<FeatureManifest['id']>();
 
     beforeEach(() => {
         answers = new Map(AT_OPENING);
@@ -205,7 +208,8 @@ export function fakeServer(): FakeServer {
             unavailable: null,
             asked: 0,
             kid: 1,
-            renewedTo: null
+            renewedTo: null,
+            lost: []
         });
         restoreCiphers = replaceCipherSource(paperCipherSource(ciphers));
         globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
@@ -227,6 +231,7 @@ export function fakeServer(): FakeServer {
         calls,
         ciphers,
         feature: (manifest) => {
+            features.add(manifest.id);
             registerFeatureCommands(manifest.commands);
             return { on, calls };
         },
@@ -252,7 +257,18 @@ export function fakeServer(): FakeServer {
                     }
                 ],
                 1,
-                { isOwner: true, capabilities: [], features: [], itemOverrides: [] }
+                {
+                    isOwner: true,
+                    capabilities: [],
+                    features: [...features].map((feature) => ({
+                        feature,
+                        access: 'write' as const,
+                        channels: true,
+                        itemPermissions: true,
+                        extras: {}
+                    })),
+                    itemOverrides: []
+                }
             )
     };
 }

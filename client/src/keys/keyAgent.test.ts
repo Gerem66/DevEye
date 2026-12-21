@@ -6,7 +6,7 @@ import { cryptoProvider } from '@/crypto/provider';
 import { enablePasswordEncryption, prepareRecoveryCode, type AccountConnection } from './account';
 import { derive, fakeAccount, proofs, type FakeAccount } from './account.fake';
 import { createKeyAgent, type HandOffChannel, type KeyAgent } from './keyAgent';
-import type { KeyConnection } from './ring';
+import type { KeyConnection, Keyring } from './ring';
 
 const conn = (account: FakeAccount): AccountConnection & KeyConnection =>
     account as unknown as AccountConnection & KeyConnection;
@@ -112,6 +112,52 @@ describe('l’agent de clés', () => {
 
         const ring = await fresh.agent.keyring();
         assert.deepEqual([fresh.prompts, fresh.agent.held(null)?.source, ring.held], [1, 'password', false]);
+    });
+
+    it('remplace la paire de clés que le mot de passe n’ouvre plus, et le dit à qui attend des clés', async () => {
+        const account = await encrypted();
+        const one = tab(account, null);
+        await one.agent.keyring();
+        const other = fakeAccount(8);
+        await enablePasswordEncryption(conn(other), other.password, false, derive, proofs);
+        account.identity = { ...account.identity!, wrapped: other.identity!.wrapped };
+        await one.agent.refresh(null);
+        assert.equal(one.agent.held(null)?.ring.identityUnreadable, true);
+
+        const adopted: Keyring[] = [];
+        one.agent.onAdopt((_instanceId, ring) => void adopted.push(ring));
+        const ring = await one.agent.replaceIdentity();
+        assert.ok(ring.identity);
+        assert.equal(one.agent.held(null)?.ring, ring);
+        assert.deepEqual(adopted, [ring]);
+        assert.equal(one.prompts, 1);
+    });
+
+    it('la remplace aussi pour le compte qui redonne son mot de passe à chaque action, sans rien en garder', async () => {
+        const account = await encrypted();
+        const other = fakeAccount(8);
+        await enablePasswordEncryption(conn(other), other.password, false, derive, proofs);
+        account.identity = { ...account.identity!, wrapped: other.identity!.wrapped };
+        const one = tab(account, null);
+        one.singleUse = true;
+
+        const ring = await one.agent.replaceIdentity();
+        assert.ok(ring.identity);
+        assert.deepEqual([one.prompts, one.agent.held(null)], [1, null]);
+    });
+
+    it('ne remplace rien pour un compte dont le serveur garde les clés, ni quand l’invite est refermée', async () => {
+        const account = fakeAccount();
+        const one = tab(account, null);
+        await one.agent.keyring();
+        await assert.rejects(one.agent.replaceIdentity(), /pas de paire de clés/);
+
+        const closed = tab(await encrypted(), null, null);
+        await assert.rejects(
+            closed.agent.replaceIdentity(),
+            (e: unknown) => (e as { code?: unknown }).code === 'locked'
+        );
+        assert.ok(account.sent.every(([command]) => command !== 'identity.replace'));
     });
 
     it('lâche tout au verrouillage : l’onglet n’a plus rien à passer', async () => {

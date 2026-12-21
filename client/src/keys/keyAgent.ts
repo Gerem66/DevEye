@@ -3,6 +3,7 @@ import { toHex, type AesKey, type CryptoProvider } from '@deveye/types/crypto';
 import {
     loadKeyring,
     loadWorkspaceKeyring,
+    replaceIdentity,
     StaleKekError,
     type KeyConnection,
     type Keyring,
@@ -49,6 +50,14 @@ export interface KeyAgent {
     peek(instanceId?: number | null): Promise<Keyring | null>;
     /** Les clés d'un espace partagé de l'instance active, que le serveur garde : rien à demander. */
     workspaceKeyring(workspaceId: number): Promise<WorkspaceKeyring>;
+    /** Les clés des espaces partagés ont pu changer : la prochaine demande les relit. */
+    rereadWorkspaces(): void;
+    /**
+     * Remplace la paire de clés du compte de l'instance active, que son mot de
+     * passe n'ouvre plus, par une neuve. L'invite redemande le mot de passe à
+     * l'onglet qui n'en tient pas la clé.
+     */
+    replaceIdentity(): Promise<Keyring>;
     /**
      * Relit les clés du compte avec ce que l'onglet tient déjà : après un geste
      * qui les a changées sur le serveur (un code de récupération posé, une clé
@@ -107,7 +116,7 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
     const adopters = new Set<(instanceId: number | null, ring: Keyring) => void>();
     const asking = new Map<string, (kek: AesKey) => void>();
     /** « À chaque action » : les clés qu'une saisie vient d'ouvrir, pour la seule demande qui l'attendait. */
-    let passing: { instanceId: number | null; ring: Keyring } | null = null;
+    let passing: { instanceId: number | null; ring: Keyring; kek: AesKey } | null = null;
     let opening: { instanceId: number | null; task: Promise<Keyring> } | null = null;
 
     const emit = (): void => {
@@ -160,7 +169,7 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
     ): Promise<Keyring> {
         const ring = await loadKeyring(await deps.provider(), connection(instanceId), kek);
         if (!ring) throw new StaleKekError();
-        if (instanceId === deps.activeInstance() && deps.singleUse()) passing = { instanceId, ring };
+        if (instanceId === deps.activeInstance() && deps.singleUse()) passing = { instanceId, ring, kek };
         else {
             slots.set(instanceId, { held: { ring, source }, kek });
             emit();
@@ -233,6 +242,33 @@ export function createKeyAgent(deps: KeyAgentDeps): KeyAgent {
                 task.catch(() => shared.delete(id));
             }
             return task;
+        },
+        rereadWorkspaces() {
+            shared.clear();
+        },
+        async replaceIdentity() {
+            const instanceId = deps.activeInstance();
+            let slot = slots.get(instanceId);
+            if (slot && slot.kek === null) throw new Error('Ce compte n’a pas de paire de clés à remplacer.');
+            let own = slot?.kek ? { kek: slot.kek, userId: slot.held.ring.userId } : null;
+            if (!own) {
+                await deps.promptPassword();
+                slot = slots.get(instanceId);
+                if (slot?.kek) own = { kek: slot.kek, userId: slot.held.ring.userId };
+                else if (passing?.instanceId === instanceId) own = { kek: passing.kek, userId: passing.ring.userId };
+                passing = null;
+            }
+            if (!own) throw new Error('Les clés de ce navigateur n’ont pas pu être ouvertes.');
+            const provider = await deps.provider();
+            await replaceIdentity(provider, connection(instanceId), own.userId, own.kek);
+            const ring = await loadKeyring(provider, connection(instanceId), own.kek);
+            if (!ring) throw new StaleKekError();
+            if (slot && slots.get(instanceId) === slot) {
+                slots.set(instanceId, { held: { ring, source: slot.held.source }, kek: own.kek });
+                emit();
+            }
+            for (const fn of adopters) fn(instanceId, ring);
+            return ring;
         },
         async refresh(instanceId) {
             const slot = slots.get(instanceId);

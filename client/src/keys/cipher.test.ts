@@ -47,6 +47,7 @@ function bench(
                     if (!shared) throw new Error('pas un espace partagé');
                     return shared;
                 },
+                rereadWorkspaces: () => undefined,
                 refresh: async () => void (state.refreshed += 1),
                 held: () => (state.ring ? { ring: state.ring, source: 'password' } : null)
             },
@@ -55,7 +56,8 @@ function bench(
             connectionFor: () => conn(account),
             recoveryLags: async () => state.recoveryLags,
             sealable: () => false,
-            passwordEncryption: () => true
+            passwordEncryption: () => true,
+            admit: async (_instanceId, _ring, members) => [...members]
         })
     };
     return state;
@@ -143,7 +145,11 @@ describe('le chiffre remis à un module', () => {
     it('prend les clés de l’espace partagé actif, que le serveur garde, sauf pour ce qui est au compte', async () => {
         const account = fakeAccount();
         const key = await provider.importAesKey(provider.randomBytes(32));
-        const shared: WorkspaceKeyring = { current: 4, keys: new Map<number, AesKey>([[4, key]]) };
+        const shared: WorkspaceKeyring = {
+            current: 4,
+            keys: new Map<number, AesKey>([[4, key]]),
+            lost: new Set([3])
+        };
         const b = bench(account, { id: 9, kind: 'shared' }, shared);
         b.ring = await loadKeyring(provider, conn(account), null);
         account.sent.length = 0;
@@ -156,6 +162,28 @@ describe('le chiffre remis à un module', () => {
 
         const mine = await b.source.cipher('pdf', 'account');
         assert.match(await mine.seal('une signature', 'signature'), /^S1\.1\./);
+
+        // Une clé de fonctionnalité que l'espace a abandonnée : ce qui reste dessous est perdu, pas seulement illisible.
+        assert.deepEqual(
+            [inSpace.isLost('S1.3.AAAA'), inSpace.isLost(sealed), mine.isLost('S1.3.AAAA')],
+            [true, false, false]
+        );
+    });
+
+    it('dit perdu ce qui est scellé sous une clé du compte partie avec un mot de passe oublié', async () => {
+        const account = fakeAccount();
+        account.lost = [1];
+        const b = bench(account, { id: 3, kind: 'personal' });
+        b.ring = await loadKeyring(provider, conn(account), null);
+        assert.equal(b.ring?.current, 2);
+
+        const cipher = await b.source.cipher('notes', 'workspace');
+        const sealed = await cipher.seal('une note', 'body');
+        assert.deepEqual(
+            [cipher.isLost('S1.1.AAAA'), cipher.isLost(sealed), cipher.isLost('un texte en clair')],
+            [true, false, false]
+        );
+        assert.equal(await cipher.tryOpen('S1.1.AAAA', 'body'), null);
     });
 
     it('convertit dès que l’onglet reçoit ses clés, sans attendre un module', async () => {

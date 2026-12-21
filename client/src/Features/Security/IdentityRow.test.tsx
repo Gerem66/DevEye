@@ -9,13 +9,15 @@ import { IdentityRow } from './IdentityRow';
 
 const FINGERPRINT = '3TJW-KUUD-UZU3-PAFD-ESGT';
 
-const ring = (identity: Keyring['identity']): Keyring => ({
+const ring = (identity: Keyring['identity'], identityUnreadable = false): Keyring => ({
     userId: 1,
     current: 1,
     keys: new Map(),
     held: false,
     uncovered: false,
     identity,
+    identityUnreadable,
+    lost: new Set(),
     retiring: [],
     draining: false
 });
@@ -34,17 +36,19 @@ interface Paper {
     keeps?: boolean;
     /** Ce qu'une relecture trouve. */
     refreshed?: Keyring;
+    /** Le trousseau une fois la paire remplacée ; une erreur pour un refus. */
+    replaced?: Keyring | Error;
 }
 
 /** Un agent de papier, qui compte ce qu'on lui demande. */
-function agent({ held: start, opens, keeps = true, refreshed }: Paper) {
+function agent({ held: start, opens, keeps = true, refreshed, replaced }: Paper) {
     let held: { ring: Keyring; source: KeySource } | null = start ? { ring: start, source: 'password' } : null;
     const listeners = new Set<() => void>();
     const set = (next: Keyring): void => {
         held = { ring: next, source: 'password' };
         for (const fn of listeners) fn();
     };
-    const calls = { keyring: 0, refresh: 0 };
+    const calls = { keyring: 0, refresh: 0, replace: 0 };
     return {
         calls,
         keyring: () => {
@@ -57,6 +61,13 @@ function agent({ held: start, opens, keeps = true, refreshed }: Paper) {
             calls.refresh += 1;
             if (refreshed) set(refreshed);
             return Promise.resolve();
+        },
+        replaceIdentity: () => {
+            calls.replace += 1;
+            if (!replaced || replaced instanceof Error)
+                return Promise.reject(replaced ?? new Error('rien à remplacer'));
+            if (keeps) set(replaced);
+            return Promise.resolve(replaced);
         },
         held: () => held,
         subscribe: (fn: () => void) => {
@@ -120,5 +131,34 @@ test('une clé que l’onglet n’a pas su lire se relit sans redemander le mot 
 
     await user.click(screen.getByRole('button', { name: 'Réessayer' }));
     assert.ok(await screen.findByText(FINGERPRINT));
-    assert.deepEqual(paper.calls, { keyring: 0, refresh: 1 });
+    assert.deepEqual(paper.calls, { keyring: 0, refresh: 1, replace: 0 });
+    assert.ok(!screen.queryByRole('button', { name: 'Remplacer la clé' }));
+});
+
+test('une clé que le mot de passe n’ouvre plus se remplace, après avoir dit ce que cela engage', async () => {
+    const user = userEvent.setup();
+    const paper = agent({ held: ring(null, true), replaced: readable });
+    render(<IdentityRow agent={paper} instanceId={instanceId} />);
+    assert.ok(screen.getByText(/Votre mot de passe n’ouvre plus votre/));
+    assert.ok(!screen.queryByRole('button', { name: 'Réessayer' }));
+
+    await user.click(screen.getByRole('button', { name: 'Remplacer la clé' }));
+    const dialog = await screen.findByRole('dialog');
+    assert.ok(dialog.textContent?.includes('ne s’ouvrira pas avec la nouvelle'));
+    assert.ok(dialog.textContent?.includes('ce contenu est perdu'));
+    assert.equal(paper.calls.replace, 0);
+
+    await user.click(screen.getAllByRole('button', { name: 'Remplacer la clé' }).at(-1) as HTMLElement);
+    assert.ok(await screen.findByText(FINGERPRINT));
+    assert.equal(paper.calls.replace, 1);
+});
+
+test('un remplacement refusé se dit, et laisse le geste en place', async () => {
+    const user = userEvent.setup();
+    const paper = agent({ held: ring(null, true), replaced: new Error('Cette instance est déconnectée.') });
+    render(<IdentityRow agent={paper} instanceId={instanceId} />);
+    await user.click(screen.getByRole('button', { name: 'Remplacer la clé' }));
+    await user.click(screen.getAllByRole('button', { name: 'Remplacer la clé' }).at(-1) as HTMLElement);
+    assert.ok(await screen.findByText(/n’a pas pu être remplacée|déconnectée/));
+    assert.ok(screen.getByRole('button', { name: 'Remplacer la clé' }));
 });

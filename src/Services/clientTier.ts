@@ -91,7 +91,8 @@ export async function tierKeysOf(db: Database, crypt: Encryption, scope: TierSco
  * ({@link tierKeysOf}), sauf là où elle est scellée de bout en bout. Sa clé
  * courante est alors celle que ses membres se transmettent, que le serveur ne
  * garde pas ; celles de l'espace n'y servent plus qu'à relire ce qui attend
- * d'être rescellé.
+ * d'être rescellé. Quand elle repasse sous la clé de l'espace, c'est l'inverse :
+ * plus aucune clé des membres n'est courante, et elles ne font que relire.
  */
 export async function featureTierKeysOf(
     db: Database,
@@ -102,9 +103,12 @@ export async function featureTierKeysOf(
     const keys = await tierKeysOf(db, crypt, scope);
     if (scope.kind !== 'shared') return keys;
     const sealed = (await db.memberKeys.keys(scope.id)).filter((k) => k.feature === feature);
-    const current = sealed.find((k) => k.state === 'current');
-    if (!current) return keys;
-    return { current: current.kid, kids: new Set([...keys.kids, ...sealed.map((k) => k.kid)]), held: keys.held };
+    if (sealed.length === 0) return keys;
+    return {
+        current: sealed.find((k) => k.state === 'current')?.kid ?? keys.current,
+        kids: new Set([...keys.kids, ...sealed.map((k) => k.kid)]),
+        held: keys.held
+    };
 }
 
 /** Le chiffre d'une fonctionnalité sous la clé courante, quand le serveur la garde ; `null` sinon. */

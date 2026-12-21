@@ -2830,6 +2830,14 @@ CREATE TABLE `user_identity_keys` (
   CONSTRAINT `fk_user_identity_keys_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE `user_identity_pins` (
+  `user_id` int NOT NULL,
+  `sealed` mediumtext COLLATE utf8mb4_general_ci NOT NULL,
+  `revision` int unsigned NOT NULL DEFAULT '1',
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `fk_user_identity_pins_identity` FOREIGN KEY (`user_id`) REFERENCES `user_identity_keys` (`user_id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE `user_phones` (
   `user_id` int NOT NULL,
   `phone_sealed` text COLLATE utf8mb4_general_ci NOT NULL,
@@ -3030,6 +3038,7 @@ CREATE TABLE `workspace_sealed_features` (
   `feature` varchar(64) COLLATE utf8mb4_general_ci NOT NULL,
   `enabled_by` int DEFAULT NULL,
   `enabled_at` bigint NOT NULL DEFAULT (unix_timestamp()),
+  `unsealing_at` bigint DEFAULT NULL,
   PRIMARY KEY (`workspace_id`,`feature`),
   KEY `fk_workspace_sealed_features_by` (`enabled_by`),
   CONSTRAINT `fk_workspace_sealed_features_by` FOREIGN KEY (`enabled_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
@@ -3043,6 +3052,16 @@ CREATE TABLE `workspace_secret_keys` (
   `updated` bigint NOT NULL DEFAULT (unix_timestamp()),
   PRIMARY KEY (`workspace_id`),
   CONSTRAINT `fk_workspace_dek` FOREIGN KEY (`workspace_id`) REFERENCES `workspaces` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `workspace_spent_keys` (
+  `workspace_id` int NOT NULL,
+  `kid` int unsigned NOT NULL,
+  `feature` varchar(64) COLLATE utf8mb4_general_ci NOT NULL,
+  `lost` tinyint(1) NOT NULL DEFAULT '0',
+  `spent_at` bigint NOT NULL DEFAULT (unix_timestamp()),
+  PRIMARY KEY (`workspace_id`,`kid`),
+  CONSTRAINT `fk_workspace_spent_keys_ws` FOREIGN KEY (`workspace_id`) REFERENCES `workspaces` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 CREATE TABLE `workspaces` (

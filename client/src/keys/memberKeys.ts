@@ -15,6 +15,8 @@ import type { Keyring } from './ring';
 type MemberKeyCommand =
     | 'memberKeys.mine'
     | 'memberKeys.enable'
+    | 'memberKeys.disable'
+    | 'memberKeys.forget'
     | 'memberKeys.pending'
     | 'memberKeys.grant'
     | 'memberKeys.rotateBegin'
@@ -34,6 +36,13 @@ export interface MemberKeyConnection {
 
 /** Les fonctionnalités d'un espace scellées de bout en bout, vues par ce compte, avec ses exemplaires de leurs clés. */
 export type MemberKeyView = CommandOutput<'memberKeys.mine'>;
+
+/**
+ * Trie ceux pour qui l'onglet s'apprête à sceller, et rend ceux qu'il sert :
+ * un membre dont la clé de compte n'est plus celle que ce compte retenait
+ * n'en est pas (`pins.ts`).
+ */
+export type AdmitKeys = <T extends { userId: number; publicKey: string }>(members: readonly T[]) => Promise<T[]>;
 
 const refusedAs = (e: unknown, ...codes: string[]): boolean =>
     codes.includes(String((e as { code?: unknown } | null)?.code));
@@ -96,7 +105,9 @@ export type DueRenewal = CommandOutput<'memberKeys.pending'>['renewals'][number]
  * Transmet les clés que ce compte détient aux membres qui les attendent, dans
  * tous ses espaces : ce qu'un onglet fait dès qu'il a ouvert sa paire de clés.
  * Rend le nombre d'exemplaires rangés, et ce qu'il reste à cet appareil à
- * renouveler ou à resceller ({@link renewSealedFeature}).
+ * renouveler ou à resceller ({@link renewSealedFeature}). `admit` voit passer
+ * tous ceux qui ouvrent ce que le compte détient, servis ou non, et retient
+ * leur clé.
  *
  * Un refus du serveur n'arrête rien : la session s'est reverrouillée, la clé
  * a été renouvelée ou le droit s'est perdu entre-temps, et un autre détenteur,
@@ -105,15 +116,24 @@ export type DueRenewal = CommandOutput<'memberKeys.pending'>['renewals'][number]
 export async function distributeMemberKeys(
     provider: CryptoProvider,
     conn: MemberKeyConnection,
-    ring: Keyring
+    ring: Keyring,
+    admit: AdmitKeys
 ): Promise<{ granted: number; renewals: DueRenewal[] }> {
     if (!ring.identity) return { granted: 0, renewals: [] };
-    const { userId, pending, renewals } = await conn.send('memberKeys.pending', {});
-    if (pending.length === 0) return { granted: 0, renewals };
+    const { userId, pending, renewals, members } = await conn.send('memberKeys.pending', {});
+    const admitted = new Map((await admit(members)).map((member) => [member.userId, member.publicKey]));
+    // Servi sous la clé que le compte a admise, pas sous une autre annoncée entre les deux lectures.
+    const served = pending
+        .map((slot) => ({
+            ...slot,
+            waiting: slot.waiting.filter((member) => admitted.get(member.userId) === member.publicKey)
+        }))
+        .filter((slot) => slot.waiting.length > 0);
+    if (served.length === 0) return { granted: 0, renewals };
     let granted = 0;
     const pair = await ring.identity.open();
     try {
-        await grantPendingKeys(provider, { userId, ...pair }, pending, async (slot, copies) => {
+        await grantPendingKeys(provider, { userId, ...pair }, served, async (slot, copies) => {
             try {
                 const done = await conn.send(
                     'memberKeys.grant',
@@ -151,7 +171,13 @@ export interface RenewalOutcome {
  * membre qui la détenait a perdu son droit, la sceller pour ceux qui l'ont
  * encore, passer dessous ce qui est scellé sous une autre, puis faire retirer
  * les clés d'avant. `cipherOf` rend le chiffre du coffre tel que le compte le
- * tient, relu après la pose d'une clé ; `null` quand il ne l'ouvre pas.
+ * tient, relu après la pose d'une clé ; `null` quand il ne l'ouvre pas. Un
+ * membre que `admit` écarte ne reçoit pas la clé neuve : il l'attend, comme
+ * avant d'avoir reçu la première.
+ *
+ * La même passe ramène sous la clé de l'espace une fonctionnalité dont les
+ * membres retirent ce chiffrement ({@link disableMemberKeys}) : le serveur
+ * n'y demande plus de clé, et retire celles des membres une fois vidées.
  *
  * Un refus du serveur arrête la passe sans rien casser : un autre appareil a
  * repris le bail, la session s'est reverrouillée, le droit s'est perdu. Ce
@@ -162,7 +188,8 @@ export async function renewSealedFeature(
     conn: MemberKeyConnection,
     ring: Keyring,
     slot: { workspaceId: number; feature: string },
-    cipherOf: () => Promise<CellCipher | null>
+    cipherOf: () => Promise<CellCipher | null>,
+    admit: AdmitKeys
 ): Promise<RenewalOutcome> {
     const feature = slot.feature as FeatureId;
     const at = { workspaceId: slot.workspaceId };
@@ -181,7 +208,7 @@ export async function renewSealedFeature(
                         provider,
                         { ...slot, kid: begun.kid },
                         { userId: ring.userId, ...pair },
-                        begun.recipients
+                        await admit(begun.recipients)
                     );
                     await conn.send('memberKeys.rotatePut', { feature, kid: begun.kid, copies }, at);
                     outcome.renewed = true;
@@ -213,4 +240,33 @@ export async function renewSealedFeature(
         await conn.send('memberKeys.rotateFinish', { feature }, at).catch(() => {});
         return { ...outcome, done: false };
     }
+}
+
+/**
+ * Demande le retour d'une fonctionnalité sous la clé de l'espace, que le
+ * serveur garde. Rien n'est encore déplacé : la passe de
+ * {@link renewSealedFeature} s'en charge, dans le navigateur d'un détenteur.
+ */
+export async function disableMemberKeys(
+    conn: MemberKeyConnection,
+    slot: { workspaceId: number; feature: string }
+): Promise<void> {
+    await conn.send('memberKeys.disable', { feature: slot.feature as FeatureId }, { workspaceId: slot.workspaceId });
+}
+
+/**
+ * Abandonne la clé d'une fonctionnalité que plus aucun membre ne détient : ce
+ * qu'elle scellait ne s'ouvrira plus, et la fonctionnalité revient sous la clé
+ * de l'espace. Rend le nombre d'éléments perdus.
+ */
+export async function forgetMemberKeys(
+    conn: MemberKeyConnection,
+    slot: { workspaceId: number; feature: string }
+): Promise<number> {
+    const { lost } = await conn.send(
+        'memberKeys.forget',
+        { feature: slot.feature as FeatureId },
+        { workspaceId: slot.workspaceId }
+    );
+    return lost;
 }

@@ -24,6 +24,8 @@ const ring = (over: Partial<Keyring> = {}): Keyring => ({
         fingerprint: '3TJW-KUUD-UZU3-PAFD-ESGT',
         open: () => Promise.reject(new Error('la paire de papier ne s’ouvre pas'))
     },
+    identityUnreadable: false,
+    lost: new Set(),
     retiring: [1],
     draining: false,
     ...over

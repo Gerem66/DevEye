@@ -4,6 +4,7 @@ import {
     ClientKeyGate,
     ClientKeyUnavailableError,
     ClientProtectionNote,
+    ConfirmDialog,
     FeatureSettingsButton,
     PlainHttpNotice,
     copyText,
@@ -18,8 +19,10 @@ import {
     useLiveSegment,
     useResourceVersion,
     useSecrecy,
+    useWorkspacePermissions,
     withClientKey,
     withSecrecy,
+    type ConfirmRequest,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import type { FeatureViewProps } from '@deveye/types/sdk/client';
@@ -27,7 +30,7 @@ import type { PasswordEntry } from '../contracts/domain';
 import { manifest } from '../manifest';
 
 import { api } from './api';
-import { maskEntry, openEntry, openVault, sealEntry, type RowPassword } from './entries';
+import { maskEntry, openEntry, openVault, sealEntry, type OpenedVault, type RowPassword } from './entries';
 import LoadingTable from './loadingTable';
 import PasswordRow from './passwordRow';
 import { PasswordPopupAdd, type PopupResult } from './popups-add-password';
@@ -37,10 +40,9 @@ const COPY_FAILED = 'Impossible de copier le mot de passe.';
 const OPEN_FAILED = 'Cette entrée ne s’ouvre pas avec les clés de ce navigateur.';
 
 /** Ce que la liste n'a pas pu montrer. */
-interface VaultState {
-    unreadable: number;
-    waiting: number;
-}
+type VaultState = Pick<OpenedVault, 'lost' | 'unreadable' | 'waiting'>;
+
+const hiddenOf = ({ lost, unreadable, waiting }: OpenedVault): VaultState => ({ lost, unreadable, waiting });
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n > 1 ? many : one}`;
 
@@ -56,6 +58,9 @@ function Password({ closeFeature }: FeatureViewProps) {
     const cells = useRef(new Map<number, string>());
     const [actionError, setActionError] = useState<ErrorNoteInput | null>(null);
     const [loadError, setLoadError] = useState<ErrorNoteInput | null>(null);
+    const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+    const [removing, setRemoving] = useState(false);
+    const canWrite = useWorkspacePermissions().canFeature('password', 'write');
     /** L'entrée ouverte dans le formulaire : le niveau profond du coffre. */
     const [openEntryId, setOpenEntryId] = useState<number | null>(null);
     useLiveSegment('l1', openEntryId === null ? null : String(openEntryId));
@@ -75,7 +80,7 @@ function Password({ closeFeature }: FeatureViewProps) {
                 const opened = await openVault(cipher, res.entries);
                 cells.current = opened.sealed;
                 setAllPasswords(opened.entries);
-                setVault({ unreadable: opened.unreadable, waiting: opened.waiting });
+                setVault(hiddenOf(opened));
                 setLoadError(null);
             } catch (e) {
                 // L'invite refermée sans mot de passe (`UnlockCancelledError`) :
@@ -149,7 +154,7 @@ function Password({ closeFeature }: FeatureViewProps) {
             if (cancelled) return;
             cells.current = opened.sealed;
             setAllPasswords(opened.entries);
-            setVault({ unreadable: opened.unreadable, waiting: opened.waiting });
+            setVault(hiddenOf(opened));
         })().catch((e: unknown) => {
             const note = errorNote(e, 'Les mots de passe n’ont pas pu être relus.');
             if (!cancelled && note.code !== 'locked') setLoadError(note);
@@ -286,6 +291,28 @@ function Password({ closeFeature }: FeatureViewProps) {
         [workspaceId, upsertMasked, reopen]
     );
 
+    /**
+     * Retire les entrées dont la clé est perdue. Sans déverrouillage : rien de
+     * lisible ne part, et le compte n'a peut-être plus de clé à donner.
+     */
+    const removeLost = useCallback(async (ids: readonly number[]) => {
+        setActionError(null);
+        setRemoving(true);
+        const removed = new Set<number>();
+        try {
+            for (const passwordId of ids) {
+                await api.send('password.delete', { passwordId });
+                removed.add(passwordId);
+            }
+        } catch (e) {
+            setActionError(errorNote(e, 'Ces entrées n’ont pas pu être retirées.'));
+        } finally {
+            setRemoving(false);
+            setVault((prev) => prev && { ...prev, lost: prev.lost.filter((id) => !removed.has(id)) });
+            if (removed.size > 0) invalidate('password.count');
+        }
+    }, []);
+
     /** Categories grouped + filtered by search. */
     const categories = useMemo<Record<string, RowPassword[]>>(() => {
         const lowerSearch = search.trim().toLowerCase();
@@ -307,9 +334,10 @@ function Password({ closeFeature }: FeatureViewProps) {
 
     const visibleCategories = Object.keys(categories).filter((c) => categories[c].length > 0);
 
+    const lost = vault?.lost ?? [];
     const hidden = [
         vault && vault.unreadable > 0
-            ? `${plural(vault.unreadable, 'entrée ne s’ouvre pas', 'entrées ne s’ouvrent pas')} avec les clés de ce navigateur : leur clé s’est perdue avec un mot de passe oublié.`
+            ? `${plural(vault.unreadable, 'entrée ne s’ouvre pas', 'entrées ne s’ouvrent pas')} avec les clés de ce navigateur.`
             : null,
         vault && vault.waiting > 0
             ? `${plural(vault.waiting, 'entrée attend', 'entrées attendent')} encore d’être chiffrée${vault.waiting > 1 ? 's' : ''} par ce navigateur : reconnectez-vous, puis rouvrez le coffre.`
@@ -333,6 +361,31 @@ function Password({ closeFeature }: FeatureViewProps) {
                                 {line}
                             </p>
                         ))}
+                        {lost.length > 0 && (
+                            <p className={`${styles.subtitle} ${styles.lost}`}>
+                                <span>
+                                    {plural(lost.length, 'entrée ne s’ouvrira plus', 'entrées ne s’ouvriront plus')} :{' '}
+                                    {lost.length > 1 ? 'leur' : 'sa'} clé est perdue.
+                                </span>
+                                {canWrite && (
+                                    <Button
+                                        variant='secondary'
+                                        disabled={removing}
+                                        onClick={() =>
+                                            setConfirm({
+                                                title: `Retirer ${plural(lost.length, 'entrée illisible', 'entrées illisibles')} ?`,
+                                                description:
+                                                    'Leur clé est perdue : plus personne ne peut les ouvrir. Les retirer n’efface rien de lisible.',
+                                                confirmLabel: 'Retirer',
+                                                onConfirm: () => void removeLost(lost)
+                                            })
+                                        }
+                                    >
+                                        Retirer
+                                    </Button>
+                                )}
+                            </p>
+                        )}
                     </div>
                     <div className={styles.headerActions}>
                         <FeatureSettingsButton scope={{ kind: 'feature', feature: 'password' }} />
@@ -400,6 +453,7 @@ function Password({ closeFeature }: FeatureViewProps) {
             )}
 
             <PasswordPopupAdd passwordCategories={Object.keys(categories)} />
+            <ConfirmDialog request={confirm} busy={removing} onClose={() => setConfirm(null)} />
         </div>
     );
 }

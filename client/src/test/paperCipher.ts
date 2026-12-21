@@ -44,6 +44,8 @@ export interface PaperCiphers {
     kid: number;
     /** La clé a été renouvelée à ce rang sans que l'onglet le sache : il y passe en relisant ses clés. */
     renewedTo: number | null;
+    /** Les rangs des clés perdues : ce que `cipher.isLost` reconnaît. */
+    lost: number[];
 }
 
 export function paperCipherSource(
@@ -51,14 +53,21 @@ export function paperCipherSource(
 ): Pick<CipherSource, 'cipher' | 'peek' | 'look' | 'accountOn' | 'reread'> {
     const cipher = (feature: string): ClientCipher => {
         const kid = state.kid;
+        const isLost = (blob: string): boolean => {
+            const sealedUnder = sealedKid(blob);
+            return sealedUnder !== null && state.lost.includes(sealedUnder);
+        };
+        const read = (blob: string, label: string): string | null =>
+            isLost(blob) ? null : readPaperCell(feature, label, blob);
         return {
             seal: async (plain, label) => paperCell(feature, label, plain, kid),
-            tryOpen: async (blob, label) => readPaperCell(feature, label, blob),
+            tryOpen: async (blob, label) => read(blob, label),
             async open(blob, label) {
-                const plain = readPaperCell(feature, label, blob);
+                const plain = read(blob, label);
                 if (plain === null) throw new Error('cellule de papier illisible');
                 return plain;
             },
+            isLost,
             protection: state.protection
         };
     };

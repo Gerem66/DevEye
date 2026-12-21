@@ -17,12 +17,13 @@ const USER = 31;
 /** Un compte, chiffré par mot de passe ou non, dans un espace personnel ou partagé. */
 function account(options: { wrapped: boolean; unlocked?: boolean; shared?: boolean }) {
     const keys = memoryClientKeys();
+    const sealed = memoryMemberKeys();
     const audits: string[] = [];
     const state = { wrapped: options.wrapped, unlocked: options.unlocked ?? true };
     const db = {
         userClientKeys: keys.userClientKeys,
         workspaceClientKeys: keys.workspaceClientKeys,
-        memberKeys: memoryMemberKeys().memberKeys,
+        memberKeys: sealed.memberKeys,
         transaction: <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db)
     } as unknown as Database;
     const ctx = {
@@ -38,7 +39,7 @@ function account(options: { wrapped: boolean; unlocked?: boolean; shared?: boole
         secure: { isUnlockedPassive: async () => state.unlocked },
         audit: (entry: { action: string }) => void audits.push(entry.action)
     } as unknown as FeatureContext;
-    return { ctx, keys, audits, state };
+    return { ctx, keys, sealed, audits, state };
 }
 
 const refused = (code: string) => (error: unknown) => error instanceof FeatureError && error.code === code;
@@ -71,6 +72,15 @@ describe('clientKeys.mine', () => {
         const { ctx, keys } = account({ wrapped: true });
         assert.deepEqual((await clientKeysMineFeature.handler(ctx, {})).keys, []);
         assert.equal(keys.users.length, 0);
+    });
+
+    it('dit les rangs des clés perdues avec un mot de passe oublié, sans les remettre', async () => {
+        const { ctx, keys } = account({ wrapped: true });
+        const first = await drawn(1);
+        await clientKeysCreateFeature.handler(ctx, { kid: 1, wrapped: first.wrapped });
+        await keys.userClientKeys.lose(USER, 1);
+        const out = await clientKeysMineFeature.handler(ctx, {});
+        assert.deepEqual([out.keys, out.lost], [[], [1]]);
     });
 });
 
@@ -133,9 +143,28 @@ describe('clientKeys.workspace', () => {
         assert.deepEqual(again, first);
     });
 
+    it('dit les rangs des clés de fonctionnalité abandonnées, pas ceux des clés retirées une fois vidées', async () => {
+        const { ctx, sealed } = account({ wrapped: true, shared: true });
+        for (const [feature, kid, lost] of [
+            ['password', 1, true],
+            ['notes', 2, false]
+        ] as const) {
+            await sealed.memberKeys.seal(9, feature, USER);
+            await sealed.memberKeys.insertKey(9, feature, kid, USER);
+            await sealed.memberKeys.unseal(9, feature, lost);
+        }
+        const out = await clientKeysWorkspaceFeature.handler(ctx, {});
+        assert.deepEqual(out.lost, [1]);
+        // La clé de l'espace prend le rang suivant : aucun des deux ne se redonne.
+        assert.deepEqual(
+            out.keys.map((k) => k.kid),
+            [3]
+        );
+    });
+
     it('ne rend rien dans un espace personnel, qui est sous les clés de son propriétaire', async () => {
         const { ctx, keys } = account({ wrapped: false });
-        assert.deepEqual(await clientKeysWorkspaceFeature.handler(ctx, {}), { keys: [] });
+        assert.deepEqual(await clientKeysWorkspaceFeature.handler(ctx, {}), { keys: [], lost: [] });
         assert.equal(keys.workspaces.length, 0);
     });
 });

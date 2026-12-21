@@ -327,6 +327,12 @@ empreinte   = 100 premiers bits de SHA-256("deveye/identity-key/v1" ‖ clé pub
   (`src/Services/identityKeys.ts`). Désactiver le chiffrement par mot de passe
   la retire. Un mot de passe oublié dont le code ne la couvrait pas la retire
   aussi : l'appareil en tire une autre, et l'empreinte change.
+- **La remplacer** (`identity.replace`, « Remplacer la clé » dans
+  « Sécurité ») : pour une paire que le mot de passe n'ouvre plus. Le
+  navigateur en tire une autre, sous une session déverrouillée ; le serveur
+  retire l'ancienne, la liste des clés connues qu'elle scellait, et les
+  exemplaires des clés des membres scellés pour elle. L'empreinte change, et
+  les autres membres le voient.
 - **Qui reçoit la clé publique** : le compte (`identity.mine`) et les membres
   de ses espaces partagés (`identity.members`). Une invitation qui n'est pas
   acceptée ne la donne pas.
@@ -344,13 +350,55 @@ empreinte   = 100 premiers bits de SHA-256("deveye/identity-key/v1" ‖ clé pub
   tirée du mot de passe chaque fois qu'il ouvre ou scelle un exemplaire d'une
   clé des membres, et l'efface aussitôt.
 
+### Les clés connues
+
+Un compte retient la clé publique qu'il a vue pour chaque membre de ses
+espaces partagés. Une clé qui n'est plus celle retenue ne reçoit rien de lui
+avant qu'il l'ait confirmée : elle a changé parce que son propriétaire a perdu
+son mot de passe, ou parce que quelqu'un a pris son compte, et lui seul peut
+dire lequel.
+
+```
+liste        = `P1.<nonce | JSON scellé | tag>`, une par compte
+clé du sceau = HKDF(moitié privée de la paire du compte, "deveye/identity-pins/v1")
+liée à       = le compte
+contenu      = pour chaque compte connu : sa clé publique, et si l'empreinte a été comparée
+```
+
+- **Où elle est** : `user_identity_pins`, une ligne par compte, qui part avec
+  la paire qui la scelle. Le serveur n'en lit rien, pas même qui y figure. Il
+  la remet avec la paire (`identity.mine`) et la range sous une session
+  déverrouillée (`identity.pinsSet`), contre la révision que l'appareil a lue :
+  un autre onglet qui a écrit entre-temps fait relire, fusionner et réessayer
+  (`client/src/keys/pins.ts`).
+- **Ce qu'un appareil en fait** (`admitKeys`, `@deveye/types/crypto`). Avant
+  de sceller une clé pour des membres, il trie leurs clés publiques : jamais
+  vue, elle est retenue et servie ; celle retenue, elle est servie ; une autre
+  que celle retenue, rien n'est scellé pour ce membre. Une liste qui n'a pas
+  pu être rangée (session reverrouillée, panne) ne sert que ceux qu'elle
+  retenait déjà.
+- **À l'écran** (`MemberKeyTrust`) : sous le nom de chaque membre, dans les
+  réglages de l'espace et dans l'onglet « Chiffrement », son empreinte, et ce
+  que le compte en sait. « J'ai comparé avec … » la note comparée hors de
+  DevEye. Une clé qui a changé s'annonce (« Clé changée »), avec le geste
+  « J'ai vérifié avec … » : la nouvelle clé est retenue comme comparée, et la
+  transmission retenue part aussitôt.
+
 Limites à connaître :
 
-- Le serveur distribue les clés publiques. Il peut annoncer à un membre une
-  clé à lui à la place de celle d'un autre : seule la comparaison des
-  empreintes par un autre canal que DevEye le révèle. Aucun navigateur ne
-  retient l'empreinte qu'il a déjà vue pour un compte : une clé qui change ne
-  s'annonce pas.
+- Le serveur distribue les clés publiques, et une clé vue pour la première
+  fois est retenue telle quelle. Il peut donc annoncer à un membre une clé à
+  lui à la place de celle d'un autre **au premier contact** : seule la
+  comparaison des empreintes par un autre canal que DevEye le révèle. Une
+  substitution après ce premier contact s'annonce comme une clé changée.
+- La liste protège ce qu'un compte **transmet**. Ce qu'il reçoit n'est pas
+  trié : un exemplaire qui s'ouvre est accepté quel que soit le membre qui l'a
+  scellé.
+- Une liste que la paire du compte n'ouvre pas est lue comme vide : tout
+  redevient un premier contact. C'est le cas après un remplacement de paire.
+- Rien n'empêche le serveur de rendre une version plus ancienne de la liste :
+  une clé confirmée depuis y redevient « changée », une clé retenue depuis y
+  redevient un premier contact.
 
 ## L'étage navigateur
 
@@ -454,10 +502,11 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   clé : la courante, et celles d'avant tant qu'il reste des cellules dessous ;
   leur rang `kid` est pris dans la même suite que les clés de l'espace, un rang
   n'y désigne jamais deux clés), `workspace_member_keys` (l'exemplaire de
-  chaque membre, avec la clé publique de qui l'a scellé) et
+  chaque membre, avec la clé publique de qui l'a scellé),
   `workspace_key_departures` (qui a perdu le droit en tenant la clé courante,
-  et quand elle a été renouvelée ensuite). Aucune de ces tables ne porte la
-  clé.
+  et quand elle a été renouvelée ensuite) et `workspace_spent_keys` (les rangs
+  des clés retirées avec le chiffrement, qui ne se redonnent pas, et lesquelles
+  ont été abandonnées). Aucune de ces tables ne porte la clé.
 - **Le sceau est authentifié.** Sa clé vient de deux échanges avec la clé
   publique du destinataire : l'un avec une clé tirée pour ce sceau, l'autre
   avec la paire de l'expéditeur. Un exemplaire qui s'ouvre a donc été scellé
@@ -471,8 +520,7 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   d'avoir un compte chiffré par mot de passe et une session déverrouillée. Le
   navigateur tire la clé et la scelle pour lui seul. Dès cet instant le serveur
   refuse (`conflict`) toute cellule de la fonctionnalité scellée sous une autre
-  clé (`ctx.clientTier.assertFresh`, `featureTierKeysOf`). Ce chiffrement ne se
-  retire pas.
+  clé (`ctx.clientTier.assertFresh`, `featureTierKeysOf`).
 - **Convertir.** Ce qui était sous la clé de l'espace y reste jusqu'à ce que
   le navigateur d'un détenteur qui peut écrire le rescelle (`memberKeys.stale`,
   `memberKeys.reseal` : par pages, sous un droit de réécrire qui expire au bout
@@ -489,6 +537,10 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   au déverrouillage, à la reconnexion, au changement d'espace, et quand le
   serveur lui annonce qu'un membre attend (une paire de clés qui naît, un rôle
   qui ouvre la fonctionnalité, une invitation acceptée), où qu'il soit assis.
+  Il ne scelle que pour une clé publique qu'il admet
+  ([Les clés connues](#les-clés-connues)) : un membre dont la clé a changé
+  attend que le détenteur l'ait confirmée. Il en va de même des destinataires
+  d'un renouvellement.
   Pour un détenteur réglé « à chaque action », la transmission part avec le
   geste qui lui fait saisir son mot de passe ; si la session s'est déjà
   reverrouillée, elle attend le geste suivant, ou un autre détenteur. Celui qui
@@ -498,7 +550,11 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   clé courante, note son départ (`src/Services/memberKeys.ts`). La clé est
   alors « à renouveler », et les détenteurs l'apprennent où qu'ils soient
   assis. Le droit rendu avant le renouvellement efface la note : le membre
-  attend de nouveau la même clé.
+  attend de nouveau la même clé. Une exception : quand plus aucun membre qui a
+  le droit ne détiendrait la clé, l'exemplaire de celui qui part est gardé. Le
+  serveur ne lui remet rien tant qu'il n'a pas le droit, mais le droit rendu,
+  il redevient détenteur : c'est le seul moyen de rouvrir ce que la clé
+  scelle.
 - **Renouveler** (`memberKeys.rotateBegin`, `rotatePut`, `rotateFinish`). Le
   serveur ne peut pas le faire : c'est le navigateur d'un détenteur qui peut
   écrire qui s'en charge, dès qu'il a ses clés en main. Celui de qui vient de
@@ -519,26 +575,51 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   nouveau, une fois (`withClientKey` du SDK client). L'ancienne clé ne sert
   plus qu'à relire ce qui attend d'être rescellé.
 - **Perdre sa paire de clés** (chiffrement par mot de passe désactivé, mot de
-  passe oublié sans code qui la couvre) : les exemplaires du compte sont
-  retirés. Il attend de nouveau avec sa paire suivante, ou reste bloqué sans
-  elle. Désactiver le chiffrement par mot de passe est refusé à qui est seul à
-  détenir la clé d'une fonctionnalité : plus personne ne pourrait l'ouvrir.
+  passe oublié sans code qui la couvre, paire remplacée) : les exemplaires du
+  compte sont retirés. Il attend de nouveau avec sa paire suivante, ou reste
+  bloqué sans elle. Désactiver le chiffrement par mot de passe est refusé à qui
+  est seul à détenir la clé d'une fonctionnalité : plus personne ne pourrait
+  l'ouvrir. Remplacer sa paire ne l'est pas : une paire que le mot de passe
+  n'ouvre plus ne tenait déjà plus rien.
+- **Retirer le chiffrement** (`memberKeys.disable`, onglet « Chiffrement »)
+  demande de gérer l'espace, d'écrire dans la fonctionnalité, de détenir la clé
+  et une session déverrouillée. La clé de l'espace redevient aussitôt celle
+  sous laquelle sceller, et celle des membres ne sert plus qu'à relire. Le
+  navigateur d'un détenteur qui peut écrire repasse ensuite le contenu sous la
+  clé de l'espace, par les mêmes pages et le même bail que le renouvellement ;
+  quand plus rien n'est sous une clé des membres, le serveur les retire
+  (`memberKeys.rotateFinish`) et note leurs rangs. Tant que le retrait est en
+  cours, ceux qui ne détiennent pas la clé restent devant la porte, et le
+  contenu déjà repassé est lisible par le serveur.
+- **Abandonner une clé perdue** (`memberKeys.forget`). Quand plus aucun membre
+  qui a le droit ne détient la clé, ce qu'elle scelle ne s'ouvre plus pour
+  personne. Qui gère l'espace et écrit dans la fonctionnalité peut alors
+  l'abandonner, sans rien déverrouiller ; le serveur le refuse (`conflict`)
+  tant qu'un membre la détient. La fonctionnalité revient sous la clé de
+  l'espace, et les rangs des clés abandonnées sont notés perdus. Le serveur
+  les annonce avec les clés de l'espace (`clientKeys.workspace`, `lost`) ; le
+  navigateur reconnaît par eux une cellule qui ne s'ouvrira plus
+  (`cipher.isLost`), et le coffre propose de retirer ces entrées.
 - **À l'écran** : un membre qui attend, ou qui est bloqué, voit à la place de
-  la fonctionnalité ce qui lui manque et qui détient la clé (`ClientKeyGate`).
+  la fonctionnalité ce qui lui manque et qui détient la clé (`ClientKeyGate`) ;
+  quand plus personne ne la détient, la porte ouvre les réglages.
   L'onglet « Chiffrement » nomme, pour qui lit la fonctionnalité, les membres
   qui détiennent la clé, ceux qui l'attendent et ceux qui ne peuvent pas la
   recevoir. Il dit aussi la clé à renouveler, pour le départ de qui, et quel
   appareil s'en charge ; qui peut la renouveler y trouve le geste. Une fois la
   clé renouvelée, il rappelle que ce que l'ancien membre a lu lui reste connu,
   avec le conseil du module (`clientTier.renewalAdvice` : « changez les mots
-  de passe qui comptent » pour le coffre).
+  de passe qui comptent » pour le coffre). Il porte aussi le retrait du
+  chiffrement, sa reprise quand il s'est interrompu, et l'abandon d'une clé
+  que plus personne ne détient, avec le nom de ceux qui la tenaient avant de
+  perdre le droit.
 
 Limites à connaître, en plus de celles de l'étage navigateur :
 
 - Le serveur distribue les clés publiques. Il peut en substituer une au premier
   contact et se faire transmettre la clé à la place d'un membre : seules les
   empreintes comparées hors de DevEye le révèlent
-  ([La paire de clés d'un compte](#la-paire-de-clés-dun-compte)).
+  ([Les clés connues](#les-clés-connues)).
 - Lire et écrire restent tranchés par le serveur. Un lecteur tient la même clé
   qu'un rédacteur : c'est son rôle, vérifié par le serveur, qui lui refuse
   d'écrire.
@@ -555,9 +636,14 @@ Limites à connaître, en plus de celles de l'étage navigateur :
   départage (`conflict`).
 - Si tous les détenteurs perdent leur mot de passe et leur code de
   récupération, le contenu est perdu pour tout le monde. Qui est seul à détenir
-  une clé le lit dans l'onglet « Chiffrement ».
+  une clé le lit dans l'onglet « Chiffrement ». Abandonner la clé rend la
+  fonctionnalité utilisable, pas son contenu.
 - Une sauvegarde de la base antérieure à l'activation, ou à la fin de la
   conversion, garde le contenu sous la clé de l'espace, que le serveur ouvre.
+- Retirer le chiffrement rend le contenu au serveur : c'est une décision de
+  qui gère l'espace et détient la clé, que les autres détenteurs lisent dans
+  l'onglet « Chiffrement » et dans le journal d'audit, sans avoir à
+  l'approuver.
 - Le serveur sait qui détient la clé, qui l'attend, et depuis quand.
 - L'export du compte n'ouvre pas ces cellules
   ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#le-fichier-compagnon)).

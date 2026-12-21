@@ -7,6 +7,8 @@ export interface SealedFeatureRow {
     feature: string;
     enabled_by: number | null;
     enabled_at: number;
+    /** Depuis quand elle repasse sous la clé de l'espace ; `null` sinon. */
+    unsealing_at: number | null;
 }
 
 /** Une génération de la clé d'une fonctionnalité scellée. */
@@ -71,17 +73,34 @@ export interface MemberKeysRepo {
     dropDepartures(workspaceId: number, feature: string, userIds: readonly number[]): Promise<void>;
     /** La clé vient d'être renouvelée : les départs en attente sont datés, ceux du renouvellement d'avant oubliés. */
     markRenewed(workspaceId: number, feature: string, at: number): Promise<void>;
+    /**
+     * La fonctionnalité repasse sous la clé de l'espace : plus aucune de ses
+     * clés n'est courante. Faux quand c'était déjà en cours.
+     */
+    beginUnsealing(workspaceId: number, feature: string, at: number): Promise<boolean>;
+    /**
+     * La fonctionnalité n'est plus scellée : ses clés, leurs exemplaires et ses
+     * départs partent, et leurs rangs sont notés pour ne pas resservir. `lost` :
+     * ce qu'elles scellaient encore ne s'ouvrira plus.
+     */
+    unseal(workspaceId: number, feature: string, lost: boolean): Promise<void>;
+    /** Les rangs qui ne se redonnent pas dans cet espace. */
+    spentKids(workspaceId: number): Promise<{ kid: number; lost: boolean }[]>;
 }
 
 export function memberKeysRepo(pool: Queryable): MemberKeysRepo {
     return {
         async sealedFeatures(workspaceId) {
             const r = await pool.query<SealedFeatureRow>(
-                `SELECT workspace_id, feature, enabled_by, enabled_at
+                `SELECT workspace_id, feature, enabled_by, enabled_at, unsealing_at
                    FROM workspace_sealed_features WHERE workspace_id = ? ORDER BY feature`,
                 [workspaceId]
             );
-            return r.rows.map((row) => ({ ...row, enabled_at: Number(row.enabled_at) }));
+            return r.rows.map((row) => ({
+                ...row,
+                enabled_at: Number(row.enabled_at),
+                unsealing_at: row.unsealing_at === null ? null : Number(row.unsealing_at)
+            }));
         },
         async seal(workspaceId, feature, byUserId) {
             const r = await pool.query(
@@ -189,6 +208,43 @@ export function memberKeysRepo(pool: Queryable): MemberKeysRepo {
                 'UPDATE workspace_key_departures SET renewed_at = ? WHERE workspace_id = ? AND feature = ? AND renewed_at IS NULL',
                 [at, workspaceId, feature]
             );
+        },
+        async beginUnsealing(workspaceId, feature, at) {
+            const r = await pool.query(
+                `UPDATE workspace_sealed_features SET unsealing_at = ?
+                  WHERE workspace_id = ? AND feature = ? AND unsealing_at IS NULL`,
+                [at, workspaceId, feature]
+            );
+            if (r.rowCount !== 1) return false;
+            await pool.query(
+                `UPDATE workspace_feature_keys SET state = 'retiring'
+                  WHERE workspace_id = ? AND feature = ? AND state = 'current'`,
+                [workspaceId, feature]
+            );
+            return true;
+        },
+        async unseal(workspaceId, feature, lost) {
+            const spent = await pool.query<{ kid: number }>(
+                'SELECT kid FROM workspace_feature_keys WHERE workspace_id = ? AND feature = ?',
+                [workspaceId, feature]
+            );
+            for (const { kid } of spent.rows) {
+                await pool.query(
+                    'INSERT IGNORE INTO workspace_spent_keys (workspace_id, kid, feature, lost) VALUES (?, ?, ?, ?)',
+                    [workspaceId, kid, feature, lost ? 1 : 0]
+                );
+            }
+            await pool.query('DELETE FROM workspace_sealed_features WHERE workspace_id = ? AND feature = ?', [
+                workspaceId,
+                feature
+            ]);
+        },
+        async spentKids(workspaceId) {
+            const r = await pool.query<{ kid: number; lost: number }>(
+                'SELECT kid, lost FROM workspace_spent_keys WHERE workspace_id = ? ORDER BY kid',
+                [workspaceId]
+            );
+            return r.rows.map((row) => ({ kid: row.kid, lost: Number(row.lost) === 1 }));
         }
     };
 }

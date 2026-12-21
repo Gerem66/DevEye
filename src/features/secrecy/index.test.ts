@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import argon2 from 'argon2';
-import type { SecrecyStatus, UserSecretKeyRow } from '@deveye/types';
+import type { SecrecyStatus, UserSecretKeyRow, WorkspaceRoleRow } from '@deveye/types';
 import {
     deriveSessionKey,
     importHeldKey,
@@ -59,6 +59,20 @@ const argon = (secret: string): Promise<Buffer> =>
         timeCost: 3,
         parallelism: 1
     });
+
+const COLLEAGUE = 206;
+const COLLEAGUE_ROLE: WorkspaceRoleRow = {
+    id: 1,
+    workspace_id: 40,
+    name: 'Tout',
+    color: '',
+    position: 0,
+    all_features: 1,
+    is_default: 0,
+    created: 0,
+    capabilities: '[]',
+    features: '[]'
+};
 
 /** Ce que l'appareil envoie : la clé de session de ce mot de passe, sous le sel de la ligne. */
 async function sessionKeyOf(password: string): Promise<string> {
@@ -129,7 +143,11 @@ function setup(row: UserSecretKeyRow) {
         workspaces: {
             findById: async (id: number) => ({ id, name: 'Atelier', owner_user_id: userId, kind: 'shared' })
         },
-        workspaceRoles: { listByWorkspace: async () => [], memberRoles: async () => [] },
+        // Un second membre, que son rôle laisse ouvrir toutes les fonctionnalités de l'espace.
+        workspaceRoles: {
+            listByWorkspace: async () => [COLLEAGUE_ROLE],
+            memberRoles: async () => [{ userId: COLLEAGUE, roleId: COLLEAGUE_ROLE.id }]
+        },
         users: {
             findById: async () => ({
                 id: 1,
@@ -434,11 +452,11 @@ describe('secrecy.disable', () => {
         assert.equal(account.row().wrap_mode, 'password');
         assert.equal(copies.length, 1);
 
-        await memberKeys.insertCopy({ ...copy, user_id: 206 });
+        await memberKeys.insertCopy({ ...copy, user_id: COLLEAGUE });
         await secrecyDisableFeature.handler(account.ctx, input);
         assert.deepEqual(
             copies.map((c) => c.user_id),
-            [206]
+            [COLLEAGUE]
         );
     });
 });

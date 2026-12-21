@@ -41,6 +41,13 @@
     margin: 0;
 }
 
+.lost {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+}
+
 .searchBar {
     max-width: 420px;
     margin-bottom: var(--space-md);

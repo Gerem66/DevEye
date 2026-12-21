@@ -81,6 +81,10 @@
       "class": "account",
       "columns": ["user_id"]
     },
+    "user_identity_pins": {
+      "class": "account",
+      "columns": ["user_id"]
+    },
     "user_phones": {
       "class": "account",
       "columns": ["user_id"]

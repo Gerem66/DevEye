@@ -15,7 +15,8 @@ import { moduleClientCells, moduleManifest } from '@/features/_sdk/register';
  * le droit d'ouvrir la fonctionnalité, son exemplaire est retiré et son départ
  * noté. La clé est alors à renouveler, ce que fait le navigateur d'un membre
  * qui la détient et peut écrire, sous un bail qui passe à un autre quand le
- * premier s'arrête en chemin.
+ * premier s'arrête en chemin. Le même bail sert au retour sous la clé de
+ * l'espace, quand ses membres retirent ce chiffrement.
  */
 
 type Db = Pick<Database, 'workspaces' | 'workspaceRoles' | 'memberKeys' | 'userIdentityKeys'>;
@@ -98,9 +99,24 @@ export interface SealedFeatureState {
     renewed: KeyDepartureRow[];
 }
 
-/** Ceux qui tiennent la clé courante. */
+/** Ceux qui tiennent la clé courante et ont le droit d'ouvrir la fonctionnalité. */
 export const holdersOf = (state: SealedFeatureState): number[] =>
-    state.copies.filter((copy) => copy.key_id === state.current.id).map((copy) => copy.user_id);
+    state.copies
+        .filter((copy) => copy.key_id === state.current.id && state.entitled.has(copy.user_id))
+        .map((copy) => copy.user_id);
+
+/**
+ * Ceux qui la tiennent sans plus en avoir le droit. Il n'y en a que lorsque
+ * plus aucun membre ne la détient : leur exemplaire est alors gardé, seul
+ * moyen de rouvrir ce qu'elle scelle si le droit leur est rendu.
+ */
+export const strandedOf = (state: SealedFeatureState): number[] =>
+    state.copies
+        .filter((copy) => copy.key_id === state.current.id && !state.entitled.has(copy.user_id))
+        .map((copy) => copy.user_id);
+
+/** La fonctionnalité repasse sous la clé de l'espace : sa clé ne fait plus que relire ce qui attend d'y passer. */
+export const unsealingOf = (state: SealedFeatureState): boolean => state.row.unsealing_at !== null;
 
 /** Depuis quand la clé est à renouveler ; `null` tant que tous ceux qui l'ont tenue ont encore le droit. */
 export const renewalDueOf = (state: SealedFeatureState): number | null => state.departed[0]?.left_at ?? null;
@@ -134,7 +150,9 @@ async function load(db: Db, workspaceId: number): Promise<SealedFeatureState[]> 
     );
     return rows.flatMap((row) => {
         const own = keys.filter((key) => key.feature === row.feature);
-        const current = own.find((key) => key.state === 'current');
+        // En retour sous la clé de l'espace, aucune n'est plus courante : la dernière posée est celle que les membres tiennent.
+        const current =
+            own.find((key) => key.state === 'current') ?? (row.unsealing_at === null ? undefined : own.at(-1));
         if (!current) return [];
         const ids = new Set(own.map((key) => key.id));
         const state: SealedFeatureState = {
@@ -157,8 +175,9 @@ async function load(db: Db, workspaceId: number): Promise<SealedFeatureState[]> 
  * exemplaires de qui n'a plus le droit de les ouvrir. Le départ de qui
  * détenait la clé courante est noté : il l'a eue en main, elle est à
  * renouveler. Celui à qui le droit est rendu avant ce renouvellement ne compte
- * plus : il relira tout de toute façon. À appeler partout où un droit change ;
- * les lectures le rappellent en filet.
+ * plus : il relira tout de toute façon. Quand plus aucun membre ne la
+ * détiendrait, ceux qui partent gardent leur exemplaire ({@link strandedOf}).
+ * À appeler partout où un droit change ; les lectures le rappellent en filet.
  */
 export async function reconcile(
     db: Db,
@@ -178,16 +197,19 @@ export async function reconcile(
         }
         const gone = [...new Set(state.copies.filter((c) => !state.entitled.has(c.user_id)).map((c) => c.user_id))];
         if (gone.length === 0) continue;
-        const held = new Set(holdersOf(state));
-        await db.memberKeys.removeCopies(
-            workspaceId,
-            state.keys.map((key) => key.id),
-            gone
-        );
-        state.copies = state.copies.filter((copy) => !gone.includes(copy.user_id));
+        const held = new Set(state.copies.filter((c) => c.key_id === state.current.id).map((c) => c.user_id));
+        const dropped = holdersOf(state).length > 0 ? gone : gone.filter((userId) => !held.has(userId));
+        if (dropped.length > 0) {
+            await db.memberKeys.removeCopies(
+                workspaceId,
+                state.keys.map((key) => key.id),
+                dropped
+            );
+            state.copies = state.copies.filter((copy) => !dropped.includes(copy.user_id));
+        }
         // Qui n'avait qu'une clé en retrait n'a rien tenu de ce qui se scelle aujourd'hui.
         for (const userId of gone) {
-            if (!held.has(userId)) continue;
+            if (!held.has(userId) || state.departed.some((d) => d.user_id === userId)) continue;
             await db.memberKeys.addDeparture(workspaceId, feature, userId, now);
             noted = true;
         }

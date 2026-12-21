@@ -431,8 +431,14 @@ clientTier: {
 }
 ```
 
-- **Le chiffre** (`ClientCipher`) : `seal`, `open`, `tryOpen`, et
+- **Le chiffre** (`ClientCipher`) : `seal`, `open`, `tryOpen`, `isLost` et
   `protection`, qui dit qui d'autre pourrait ouvrir ce qu'il scelle.
+  `isLost(blob)` répond vrai pour une cellule scellée sous une clé qui
+  n'existe plus (perdue avec un mot de passe oublié, ou abandonnée par un
+  espace partagé dont plus aucun membre ne la détenait) : rien ne l'ouvrira
+  plus, c'est le moment de proposer de retirer ce qu'elle portait. Une
+  cellule que `tryOpen` rend `null` sans cela peut s'ouvrir plus tard, ou
+  ailleurs.
   `escrowed` : le serveur garde une copie de la clé. `zeroKnowledge` : espace
   personnel, chiffrement par mot de passe activé, plus rien sous une clé en
   retrait. `endToEnd` : espace partagé dont la fonctionnalité est passée de
@@ -496,7 +502,13 @@ clientTier: {
   navigateur d'un autre membre. `clientTier.renewalAdvice` (une proposition
   sans majuscule ni point final, 120 caractères au plus) dit quoi faire de ce
   que l'ancien membre a déjà lu ; l'onglet « Chiffrement » l'écrit après
-  « Ce que {pseudo} a déjà lu reste connu de cette personne : ».
+  « Ce que {pseudo} a déjà lu reste connu de cette personne : ». Le même
+  onglet retire ce chiffrement (le contenu repasse sous la clé de l'espace,
+  dans le navigateur d'un détenteur) et abandonne une clé que plus aucun membre
+  ne détient : la fonctionnalité revient alors sous la clé de l'espace, avec
+  des cellules que `isLost` reconnaît. Une suppression qui doit rester
+  possible sur ces cellules ne demande donc ni déverrouillage ni chiffre : le
+  coffre retire ainsi ses entrées perdues.
 - **Ce que le navigateur calcule** se partage par les contrats : une fonction
   pure du module (`digestNote` des Notes) sert au serveur pour ce qu'il lit et
   au client pour ce qu'il ouvre, et les deux listes se ressemblent.
@@ -509,7 +521,10 @@ clientTier: {
   `fakeServer().ciphers` remplace le chiffre par un chiffre de papier
   (`paperCell(feature, label, plain)` de `deveye-sdk-client/testing`) ; son
   `renewedTo` joue une clé renouvelée ailleurs, que l'onglet n'apprend qu'en
-  relisant ses clés. Un
+  relisant ses clés, et son `lost` les rangs des clés perdues (le quatrième
+  argument de `paperCell` scelle sous un rang). Dans l'espace du test, le
+  compte est propriétaire et a tous les droits sur les modules déclarés par
+  `fakeServer().feature(manifest)`. Un
   parcours E2E reçoit `ctx.clientCipher()`, le chiffre que l'appareil du compte
   d'essai tiendrait.
 

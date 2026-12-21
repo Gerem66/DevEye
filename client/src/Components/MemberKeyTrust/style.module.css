@@ -1,0 +1,62 @@
+.root {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-xs);
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.key {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--space-sm);
+}
+
+/* Vingt caractères qu'on lit à voix haute ou qu'on compare à l'œil : espacés, à chasse fixe. */
+.fingerprint {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+    user-select: all;
+}
+
+/* Centrée, et sa coche à la taille du texte : posée sur la ligne de base, elle hausserait la ligne de l'empreinte. */
+.state {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    gap: var(--space-xs);
+    color: var(--success);
+}
+
+.state :global(.icon) {
+    width: 1em;
+}
+
+.warning {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--danger);
+}
+
+/* Un geste par ligne de membre : discret, à la taille du texte qu'il suit. */
+.compare {
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
+}
+
+.compare:hover:not(:disabled) {
+    text-decoration: underline;
+}
+
+.compare:disabled {
+    color: var(--text-muted);
+    cursor: default;
+}

@@ -93,6 +93,8 @@ export interface FakeAccount {
     reAuthInterval: number | null;
     unlocked: boolean;
     keys: StoredKey[];
+    /** Les rangs des clés perdues avec un mot de passe oublié. */
+    lost: number[];
     /** La paire de clés du compte, `null` sans chiffrement par mot de passe ou pour un compte chiffré avant elle. */
     identity: StoredIdentity | null;
     cells: FakeCell[];
@@ -107,7 +109,7 @@ export interface FakeAccount {
 }
 
 export function fakeAccount(userId = 7, password = 'correct horse battery staple'): FakeAccount {
-    const nextKid = (): number => account.keys.reduce((max, k) => Math.max(max, k.kid), 0) + 1;
+    const nextKid = (): number => Math.max(0, ...account.keys.map((k) => k.kid), ...account.lost) + 1;
     const wrappedKeys = (): StoredKey[] => account.keys.filter((k) => k.wrapped !== null);
     const covers = (expected: StoredKey[], sent: { kid: number }[]): void => {
         const kids = new Set(sent.map((k) => k.kid));
@@ -154,7 +156,7 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
         reAuthInterval: account.reAuthInterval,
         unlockedUntil: null
     });
-    const mine = (): { userId: number; keys: ClientKey[] } => {
+    const mine = (): { userId: number; keys: ClientKey[]; lost: number[] } => {
         if (account.wrap === null && !account.keys.some((k) => k.state === 'current')) {
             account.keys.push({
                 kid: nextKid(),
@@ -169,7 +171,8 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
             keys: account.keys.map(({ recoveryWrapped, ...key }) => ({
                 ...key,
                 recoveryCopy: recoveryWrapped !== null
-            }))
+            })),
+            lost: [...account.lost]
         };
     };
     const currentKid = (): number | null => account.keys.find((k) => k.state === 'current')?.kid ?? null;
@@ -258,7 +261,13 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
             return { status: status() };
         },
         'clientKeys.mine': () => mine(),
-        'identity.mine': () => ({ userId, identity: myIdentity() }),
+        'identity.mine': () => ({ userId, identity: myIdentity(), pins: { sealed: null, revision: 0 } }),
+        'identity.replace': (input: { publicKey: string; wrapped: string; recoveryWrapped?: string }) => {
+            if (account.wrap === null || !account.identity) throw refusal('conflict');
+            if (!account.unlocked) throw refusal('locked');
+            account.identity = { ...input, recoveryWrapped: input.recoveryWrapped ?? null };
+            return { identity: myIdentity() };
+        },
         'identity.create': (input: { publicKey: string; wrapped: string; recoveryWrapped?: string }) => {
             if (account.wrap === null || account.identity) throw refusal('conflict');
             if (!account.unlocked) throw refusal('locked');
@@ -324,6 +333,7 @@ export function fakeAccount(userId = 7, password = 'correct horse battery staple
         reAuthInterval: null,
         unlocked: false,
         keys: [],
+        lost: [],
         identity: null,
         cells: [],
         sent: [],

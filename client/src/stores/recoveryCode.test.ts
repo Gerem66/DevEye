@@ -23,6 +23,8 @@ const ring = (uncovered: boolean): Keyring => ({
     held: false,
     uncovered,
     identity: null,
+    identityUnreadable: false,
+    lost: new Set(),
     retiring: [],
     draining: false
 });

@@ -404,7 +404,13 @@ export default function Dialog({
                                 <div ref={contentRef} className={fits ? styles.measure : styles.passthrough}>
                                     {kicker && <div className={styles.kicker}>{kicker}</div>}
                                     {title && <h3 className={styles.title}>{title}</h3>}
-                                    {description && <p className={styles.description}>{description}</p>}
+                                    {/* Une description en plusieurs paragraphes apporte les siens : un `p` n'en contient pas d'autres. */}
+                                    {description &&
+                                        (typeof description === 'string' ? (
+                                            <p className={styles.description}>{description}</p>
+                                        ) : (
+                                            <div className={styles.description}>{description}</div>
+                                        ))}
                                     <div ref={setErrorSlot} className={styles.errors} />
                                     {/* Le pied aussi : un `DialogCancelButton` y est le cas courant. */}
                                     <DialogCloseContext.Provider value={attemptClose}>

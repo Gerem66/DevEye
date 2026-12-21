@@ -2,24 +2,32 @@ import {
     isStaleKeyRefusal,
     LIVE_CHANGED_EVENT,
     type AccountIdentity,
+    type AccountKeyPins,
     type CommandOutput,
     type SecrecyStatus,
     type WorkspaceClientKey
 } from '@deveye/types';
 import {
+    admitKeys,
     cellCipher,
     grantPendingKeys,
     importHeldKey,
+    keyStanding,
     newClientKey,
     newIdentity,
     newMemberKey,
     openIdentity,
     openMemberKeys,
+    openPins,
+    pinKey,
+    pinsKey,
     renewMemberKey,
     resealStaleCells,
     sealedKid,
+    sealPins,
     type AesKey,
     type CellCipher,
+    type KeyPins,
     type MemberSelf
 } from '@deveye/types/crypto';
 
@@ -54,6 +62,7 @@ const entry = (service: string): string =>
 /** Ce que l'appareil d'un compte chiffré tient, et que le serveur n'a jamais. */
 interface Device {
     sessionKey: string;
+    kek: AesKey;
     self: MemberSelf;
 }
 
@@ -82,7 +91,7 @@ async function encrypt(ctx: E2eContext, account: TestSession): Promise<Device> {
     const { identity } = await account.client.send<{ identity: AccountIdentity | null }>('identity.mine', {});
     check(identity, 'Le compte chiffré n’a pas de paire de clés');
     const pair = await openIdentity(deviceCrypto, account.userId, { kek: keys.kek, copy: 'password' }, identity);
-    const device: Device = { sessionKey: keys.sessionKey, self: { userId: account.userId, ...pair } };
+    const device: Device = { sessionKey: keys.sessionKey, kek: keys.kek, self: { userId: account.userId, ...pair } };
     ctx.state.set(`device:${account.userId}`, device);
     return device;
 }
@@ -118,8 +127,8 @@ async function memberCipher(account: TestSession, ctx: E2eContext): Promise<Cell
 }
 
 /** Passe sous la clé courante ce que l'appareil de ce compte sait ouvrir ; rend le nombre de cellules envoyées. */
-async function reseal(account: TestSession, ctx: E2eContext): Promise<number> {
-    const cipher = await memberCipher(account, ctx);
+async function reseal(account: TestSession, ctx: E2eContext, cipherOf = memberCipher): Promise<number> {
+    const cipher = await cipherOf(account, ctx);
     return resealStaleCells(
         () => cipher,
         (after) =>
@@ -929,6 +938,385 @@ export const memberKeysRenewal: E2eScenario = {
                 await expectRefusal(leaver.client.send('memberKeys.mine', {}, shared(ctx)), 'forbidden');
                 const { renewals } = await leaver.client.send<Pending>('memberKeys.pending', {});
                 check(renewals.length === 0, 'L’ancien membre a encore un renouvellement à faire');
+            }
+        }
+    ]
+};
+
+type Identity = { identity: AccountIdentity | null; pins: AccountKeyPins };
+type Escrow = { keys: WorkspaceClientKey[]; lost: number[] };
+
+const KNOWN = 'connues';
+const knownKeys = (ctx: E2eContext): { pins: KeyPins; revision: number } =>
+    ctx.state.get(KNOWN) as { pins: KeyPins; revision: number };
+
+/** Range la liste des clés que ce compte connaît, scellée par son appareil ; rend sa révision. */
+async function storePins(ctx: E2eContext, account: TestSession, pins: KeyPins, revision: number): Promise<number> {
+    const key = await pinsKey(deviceCrypto, deviceOf(ctx, account).self.privateKey);
+    const sealed = await sealPins(deviceCrypto, account.userId, key, pins);
+    return (await account.client.send<{ revision: number }>('identity.pinsSet', { sealed, revision })).revision;
+}
+
+/** Remplace la paire de clés d'un compte, comme le fait celui dont le mot de passe ne l'ouvre plus ; rend sa clé publique. */
+async function replacePair(ctx: E2eContext, account: TestSession): Promise<string> {
+    const device = deviceOf(ctx, account);
+    const { identity } = await account.client.send<{ identity: AccountIdentity }>(
+        'identity.replace',
+        await newIdentity(deviceCrypto, account.userId, device.kek)
+    );
+    const pair = await openIdentity(deviceCrypto, account.userId, { kek: device.kek, copy: 'password' }, identity);
+    ctx.state.set(`device:${account.userId}`, { ...device, self: { userId: account.userId, ...pair } });
+    return identity.publicKey;
+}
+
+/**
+ * Ce que fait l'onglet d'un détenteur : il ne scelle la clé que pour ceux dont
+ * il admet la clé publique. Rend la liste qu'il retient, ceux qu'il a retenus
+ * faute de confirmation, et le nombre d'exemplaires transmis.
+ */
+async function handOverAdmitted(
+    ctx: E2eContext,
+    holder: TestSession,
+    known: KeyPins
+): Promise<{ pins: KeyPins; held: number[]; granted: number }> {
+    const { pending, members } = await holder.client.send<Pending>('memberKeys.pending', {});
+    const sorted = admitKeys(known, members);
+    const admitted = new Map(sorted.admitted.map((m) => [m.userId, m.publicKey]));
+    const served = pending.map((slot) => ({
+        ...slot,
+        waiting: slot.waiting.filter((m) => admitted.get(m.userId) === m.publicKey)
+    }));
+    const granted = await grantPendingKeys(deviceCrypto, deviceOf(ctx, holder).self, served, async (slot, copies) => {
+        await holder.client.send(
+            'memberKeys.grant',
+            { feature: slot.feature, kid: slot.kid, copies },
+            { workspaceId: slot.workspaceId }
+        );
+    });
+    return { pins: sorted.pins, held: sorted.held.map((m) => m.userId), granted };
+}
+
+/** Le chiffre d'un coffre qui quitte la clé des membres : il ouvre tout ce que le compte tient, et scelle sous la clé de l'espace. */
+async function unsealingCipher(account: TestSession, ctx: E2eContext): Promise<CellCipher> {
+    const feature = sealedVault(await account.client.send<Mine>('memberKeys.mine', {}, shared(ctx)));
+    check(feature?.unsealing, 'Le coffre ne quitte pas la clé des membres');
+    const opened = await openMemberKeys(
+        deviceCrypto,
+        { ...shared(ctx), feature: VAULT },
+        deviceOf(ctx, account).self,
+        feature.copies
+    );
+    const escrow = await escrowKeys(account, ctx);
+    return cellCipher(deviceCrypto, VAULT, {
+        current: Math.max(...escrow.keys()),
+        keys: new Map([...escrow, ...opened])
+    });
+}
+
+/** Le chiffre du coffre sous les seules clés que le serveur garde : ce que tout membre tient sans rien déverrouiller. */
+async function escrowCipher(account: TestSession, ctx: E2eContext): Promise<CellCipher> {
+    const escrow = await escrowKeys(account, ctx);
+    return cellCipher(deviceCrypto, VAULT, { current: Math.max(...escrow.keys()), keys: escrow });
+}
+
+const statusOf = (account: TestSession, ctx: E2eContext): Promise<Standing> =>
+    account.client.send<Standing>('memberKeys.status', { feature: VAULT }, shared(ctx));
+
+/** Active le chiffrement de bout en bout du coffre depuis l'appareil de ce compte ; rend le rang de la clé. */
+async function enable(ctx: E2eContext, account: TestSession): Promise<number> {
+    const { nextKid: kid } = await statusOf(account, ctx);
+    const made = await newMemberKey(deviceCrypto, { ...shared(ctx), feature: VAULT, kid }, deviceOf(ctx, account).self);
+    await account.client.send('memberKeys.enable', { feature: VAULT, kid, sealed: made.sealed }, shared(ctx));
+    ctx.state.set('kid', kid);
+    return kid;
+}
+
+/**
+ * Ce qui garde un coffre de bout en bout quand un compte change : une clé
+ * publique qui n'est plus celle que le détenteur connaissait ne reçoit rien
+ * avant qu'il l'ait confirmée, le chiffrement se retire en repassant sous la
+ * clé de l'espace, et une clé que plus personne ne détient s'abandonne.
+ */
+export const memberKeysTrust: E2eScenario = {
+    id: 'core.memberKeysTrust',
+    label: 'Espace partagé : clé changée, chiffrement retiré, clé abandonnée',
+    sourceLabel: 'DevEye',
+    accounts: 2,
+    skip: memberKeys.skip,
+    steps: [
+        {
+            label: 'Un coffre chiffré de bout en bout, sa clé chez le propriétaire, un membre qui l’attend',
+            run: async (ctx) => {
+                const [owner, member] = ctx.accounts;
+                const { workspace } = await owner.client.send<{ workspace: { id: number } }>('workspace.add', {
+                    name: 'Essai des clés connues'
+                });
+                ctx.state.set('workspaceId', workspace.id);
+                ctx.ledger.defer('Supprimer l’espace partagé', async () => {
+                    await owner.client.send('workspace.delete', { workspaceId: workspace.id });
+                });
+                const { role } = await owner.client.send<{ role: { id: number } }>(
+                    'workspace.roleCreate',
+                    { ...ROLE, features: [{ feature: VAULT, access: 'write', channels: false }] },
+                    shared(ctx)
+                );
+                await join(ctx, owner, member);
+                await owner.client.send(
+                    'workspace.assignRole',
+                    { userId: member.userId, roleId: role.id },
+                    shared(ctx)
+                );
+                for (const account of ctx.accounts) await encrypt(ctx, account);
+                const kid = await enable(ctx, owner);
+                const cipher = await memberCipher(owner, ctx);
+                for (const service of ['un', 'deux']) {
+                    await owner.client.send(
+                        'password.add',
+                        { sealed: await cipher.seal(entry(service), CELL) },
+                        shared(ctx)
+                    );
+                }
+                check((await standingOf(owner, ctx, member.userId)) === 'waiting', 'Le membre n’attend pas la clé');
+                return `clé n° ${kid}`;
+            }
+        },
+        {
+            label: 'L’appareil du détenteur retient la clé du membre au premier contact, dans une liste que le serveur ne lit pas',
+            run: async (ctx) => {
+                const [owner, member] = ctx.accounts;
+                const { sessionKey, self } = deviceOf(ctx, owner);
+                const before = await owner.client.send<Identity>('identity.mine', {});
+                check(
+                    before.pins.sealed === null && before.pins.revision === 0,
+                    `Un compte neuf connaît déjà des clés : ${JSON.stringify(before.pins)}`
+                );
+                const { members } = await owner.client.send<Pending>('memberKeys.pending', {});
+                const announced = members.find((m) => m.userId === member.userId);
+                check(announced, 'Le détenteur n’apprend pas la clé publique du membre qui attend');
+                const first = admitKeys(new Map(), members);
+                check(
+                    first.held.length === 0 && first.admitted.some((m) => m.userId === member.userId),
+                    'Une clé jamais vue n’est pas admise au premier contact'
+                );
+                const revision = await storePins(ctx, owner, first.pins, 0);
+                check(revision === 1, `Révision 1 attendue, reçu ${revision}`);
+                // Un autre onglet qui écrirait sur ce qu'il a lu avant.
+                await expectRefusal(storePins(ctx, owner, first.pins, 0), 'conflict');
+                await owner.client.send('secrecy.lock', {});
+                await expectRefusal(storePins(ctx, owner, first.pins, revision), 'locked');
+                await owner.client.send('secrecy.unlock', { sessionKey });
+
+                const { pins } = await owner.client.send<Identity>('identity.mine', {});
+                check(pins.sealed !== null && pins.revision === revision, 'La liste rangée ne se relit pas');
+                const reopened = await openPins(
+                    deviceCrypto,
+                    owner.userId,
+                    await pinsKey(deviceCrypto, self.privateKey),
+                    pins.sealed
+                );
+                check(
+                    keyStanding(reopened, member.userId, announced.publicKey) === 'known',
+                    'La clé retenue ne se retrouve pas dans la liste relue'
+                );
+                ctx.state.set(KNOWN, { pins: first.pins, revision });
+            }
+        },
+        {
+            label: 'Le membre remplace sa paire de clés : sa clé n’est plus celle retenue, et rien n’est scellé pour lui',
+            run: async (ctx) => {
+                const [owner, member] = ctx.accounts;
+                // Ce que le membre connaissait lui-même part avec sa paire, qui le scellait.
+                const own = await member.client.send<Pending>('memberKeys.pending', {});
+                await storePins(ctx, member, admitKeys(new Map(), own.members).pins, 0);
+                const publicKey = await replacePair(ctx, member);
+                const mine = await member.client.send<Identity>('identity.mine', {});
+                check(
+                    mine.identity?.publicKey === publicKey && mine.pins.sealed === null && mine.pins.revision === 0,
+                    `Une paire neuve garde la liste de l’ancienne : ${JSON.stringify(mine.pins)}`
+                );
+
+                const { pins } = knownKeys(ctx);
+                check(
+                    keyStanding(pins, member.userId, publicKey) === 'changed',
+                    'La clé remplacée passe pour celle que le détenteur connaissait'
+                );
+                const handed = await handOverAdmitted(ctx, owner, pins);
+                check(
+                    handed.granted === 0 && handed.held.includes(member.userId),
+                    `Une clé changée a reçu la clé du coffre : ${JSON.stringify(handed.held)}, ${handed.granted} exemplaire(s)`
+                );
+                check((await standingOf(owner, ctx, member.userId)) === 'waiting', 'Le membre n’attend plus la clé');
+                const vault = sealedVault(await member.client.send<Mine>('memberKeys.mine', {}, shared(ctx)));
+                check(vault?.copies.length === 0, 'Le membre tient un exemplaire sous une clé non confirmée');
+                ctx.state.set('replaced', publicKey);
+            }
+        },
+        {
+            label: 'Le détenteur confirme la nouvelle clé avec le membre : elle est retenue comme comparée, et la clé du coffre lui passe',
+            run: async (ctx) => {
+                const [owner, member] = ctx.accounts;
+                const known = knownKeys(ctx);
+                const pins = pinKey(known.pins, member.userId, ctx.state.get('replaced') as string, true);
+                const revision = await storePins(ctx, owner, pins, known.revision);
+                ctx.state.set(KNOWN, { pins, revision });
+                const handed = await handOverAdmitted(ctx, owner, pins);
+                check(
+                    handed.granted === 1 && handed.held.length === 0,
+                    `Un exemplaire attendu pour la clé confirmée, reçu ${handed.granted}`
+                );
+                check(
+                    keyStanding(handed.pins, member.userId, ctx.state.get('replaced') as string) === 'verified',
+                    'La clé confirmée n’est pas retenue comme comparée'
+                );
+                check((await standingOf(owner, ctx, member.userId)) === 'holder', 'Le membre ne détient pas la clé');
+                const cipher = await memberCipher(member, ctx);
+                const listed = await member.client.send<Listed>('password.list', {}, shared(ctx));
+                check(
+                    (await cipher.open(listed.entries[0]?.sealed ?? '', CELL)) === entry('un'),
+                    'Le membre n’ouvre pas le coffre avec sa nouvelle paire'
+                );
+            }
+        },
+        {
+            label: 'Retirer le chiffrement : un détenteur qui gère l’espace le demande, et la clé de l’espace scelle de nouveau',
+            run: async (ctx) => {
+                const [owner, member] = ctx.accounts;
+                const disable = (account: TestSession): Promise<unknown> =>
+                    account.client.send('memberKeys.disable', { feature: VAULT }, shared(ctx));
+                await expectRefusal(disable(member), 'forbidden');
+                await owner.client.send('secrecy.lock', {});
+                await expectRefusal(disable(owner), 'locked');
+                await owner.client.send('secrecy.unlock', { sessionKey: deviceOf(ctx, owner).sessionKey });
+                const before = await statusOf(owner, ctx);
+                check(before.canDisable && !before.canForget, 'Le propriétaire détenteur ne peut pas retirer');
+                check(!(await statusOf(member, ctx)).canDisable, 'Un membre sans la gestion de l’espace peut retirer');
+
+                const memberSide = await memberCipher(owner, ctx);
+                await disable(owner);
+                await expectRefusal(disable(owner), 'conflict');
+                const during = await statusOf(owner, ctx);
+                check(
+                    during.sealed?.unsealing != null && !during.canDisable,
+                    `Le retrait n’est pas en cours : ${JSON.stringify(during.sealed)}`
+                );
+                // La clé des membres ne scelle plus rien ; celle que le serveur garde, si.
+                await expectRefusal(
+                    owner.client.send(
+                        'password.add',
+                        { sealed: await memberSide.seal(entry('refusé'), CELL) },
+                        shared(ctx)
+                    ),
+                    'conflict'
+                );
+                const cipher = await unsealingCipher(owner, ctx);
+                await owner.client.send(
+                    'password.add',
+                    { sealed: await cipher.seal(entry('trois'), CELL) },
+                    shared(ctx)
+                );
+            }
+        },
+        {
+            label: 'Son appareil repasse le coffre sous la clé de l’espace : la clé des membres s’en va, sans rien de perdu',
+            run: async (ctx) => {
+                const [owner, member] = ctx.accounts;
+                const kid = memberKid(ctx);
+                const begun = await begin(owner, ctx);
+                check(begun.step === 'cells', `Des cellules à resceller attendues, reçu ${JSON.stringify(begun)}`);
+                const sent = await reseal(owner, ctx, unsealingCipher);
+                check(sent === 2, `Deux entrées rescellées attendues, reçu ${sent}`);
+                const finished = await finish(owner, ctx);
+                check(finished.done && finished.stale === 0, `Le retrait n’est pas fini : ${JSON.stringify(finished)}`);
+
+                const mine = await owner.client.send<Mine>('memberKeys.mine', {}, shared(ctx));
+                check(mine.features.length === 0, 'Le coffre est encore chiffré de bout en bout');
+                const after = await statusOf(owner, ctx);
+                check(
+                    after.sealed === null && after.nextKid > kid,
+                    `Le rang n° ${kid} de la clé retirée pourrait resservir : ${after.nextKid}`
+                );
+                const escrow = await owner.client.send<Escrow>('clientKeys.workspace', {}, shared(ctx));
+                check(escrow.lost.length === 0, 'Une clé retirée proprement est annoncée perdue');
+
+                // Le membre lit de nouveau le coffre avec les seules clés que le serveur garde.
+                const held = await escrowCipher(member, ctx);
+                const listed = await member.client.send<Listed>('password.list', {}, shared(ctx));
+                check(listed.entries.length === 3, `Trois entrées attendues, reçu ${listed.entries.length}`);
+                for (const e of listed.entries) {
+                    check(
+                        (await held.tryOpen(e.sealed ?? '', CELL)) !== null,
+                        'Une entrée ne s’ouvre pas sous la clé de l’espace'
+                    );
+                }
+            }
+        },
+        {
+            label: 'Réactivé, le seul détenteur remplace sa paire de clés : plus personne ne détient la clé, qui peut alors s’abandonner',
+            run: async (ctx) => {
+                const [owner, member] = ctx.accounts;
+                const forget = (account: TestSession): Promise<{ lost: number }> =>
+                    account.client.send<{ lost: number }>('memberKeys.forget', { feature: VAULT }, shared(ctx));
+                const kid = await enable(ctx, owner);
+                const cipher = await memberCipher(owner, ctx);
+                await owner.client.send(
+                    'password.add',
+                    { sealed: await cipher.seal(entry('perdue'), CELL) },
+                    shared(ctx)
+                );
+                await expectRefusal(forget(owner), 'conflict');
+
+                await replacePair(ctx, owner);
+                const status = await statusOf(owner, ctx);
+                check(
+                    status.sealed !== null && status.members.every((m) => m.standing !== 'holder'),
+                    `Un membre détient encore la clé : ${JSON.stringify(status.members)}`
+                );
+                check(status.canForget && !status.canDisable, 'La clé sans détenteur ne peut pas être abandonnée');
+                await expectRefusal(forget(member), 'forbidden');
+                return `clé n° ${kid}`;
+            }
+        },
+        {
+            label: 'Abandonner la clé : le coffre revient sous la clé de l’espace, et ses entrées perdues se retirent sans rien déverrouiller',
+            run: async (ctx) => {
+                const [owner] = ctx.accounts;
+                const kid = memberKid(ctx);
+                const { lost } = await owner.client.send<{ lost: number }>(
+                    'memberKeys.forget',
+                    { feature: VAULT },
+                    shared(ctx)
+                );
+                check(lost === 1, `Une entrée perdue attendue, reçu ${lost}`);
+                const mine = await owner.client.send<Mine>('memberKeys.mine', {}, shared(ctx));
+                check(mine.features.length === 0, 'Le coffre est encore chiffré de bout en bout');
+                const escrow = await owner.client.send<Escrow>('clientKeys.workspace', {}, shared(ctx));
+                check(
+                    escrow.lost.length === 1 && escrow.lost[0] === kid,
+                    `Le rang n° ${kid} n’est pas annoncé perdu : ${JSON.stringify(escrow.lost)}`
+                );
+                check((await statusOf(owner, ctx)).nextKid > kid, 'Le rang d’une clé perdue pourrait resservir');
+
+                const listed = await owner.client.send<Listed>('password.list', {}, shared(ctx));
+                const gone = listed.entries.filter((e) => e.sealed !== null && sealedKid(e.sealed) === kid);
+                check(gone.length === 1, `Une entrée sous la clé perdue attendue, reçu ${gone.length}`);
+                await owner.client.send('secrecy.lock', {});
+                await owner.client.send('password.delete', { passwordId: gone[0]?.id }, shared(ctx));
+                await owner.client.send('secrecy.unlock', { sessionKey: deviceOf(ctx, owner).sessionKey });
+
+                const held = await escrowCipher(owner, ctx);
+                await owner.client.send(
+                    'password.add',
+                    { sealed: await held.seal(entry('quatre'), CELL) },
+                    shared(ctx)
+                );
+                const after = await owner.client.send<Listed>('password.list', {}, shared(ctx));
+                check(after.entries.length === 4, `Quatre entrées attendues, reçu ${after.entries.length}`);
+                for (const e of after.entries) {
+                    check(
+                        (await held.tryOpen(e.sealed ?? '', CELL)) !== null,
+                        'Une entrée ne s’ouvre pas sous la clé de l’espace'
+                    );
+                }
             }
         }
     ]

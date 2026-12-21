@@ -13,7 +13,7 @@ import {
     type AccountConnection
 } from './account';
 import { authKeyOf, derive, fakeAccount, proofs, type FakeAccount } from './account.fake';
-import { loadKeyring, StaleKekError, type KeyConnection } from './ring';
+import { loadKeyring, replaceIdentity, StaleKekError, type KeyConnection } from './ring';
 
 const conn = (account: FakeAccount): AccountConnection & KeyConnection =>
     account as unknown as AccountConnection & KeyConnection;
@@ -359,6 +359,15 @@ describe('le trousseau', () => {
         const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
         assert.deepEqual([ring?.current, ring?.held, ring?.uncovered, account.keys.length], [1, false, true, 1]);
     });
+
+    it('tire la clé suivante au-dessus du rang d’une clé perdue avec un mot de passe oublié', async () => {
+        const { account } = await encrypted();
+        const { keys } = await ringOf(account, account.password);
+        account.lost = account.keys.map((k) => k.kid);
+        account.keys = [];
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+        assert.deepEqual([ring?.current, [...(ring?.lost ?? [])]], [3, [1, 2]]);
+    });
 });
 
 describe('la paire de clés du compte', () => {
@@ -446,6 +455,8 @@ describe('la paire de clés du compte', () => {
         account.unlocked = false;
         const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
         assert.deepEqual([ring?.identity, ring?.uncovered, account.identity], [null, false, null]);
+        // Rien à remplacer : la paire manque, elle n'est pas illisible.
+        assert.equal(ring?.identityUnreadable, false);
     });
 
     it('relit celle qu’un autre onglet vient de tirer', async () => {
@@ -472,8 +483,40 @@ describe('la paire de clés du compte', () => {
         await enablePasswordEncryption(conn(other), other.password, false, derive, proofs);
         account.identity = { ...account.identity!, publicKey: other.identity!.publicKey };
         const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
-        assert.equal(ring?.identity, null);
+        assert.deepEqual([ring?.identity, ring?.identityUnreadable], [null, true]);
         // Rien n'est tiré à sa place : la paire en place reste celle du compte.
         assert.ok(account.sent.every(([command]) => command !== 'identity.create'));
+    });
+
+    it('se remplace par une neuve quand le mot de passe ne l’ouvre plus', async () => {
+        const { account } = await encrypted();
+        const { keys, ring: first } = await ringOf(account, account.password);
+        const other = fakeAccount(8);
+        await enablePasswordEncryption(conn(other), other.password, false, derive, proofs);
+        account.identity = { ...account.identity!, wrapped: other.identity!.wrapped };
+        const broken = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+        assert.deepEqual([broken?.identity, broken?.identityUnreadable], [null, true]);
+
+        await replaceIdentity(await cryptoProvider(), conn(account), account.userId, keys.kek);
+        const ring = await loadKeyring(await cryptoProvider(), conn(account), keys.kek);
+        assert.ok(ring?.identity);
+        assert.equal(ring.identityUnreadable, false);
+        assert.notEqual(ring.identity.fingerprint, first.identity?.fingerprint);
+        // Tirée sans le code de récupération : il est à refaire pour la couvrir.
+        assert.equal(ring.uncovered, true);
+        const pair = await ring.identity.open();
+        assert.equal(pair.privateKey.length, 32);
+    });
+
+    it('ne se remplace pas session verrouillée', async () => {
+        const { account } = await encrypted();
+        const { keys } = await ringOf(account, account.password);
+        const before = account.identity;
+        account.unlocked = false;
+        await assert.rejects(
+            replaceIdentity(await cryptoProvider(), conn(account), account.userId, keys.kek),
+            (e: unknown) => (e as { code?: unknown }).code === 'locked'
+        );
+        assert.equal(account.identity, before);
     });
 });

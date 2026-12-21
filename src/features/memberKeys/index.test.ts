@@ -17,13 +17,17 @@ import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
 import { memoryIdentityKeys } from '@/db/repos/identityKeys.fake';
 import { memoryMemberKeys } from '@/db/repos/memberKeys.fake';
 import { deviceCrypto } from '@/Services/debug/e2e/device';
+import { lostWorkspaceKids } from '@/Services/clientKeys';
+import { featureTierKeysOf } from '@/Services/clientTier';
 import Encryption from '@/Services/Encryption';
 import { releaseRenewalLease, resetRenewalLeasesForTest } from '@/Services/memberKeys';
 import { forgetSessionDek, rememberSessionDek } from '@/Services/SecureStore';
 import { FeatureError, type FeatureContext } from '../_define';
 import { registerModules } from '../_sdk/register';
 import {
+    memberKeysDisableFeature,
     memberKeysEnableFeature,
+    memberKeysForgetFeature,
     memberKeysGrantFeature,
     memberKeysMineFeature,
     memberKeysPendingFeature,
@@ -123,6 +127,7 @@ function space() {
         workspaceClientKeys: escrow.workspaceClientKeys,
         memberKeys: sealed.memberKeys,
         userIdentityKeys: identities.userIdentityKeys,
+        users: { findByIds: async (ids: number[]) => ids.map((id) => ({ id, username: `compte-${id}` })) },
         queryable: {
             query: async (_sql: string, params: unknown[]) => ({
                 rows: [{ n: counts.get(String(params[1])) ?? 0 }],
@@ -387,7 +392,8 @@ describe('memberKeys.mine', () => {
                 escrowed: 0,
                 renewalDue: null,
                 renewing: null,
-                canRenew: true
+                canRenew: true,
+                unsealing: false
             }
         ]);
 
@@ -459,6 +465,24 @@ describe('memberKeys.pending et memberKeys.grant', () => {
             later.copies
         );
         assert.equal(await openSealed(deviceCrypto, (kid) => read.get(kid) ?? null, cell), 'un secret du coffre');
+    });
+
+    it('nomment au détenteur tous ceux qui ouvrent le coffre, servis ou non, pour qu’il retienne leur clé', async () => {
+        const s = space();
+        await s.identify(OWNER, WRITER, READER, OUTSIDER);
+        await s.enable();
+        const before = await memberKeysPendingFeature.handler(s.as(OWNER), {});
+        assert.deepEqual(before.members, [
+            { userId: WRITER, publicKey: toBase64Url(s.self(WRITER).publicKey) },
+            { userId: READER, publicKey: toBase64Url(s.self(READER).publicKey) }
+        ]);
+        // Qui ne détient rien n'a personne pour qui sceller.
+        assert.deepEqual((await memberKeysPendingFeature.handler(s.as(WRITER), {})).members, []);
+
+        await s.distribute(OWNER);
+        const after = await memberKeysPendingFeature.handler(s.as(OWNER), {});
+        assert.deepEqual(after.pending, []);
+        assert.deepEqual(after.members, before.members);
     });
 
     it('ne rangent rien pour qui n’attend pas : sans droit, sans paire de clés, ou déjà servi', async () => {
@@ -820,6 +844,212 @@ describe('le renouvellement de la clé', () => {
             status.sealed?.renewed?.departed.map((d) => d.userId),
             [WRITER]
         );
+    });
+});
+
+describe('le dernier détenteur qui perd son droit', () => {
+    /** Le coffre scellé par le seul membre qui a une paire de clés, écarté ensuite. */
+    const stranded = async () => {
+        const s = space();
+        await s.identify(WRITER);
+        await s.enable(WRITER);
+        s.members.set(WRITER, 12);
+        return s;
+    };
+
+    it('garde son exemplaire, que plus personne d’autre ne tient, et le dit à qui gère l’espace', async () => {
+        const s = await stranded();
+        const status = await memberKeysStatusFeature.handler(s.as(OWNER), { feature: VAULT });
+        assert.deepEqual(
+            s.sealed.copies.map((c) => c.user_id),
+            [WRITER]
+        );
+        assert.deepEqual(status.sealed?.stranded, [{ userId: WRITER, username: `compte-${WRITER}` }]);
+        assert.deepEqual(
+            status.members.map((m) => m.standing),
+            ['blocked', 'blocked']
+        );
+        assert.deepEqual([status.canForget, status.canDisable, status.canRenew], [true, false, false]);
+        // Écarté, il ne reçoit plus rien du coffre.
+        assert.deepEqual((await memberKeysMineFeature.handler(s.as(WRITER), {})).features, []);
+        // Son départ n'est noté qu'une fois, quel que soit le nombre de lectures.
+        assert.equal(s.sealed.departures.length, 1);
+    });
+
+    it('le retrouve quand le droit lui est rendu, sans clé à renouveler', async () => {
+        const s = await stranded();
+        await memberKeysStatusFeature.handler(s.as(OWNER), { feature: VAULT });
+        s.members.set(WRITER, 10);
+
+        const status = await memberKeysStatusFeature.handler(s.as(OWNER), { feature: VAULT });
+        assert.deepEqual(status.sealed?.stranded, []);
+        assert.equal(status.sealed?.renewalDue, null);
+        assert.equal(status.canForget, false);
+        assert.deepEqual(status.members[1], { userId: WRITER, standing: 'holder' });
+        const [mine] = (await memberKeysMineFeature.handler(s.as(WRITER), {})).features;
+        assert.equal(mine.copies.length, 1);
+    });
+
+    it('ne garde rien à qui part quand un autre membre détient encore la clé', async () => {
+        const s = space();
+        await s.shared();
+        s.members.set(WRITER, 12);
+        s.members.set(READER, 12);
+        const status = await memberKeysStatusFeature.handler(s.as(OWNER), { feature: VAULT });
+        assert.deepEqual(
+            s.sealed.copies.map((c) => c.user_id),
+            [OWNER]
+        );
+        assert.deepEqual(status.sealed?.stranded, []);
+        assert.equal(status.canForget, false);
+    });
+});
+
+describe('memberKeys.forget', () => {
+    const forget = (s: ReturnType<typeof space>, userId: number, feature = VAULT) =>
+        memberKeysForgetFeature.handler(s.as(userId), { feature });
+
+    it('se refuse tant qu’un membre détient la clé, à qui n’écrit pas au coffre, et sans rien de scellé', async () => {
+        const s = space();
+        await assert.rejects(forget(s, OWNER), refused('conflict'));
+        await s.shared();
+        await assert.rejects(forget(s, OWNER), refused('conflict'));
+        await assert.rejects(forget(s, READER), refused('forbidden'));
+        await assert.rejects(forget(s, OWNER, PLAIN), refused('validation'));
+        assert.equal(s.sealed.features.length, 1);
+    });
+
+    it('abandonne la clé que plus personne ne détient : le coffre revient sous la clé de l’espace, son rang est perdu', async () => {
+        const s = space();
+        await s.identify(OWNER);
+        await s.enable();
+        // Mot de passe oublié sans code de récupération : la paire du seul détenteur est partie, ses exemplaires avec.
+        await s.sealed.memberKeys.removeCopiesOfUser(OWNER);
+        s.counts.set('S1.1.%', 4);
+        const before = await memberKeysStatusFeature.handler(s.as(OWNER), { feature: VAULT });
+        assert.deepEqual([before.canForget, before.canDisable, before.sealed?.stranded], [true, false, []]);
+
+        assert.deepEqual(await forget(s, OWNER), { lost: 4 });
+        assert.deepEqual([s.sealed.features, s.sealed.keys, s.sealed.copies], [[], [], []]);
+        assert.deepEqual(await lostWorkspaceKids(s.db, WS), [1]);
+        assert.ok(s.audits.includes('memberKeys.forget'));
+        assert.ok(s.beats.some((topics) => topics.includes(VAULT)));
+
+        const after = await memberKeysStatusFeature.handler(s.as(OWNER), { feature: VAULT });
+        assert.equal(after.sealed, null);
+        assert.equal(after.canEnable, true);
+        // Le rang de la clé abandonnée, ni celui de la clé de l'espace, ne se redonnent.
+        assert.equal(after.nextKid, 3);
+        const keys = await featureTierKeysOf(s.db, crypt, { id: WS, kind: 'shared', ownerUserId: OWNER }, VAULT);
+        assert.deepEqual([keys.current, [...keys.kids]], [2, [2]]);
+    });
+
+    it('emporte aussi l’exemplaire gardé à un membre écarté', async () => {
+        const s = space();
+        await s.identify(WRITER);
+        await s.enable(WRITER);
+        s.members.set(WRITER, 12);
+        assert.deepEqual(await forget(s, OWNER), { lost: 0 });
+        assert.deepEqual([s.sealed.copies, s.sealed.departures], [[], []]);
+    });
+});
+
+describe('memberKeys.disable', () => {
+    const disable = (s: ReturnType<typeof space>, userId: number, options?: { unlocked?: boolean }) =>
+        memberKeysDisableFeature.handler(s.as(userId, options), { feature: VAULT });
+    const scope = { id: WS, kind: 'shared' as const, ownerUserId: OWNER };
+
+    it('se refuse à un lecteur, à qui ne détient pas la clé, session verrouillée, et une seconde fois', async () => {
+        const s = space();
+        await s.identify(OWNER, WRITER, READER);
+        await s.enable();
+        await assert.rejects(disable(s, READER), refused('forbidden'));
+        await assert.rejects(disable(s, WRITER), refused('forbidden'));
+        await assert.rejects(disable(s, OWNER, { unlocked: false }), refused('locked'));
+        await disable(s, OWNER);
+        await assert.rejects(disable(s, OWNER), refused('conflict'));
+        assert.deepEqual(
+            s.audits.filter((a) => a.startsWith('memberKeys.disable')),
+            ['memberKeys.disableBegin']
+        );
+    });
+
+    it('met la clé des membres en retrait : on ne scelle plus que sous celle de l’espace', async () => {
+        const s = space();
+        await s.shared();
+        const { unsealing } = await disable(s, OWNER);
+        assert.deepEqual(
+            s.sealed.keys.map((k) => [k.kid, k.state]),
+            [[1, 'retiring']]
+        );
+
+        const keys = await featureTierKeysOf(s.db, crypt, scope, VAULT);
+        assert.equal(keys.current, 2);
+        assert.deepEqual([[...keys.kids].sort(), [...keys.held.keys()]], [[1, 2], [2]]);
+
+        // Chaque détenteur garde son exemplaire, qui ne fait plus que relire.
+        const [mine] = (await memberKeysMineFeature.handler(s.as(WRITER), {})).features;
+        assert.equal(mine.unsealing, true);
+        assert.deepEqual(
+            mine.copies.map((c) => [c.kid, c.state]),
+            [[1, 'retiring']]
+        );
+        const status = await memberKeysStatusFeature.handler(s.as(OWNER), { feature: VAULT });
+        assert.equal(status.sealed?.unsealing, unsealing);
+        assert.deepEqual([status.canDisable, status.canRenew, status.canForget], [false, true, false]);
+        assert.deepEqual(
+            status.members.map((m) => m.standing),
+            ['holder', 'holder', 'holder']
+        );
+    });
+
+    it('ne tire plus de clé : la passe sort ce qui reste sous celle des membres, puis la retire', async () => {
+        const s = space();
+        await s.shared();
+        await disable(s, OWNER);
+        s.counts.set('S1.1.%', 2);
+        // Un départ n'appelle plus de clé neuve : celle-ci s'en va.
+        s.members.set(READER, 12);
+
+        assert.equal((await memberKeysRotateBeginFeature.handler(s.as(WRITER), { feature: VAULT })).step, 'cells');
+        await assert.rejects(
+            memberKeysRotatePutFeature.handler(s.as(WRITER), {
+                feature: VAULT,
+                kid: 3,
+                copies: [{ userId: WRITER, sealed: `M1.${'A'.repeat(123)}` }]
+            }),
+            refused('conflict')
+        );
+        assert.deepEqual(await memberKeysRotateFinishFeature.handler(s.as(WRITER), { feature: VAULT }), {
+            done: false,
+            stale: 2
+        });
+        assert.equal(s.sealed.features.length, 1);
+        // Le bail rendu, un autre détenteur qui écrit s'y met.
+        assert.deepEqual(
+            (await memberKeysPendingFeature.handler(s.as(OWNER), {})).renewals.map((r) => [r.feature, r.stale]),
+            [[VAULT, 2]]
+        );
+
+        s.counts.set('S1.1.%', 0);
+        assert.equal((await memberKeysRotateBeginFeature.handler(s.as(OWNER), { feature: VAULT })).step, 'cells');
+        assert.deepEqual(await memberKeysRotateFinishFeature.handler(s.as(OWNER), { feature: VAULT }), {
+            done: true,
+            stale: 0
+        });
+        assert.deepEqual([s.sealed.features, s.sealed.keys, s.sealed.copies, s.sealed.departures], [[], [], [], []]);
+        assert.deepEqual(
+            s.sealed.spent.map((k) => [k.kid, k.lost]),
+            [[1, false]]
+        );
+        assert.deepEqual(await lostWorkspaceKids(s.db, WS), []);
+        assert.ok(s.audits.includes('memberKeys.disable'));
+
+        // Le coffre se rouvre à ceux qui en ont le droit, sous la clé que le serveur garde.
+        const status = await memberKeysStatusFeature.handler(s.as(OWNER), { feature: VAULT });
+        assert.deepEqual([status.sealed, status.nextKid], [null, 3]);
+        assert.equal((await featureTierKeysOf(s.db, crypt, scope, VAULT)).current, 2);
+        assert.deepEqual((await memberKeysMineFeature.handler(s.as(WRITER), {})).features, []);
     });
 });
 

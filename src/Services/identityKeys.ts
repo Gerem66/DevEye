@@ -1,4 +1,4 @@
-import type { AccountIdentity } from '@deveye/types';
+import type { AccountIdentity, AccountKeyPins } from '@deveye/types';
 
 import type { Database } from '@/db';
 import type { LiveTransport } from '@/live/hub';
@@ -31,6 +31,34 @@ export async function addIdentity(
         identity.recoveryWrapped ?? null
     );
     if (!added) throw staleKeys();
+}
+
+/**
+ * La paire stockée ne s'ouvre plus sur l'appareil du compte : celle qu'il vient
+ * de tirer la remplace. Ce que le compte retenait des clés des autres part avec
+ * l'ancienne, sous laquelle c'était scellé.
+ */
+export async function replaceIdentity(
+    db: Db,
+    userId: number,
+    identity: { publicKey: string; wrapped: string; recoveryWrapped?: string }
+): Promise<void> {
+    if ((await db.userIdentityKeys.get(userId)) === null) throw staleKeys();
+    await db.userIdentityKeys.remove(userId);
+    await addIdentity(db, userId, identity);
+}
+
+/** Ce que le compte retient des clés des autres, tel que son appareil l'a scellé. */
+export async function keyPins(db: Db, userId: number): Promise<AccountKeyPins> {
+    return (await db.userIdentityKeys.pins(userId)) ?? { sealed: null, revision: 0 };
+}
+
+/** La liste qu'un appareil vient de sceller. Un autre a pu écrire depuis sa lecture : il relit, fusionne et refait. */
+export async function setKeyPins(db: Db, userId: number, sealed: string, revision: number): Promise<number> {
+    if ((await db.userIdentityKeys.get(userId)) === null) throw staleKeys();
+    const next = await db.userIdentityKeys.setPins(userId, sealed, revision);
+    if (next === null) throw staleKeys();
+    return next;
 }
 
 /** Le mot de passe change : la paire, si le compte en a une, arrive sous la clé du nouveau. */

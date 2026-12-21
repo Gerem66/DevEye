@@ -44,6 +44,8 @@ export const CORE_EXPORT_TABLES: Readonly<Record<string, 'host' | { skip: string
     workspace_feature_keys: { skip: 'Les clés de chiffrement ne sortent jamais.' },
     workspace_member_keys: { skip: 'Les clés de chiffrement ne sortent jamais.' },
     workspace_key_departures: { skip: 'Le suivi d’une clé de chiffrement n’a de sens que sur ce serveur.' },
+    workspace_spent_keys: { skip: 'Le suivi d’une clé de chiffrement n’a de sens que sur ce serveur.' },
+    user_identity_pins: { skip: 'Ce qu’un compte retient des clés des autres ne s’ouvre que sur ses appareils.' },
     quota_pauses: { skip: 'L’état des pauses de l’offre appartient au service.' },
     quota_rechecks: { skip: 'L’état des pauses de l’offre appartient au service.' },
     pending_signups: { skip: 'Une inscription en attente n’est pas encore un compte.' },

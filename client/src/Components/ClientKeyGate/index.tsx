@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import type { FeatureManifest } from '@deveye/types/sdk';
 
 import Button from '@/Components/Button';
+import { FeatureSettingsButton } from '@/Components/FeatureSettings';
 import Term from '@/Components/Term';
 import { useKeyLook } from '@/keys/useClientKey';
 import { requestOpenView } from '@/stores/viewRequest';
@@ -64,17 +65,34 @@ export default function ClientKeyGate({ manifest, what, children }: Props) {
         );
     }
 
+    if (status.reason === 'unsupported') {
+        return (
+            <div className={styles.gate} role='status'>
+                <span className={`icon icon-lock ${styles.icon}`} aria-hidden='true' />
+                <h2 className={styles.title}>Navigateur non pris en charge</h2>
+                <p>Ce navigateur ne sait pas ouvrir la clé de {what}. Essayez avec un navigateur récent.</p>
+            </div>
+        );
+    }
+
     return (
         <div className={styles.gate} role='status'>
             <span className={`icon icon-lock ${styles.icon}`} aria-hidden='true' />
-            <h2 className={styles.title}>
-                {status.reason === 'unsupported' ? 'Navigateur non pris en charge' : 'Clé introuvable'}
-            </h2>
+            <h2 className={styles.title}>Clé introuvable</h2>
             <p>
-                {status.reason === 'unsupported'
-                    ? `Ce navigateur ne sait pas ouvrir la clé de ${what}. Essayez avec un navigateur récent.`
-                    : `La clé de ${what} ne s’ouvre plus depuis votre compte. Si aucun autre membre ne la détient, son contenu est perdu.`}
+                La clé de {what} ne s’ouvre plus depuis votre compte. Si aucun autre membre ne la détient, son contenu
+                est perdu.
             </p>
+            <p>
+                Dans les réglages, onglet Chiffrement, un membre qui gère l’espace peut alors abandonner cette clé :{' '}
+                {what} redevient utilisable, sans ce qu’il contenait.
+            </p>
+            {/* Derrière la porte, le bouton de la vue est hors d'atteinte. */}
+            <FeatureSettingsButton
+                scope={{ kind: 'feature', feature: manifest.id }}
+                initialSection='memberKeys'
+                label='Ouvrir les réglages'
+            />
         </div>
     );
 }

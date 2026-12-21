@@ -7,12 +7,15 @@ import Avatar from '@/Components/Avatar/Avatar';
 import Button from '@/Components/Button';
 import { ConfirmDialog, type ConfirmRequest } from '@/Components/ConfirmDialog';
 import ErrorNote, { type ErrorNoteInput } from '@/Components/ErrorNote';
+import MemberKeyTrust from '@/Components/MemberKeyTrust';
+import { useMemberKeys } from '@/Components/MemberKeyTrust/memberKeys';
 import { StatusBadge } from '@/Components/StatusBadge';
 import Term from '@/Components/Term';
 import { cryptoProvider } from '@/crypto/provider';
 import { keyAgent } from '@/keys/agent';
 import { clientCiphers } from '@/keys/ciphers';
-import { enableMemberKeys } from '@/keys/memberKeys';
+import { disableMemberKeys, enableMemberKeys, forgetMemberKeys } from '@/keys/memberKeys';
+import type { KeyBook } from '@/keys/pins';
 import { moduleManifest } from '@/sdk/registry';
 import { useCurrentUser } from '@/stores/currentUser';
 import { invalidate, invalidateTopic } from '@/stores/invalidation';
@@ -51,30 +54,57 @@ const GROUPS: readonly { standing: Standing; title: string; hint: string }[] = [
     }
 ];
 
-type Slot = { workspaceId: number; feature: string; kid: number };
+type Place = { workspaceId: number; feature: string };
+type Slot = Place & { kid: number };
+
+function connection() {
+    const conn = ws.connectionFor(getActiveInstanceId());
+    if (!conn) throw new Error('Cette instance est déconnectée.');
+    return conn;
+}
 
 /** Tire la clé de la fonctionnalité dans cet onglet et la pose, scellée pour ce compte. Demande le mot de passe au besoin. */
 async function activateHere(slot: Slot): Promise<void> {
-    const conn = ws.connectionFor(getActiveInstanceId());
-    if (!conn) throw new Error('Cette instance est déconnectée.');
+    const conn = connection();
     const ring = await keyAgent.keyring();
     const provider = await cryptoProvider();
     await withSecrecy(() => enableMemberKeys(provider, conn, ring, slot));
 }
 
+/** Demande le retour sous la clé de l'espace. Le mot de passe d'abord : c'est ce navigateur qui déplacera le contenu. */
+async function disableHere(place: Place): Promise<void> {
+    const conn = connection();
+    await keyAgent.keyring();
+    await withSecrecy(() => disableMemberKeys(conn, place));
+}
+
+const forgetHere = (place: Place): Promise<number> => forgetMemberKeys(connection(), place);
+
 interface Props {
     scope: SettingsScope;
     activate?: (slot: Slot) => Promise<void>;
+    disable?: (place: Place) => Promise<void>;
+    forget?: (place: Place) => Promise<number>;
     /** Ce que le module conseille après un renouvellement ; par défaut, ce que dit son manifest. */
     renewalAdvice?: string;
+    /** Ce que le compte retient des clés des autres membres ; par défaut, celui de l'onglet. */
+    book?: Pick<KeyBook, 'pins' | 'confirm' | 'subscribe'>;
 }
 
 /**
  * L'onglet Chiffrement d'une fonctionnalité qui peut être chiffrée de bout en
  * bout dans un espace partagé (`manifest.clientTier.memberKeys`) : où elle en
- * est, qui en détient la clé, et le geste qui l'active. Rendu par la coquille.
+ * est, qui en détient la clé, et les gestes qui l'activent, la retirent, ou
+ * l'abandonnent quand plus personne ne la détient. Rendu par la coquille.
  */
-export default function MemberKeysSection({ scope, activate = activateHere, renewalAdvice }: Props) {
+export default function MemberKeysSection({
+    scope,
+    activate = activateHere,
+    disable = disableHere,
+    forget = forgetHere,
+    renewalAdvice,
+    book
+}: Props) {
     const feature = scope.feature;
     const label = featureDescriptor(feature).label;
     const workspace = useActiveWorkspace();
@@ -85,6 +115,7 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
         'L’état du chiffrement n’a pas pu être lu.',
         [feature, workspace?.id]
     );
+    const memberKeys = useMemberKeys(workspace?.id ?? null);
     const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<ErrorNoteInput | null>(null);
@@ -93,15 +124,61 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
     const nameOf = (id: number | null): string =>
         id === null ? 'un compte supprimé' : id === me ? 'vous' : (userOf(id)?.username ?? 'un ancien membre');
 
-    /** Ce navigateur prend le bail : il tire la clé suivante, la scelle pour les membres et rescelle ce qui existe. */
-    const renew = async (): Promise<void> => {
+    /**
+     * Ce navigateur prend le bail : il tire la clé suivante, la scelle pour les
+     * membres et rescelle ce qui existe. En retrait, il ramène ce qui reste
+     * sous la clé de l'espace.
+     */
+    const renew = async (failure = 'La clé n’a pas pu être renouvelée.'): Promise<void> => {
         setBusy(true);
         setError(null);
         try {
             await clientCiphers.reread();
             await clientCiphers.cipher(feature, 'workspace');
         } catch (e) {
-            if (!(e instanceof UnlockCancelledError)) setError(errorNote(e, 'La clé n’a pas pu être renouvelée.'));
+            if (!(e instanceof UnlockCancelledError)) setError(errorNote(e, failure));
+        } finally {
+            invalidate('memberKeys.status');
+            setBusy(false);
+        }
+    };
+
+    /** Les vues ouvertes de la fonctionnalité, et ce que l'onglet tenait de ses clés, ne valent plus. */
+    const keysChanged = (): void => {
+        invalidate('memberKeys.mine', 'memberKeys.status');
+        invalidateTopic(feature as LiveTopic);
+    };
+
+    const remove = async (): Promise<void> => {
+        if (!workspace) return;
+        setBusy(true);
+        setError(null);
+        try {
+            await disable({ workspaceId: workspace.id, feature });
+            keysChanged();
+            // Ce qui est sous la clé des membres repasse sous celle de l'espace, dans ce navigateur.
+            await clientCiphers.reread();
+            await clientCiphers.cipher(feature, 'workspace');
+        } catch (e) {
+            if (!(e instanceof UnlockCancelledError)) {
+                setError(errorNote(e, 'Le chiffrement de bout en bout n’a pas pu être retiré.'));
+            }
+        } finally {
+            invalidate('memberKeys.status');
+            setBusy(false);
+        }
+    };
+
+    const abandon = async (): Promise<void> => {
+        if (!workspace) return;
+        setBusy(true);
+        setError(null);
+        try {
+            await forget({ workspaceId: workspace.id, feature });
+            keysChanged();
+            await clientCiphers.reread();
+        } catch (e) {
+            setError(errorNote(e, 'La clé n’a pas pu être abandonnée.'));
         } finally {
             invalidate('memberKeys.status');
             setBusy(false);
@@ -142,12 +219,54 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
                         Vous serez d’abord le seul à en détenir la clé. Si vous perdez votre mot de passe et votre code
                         de récupération, son contenu sera perdu pour tout le monde.
                     </p>
-                    <p>Ce chiffrement ne se retire pas une fois activé.</p>
+                    <p>
+                        Vous pourrez le retirer plus tard : son contenu repassera alors sous la clé que le serveur
+                        garde.
+                    </p>
                 </>
             ),
             confirmLabel: 'Chiffrer de bout en bout',
             tone: 'primary',
             onConfirm: () => void enable(status)
+        });
+
+    const askRemove = (): void =>
+        setConfirm({
+            title: `Retirer le chiffrement de bout en bout de ${label} ?`,
+            description: (
+                <>
+                    <p>
+                        Le contenu de {label} repassera sous la clé que le serveur garde pour cet espace : le serveur
+                        pourra de nouveau le lire, et tous les membres qui y ont accès pourront l’ouvrir, y compris ceux
+                        dont le compte n’est pas chiffré par mot de passe.
+                    </p>
+                    <p>
+                        Le déplacement se fait dans votre navigateur. S’il s’interrompt, celui d’un autre membre qui
+                        détient la clé et peut écrire le reprend.
+                    </p>
+                </>
+            ),
+            confirmLabel: 'Retirer le chiffrement',
+            onConfirm: () => void remove()
+        });
+
+    const askAbandon = (stranded: readonly string[]): void =>
+        setConfirm({
+            title: `Abandonner la clé de ${label} ?`,
+            description: (
+                <>
+                    <p>
+                        Ce que {label} contient aujourd’hui dans cet espace ne pourra plus jamais être ouvert
+                        {stranded.length > 0 ? `, même si l’accès est rendu à ${listed.format(stranded)}` : ''}.
+                    </p>
+                    <p>
+                        {label} reviendra sous la clé que le serveur garde pour l’espace, et les éléments devenus
+                        illisibles pourront être retirés. Ce geste ne se défait pas.
+                    </p>
+                </>
+            ),
+            confirmLabel: 'Abandonner la clé',
+            onConfirm: () => void abandon()
         });
 
     if (!data) {
@@ -161,7 +280,10 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
     const { sealed, members } = data;
     const holders = members.filter((m) => m.standing === 'holder');
     const mine = members.find((m) => m.userId === me)?.standing;
-    const due = sealed?.renewalDue != null;
+    const unsealing = sealed?.unsealing != null;
+    const orphaned = sealed != null && holders.length === 0;
+    const stranded = (sealed?.stranded ?? []).map((s) => s.username ?? 'un ancien membre');
+    const due = sealed?.renewalDue != null && !unsealing && !orphaned;
     const atWork = !sealed?.renewing
         ? null
         : busy
@@ -183,8 +305,28 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
                 <div className={styles.stateText}>
                     <span className={styles.stateTitle}>
                         Chiffrement de bout en bout
-                        <StatusBadge tone={sealed ? (due || sealed.stale > 0 ? 'warning' : 'success') : 'neutral'}>
-                            {sealed ? (due ? 'À renouveler' : sealed.stale > 0 ? 'En cours' : 'Activé') : 'Désactivé'}
+                        <StatusBadge
+                            tone={
+                                !sealed
+                                    ? 'neutral'
+                                    : orphaned
+                                      ? 'danger'
+                                      : unsealing || due || sealed.stale > 0
+                                        ? 'warning'
+                                        : 'success'
+                            }
+                        >
+                            {!sealed
+                                ? 'Désactivé'
+                                : orphaned
+                                  ? 'Clé perdue'
+                                  : unsealing
+                                    ? 'Retrait en cours'
+                                    : due
+                                      ? 'À renouveler'
+                                      : sealed.stale > 0
+                                        ? 'En cours'
+                                        : 'Activé'}
                         </StatusBadge>
                     </span>
                     <span className={shell.fieldHint}>
@@ -205,7 +347,61 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
             </div>
             <ErrorNote note={error} />
 
-            {sealed && sealed.stale > 0 && (
+            {sealed && orphaned && (
+                <div className={styles.state} role='alert'>
+                    <div className={styles.stateText}>
+                        <span className={styles.stateTitle}>Plus aucun membre ne détient la clé</span>
+                        <span className={shell.warning}>
+                            {stranded.length > 0
+                                ? `${listed.format(stranded)} ${stranded.length > 1 ? 'la détiennent' : 'la détient'} encore, sans plus avoir accès à ${label}. Rendez-${stranded.length > 1 ? 'leur' : 'lui'} cet accès pour rouvrir son contenu.`
+                                : `Ceux qui la détenaient ont perdu leur mot de passe et leur code de récupération, ou n’ont plus de compte. Ce que ${label} contient dans cet espace ne peut plus être ouvert.`}
+                        </span>
+                        <span className={shell.fieldHint}>
+                            {data.canForget
+                                ? `Abandonner la clé rend ${label} utilisable de nouveau, sous la clé que le serveur garde. Son contenu actuel est perdu.`
+                                : `Abandonner la clé demande de gérer l’espace et de pouvoir écrire dans ${label}.`}
+                        </span>
+                    </div>
+                    {data.canForget && (
+                        <Button variant='danger' onClick={() => askAbandon(stranded)} disabled={busy}>
+                            Abandonner la clé
+                        </Button>
+                    )}
+                </div>
+            )}
+
+            {sealed && unsealing && !orphaned && (
+                <div className={styles.state} role='status'>
+                    <div className={styles.stateText}>
+                        <span className={styles.stateTitle}>Retrait du chiffrement de bout en bout</span>
+                        <span className={shell.warning}>
+                            Depuis le {day(sealed.unsealing ?? 0)}, {label} repasse sous la clé que le serveur garde.{' '}
+                            {sealed.stale > 1
+                                ? `${sealed.stale} éléments attendent encore.`
+                                : sealed.stale === 1
+                                  ? 'Un élément attend encore.'
+                                  : 'Il ne reste qu’à retirer la clé des membres.'}{' '}
+                            D’ici là, seuls les membres qui détiennent la clé ouvrent {label}.
+                        </span>
+                        <span className={shell.fieldHint}>
+                            {atWork ??
+                                (data.canRenew
+                                    ? 'Votre navigateur termine dès qu’il a votre mot de passe.'
+                                    : `Cela se fait dans le navigateur d’un membre qui détient la clé et peut écrire dans ${label}.`)}
+                        </span>
+                    </div>
+                    {data.canRenew && !sealed.renewing && (
+                        <Button
+                            onClick={() => void renew('Le chiffrement de bout en bout n’a pas pu être retiré.')}
+                            disabled={busy}
+                        >
+                            Terminer le retrait
+                        </Button>
+                    )}
+                </div>
+            )}
+
+            {sealed && sealed.stale > 0 && !unsealing && !orphaned && (
                 <p className={shell.sectionHint} role='status'>
                     {sealed.stale > 1 ? `${sealed.stale} éléments attendent` : 'Un élément attend'} encore de passer
                     sous {sealed.escrowed > 0 ? 'la clé des membres' : 'la nouvelle clé'}
@@ -220,7 +416,7 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
                 </p>
             )}
 
-            {sealed && sealed.renewalDue != null && (
+            {sealed && sealed.renewalDue != null && due && (
                 <div className={styles.state} role='status'>
                     <div className={styles.stateText}>
                         <span className={styles.stateTitle}>Clé à renouveler</span>
@@ -246,7 +442,7 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
                 </div>
             )}
 
-            {sealed?.renewed && (
+            {sealed?.renewed && !unsealing && !orphaned && (
                 <p className={shell.sectionHint} role='status'>
                     Clé renouvelée le {day(sealed.renewed.at)}.{' '}
                     {startsWithVowel(goneNames(sealed.renewed.departed)) ? 'Ce qu’' : 'Ce que '}
@@ -256,7 +452,7 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
                 </p>
             )}
 
-            {sealed && holders.length === 1 && (
+            {sealed && holders.length === 1 && !unsealing && (
                 <p className={shell.warning} role='status'>
                     {holders[0].userId === me
                         ? 'Vous êtes le seul membre à détenir la clé. Si vous perdez votre mot de passe et votre code de récupération, son contenu sera perdu pour tout le monde.'
@@ -273,19 +469,52 @@ export default function MemberKeysSection({ scope, activate = activateHere, rene
                             <span className={shell.sectionLabel}>
                                 {title} ({group.length})
                             </span>
-                            {hint && <span className={shell.fieldHint}>{hint}</span>}
+                            {hint && !orphaned && <span className={shell.fieldHint}>{hint}</span>}
                             <ul className={styles.members}>
-                                {group.map((m) => (
-                                    <li key={m.userId} className={styles.member}>
-                                        <Avatar user={userOf(m.userId)} size={24} />
-                                        <span>{userOf(m.userId)?.username ?? 'Ancien membre'}</span>
-                                        {m.userId === me && <span className={styles.you}>vous</span>}
-                                    </li>
-                                ))}
+                                {group.map((m) => {
+                                    const username = userOf(m.userId)?.username ?? 'Ancien membre';
+                                    const memberKey = memberKeys.get(m.userId);
+                                    return (
+                                        <li key={m.userId} className={styles.member}>
+                                            <Avatar user={userOf(m.userId)} size={24} />
+                                            <div className={styles.memberText}>
+                                                <span className={styles.memberName}>
+                                                    {username}
+                                                    {m.userId === me && <span className={styles.you}>vous</span>}
+                                                </span>
+                                                {/* Une clé changée ne reçoit rien de ce compte avant qu'il l'ait confirmée. */}
+                                                {memberKey && m.userId !== me && standing === 'waiting' && (
+                                                    <MemberKeyTrust
+                                                        quiet
+                                                        userId={m.userId}
+                                                        username={username}
+                                                        memberKey={memberKey}
+                                                        book={book}
+                                                    />
+                                                )}
+                                            </div>
+                                        </li>
+                                    );
+                                })}
                             </ul>
                         </div>
                     );
                 })}
+
+            {sealed && data.canDisable && !orphaned && (
+                <div className={styles.state}>
+                    <div className={styles.stateText}>
+                        <span className={styles.stateTitle}>Retirer ce chiffrement</span>
+                        <span className={shell.fieldHint}>
+                            {label} repasse sous la clé que le serveur garde pour l’espace : tous les membres qui y ont
+                            accès l’ouvrent de nouveau, et le serveur peut le lire.
+                        </span>
+                    </div>
+                    <Button variant='secondary' onClick={askRemove} disabled={busy}>
+                        Retirer le chiffrement
+                    </Button>
+                </div>
+            )}
 
             <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} busy={busy} />
         </div>

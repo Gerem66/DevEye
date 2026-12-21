@@ -1,6 +1,8 @@
 import {
     maybeFeatureDescriptor,
+    memberKeysDisable,
     memberKeysEnable,
+    memberKeysForget,
     memberKeysGrant,
     memberKeysMine,
     memberKeysPending,
@@ -12,6 +14,7 @@ import {
     memberKeysStatus,
     type FeatureId,
     type LiveTopic,
+    type MemberIdentity,
     type MemberKeyLease,
     type SealedFeature
 } from '@deveye/types';
@@ -43,7 +46,9 @@ import {
     retiringOf,
     sealable,
     standings,
+    strandedOf,
     takeRenewalLease,
+    unsealingOf,
     waitingFor,
     type SealedFeatureState
 } from '@/Services/memberKeys';
@@ -54,8 +59,8 @@ import { assertShared } from '../workspace/members';
 
 /**
  * Les clés des fonctionnalités d'un espace partagé passées de bout en bout :
- * ce que le navigateur d'un membre tire, scelle pour les autres, leur transmet
- * et renouvelle, et que le serveur ne fait que ranger. Voir
+ * ce que le navigateur d'un membre tire, scelle pour les autres, leur transmet,
+ * renouvelle et retire, et que le serveur ne fait que ranger. Voir
  * `Services/memberKeys.ts` pour ce qu'un départ ou un changement de rôle en
  * fait.
  */
@@ -169,7 +174,8 @@ export const memberKeysMineFeature: FeatureDefinition<
                 ...(await staleOf(ctx.db, ctx.crypt, ctx.workspace, state.row.feature)),
                 renewalDue: renewalDueOf(state),
                 renewing: leaseNow(ctx.workspaceId, state.row.feature),
-                canRenew: holders.includes(ctx.userId) && ctx.canFeature(state.row.feature as FeatureId, 'write')
+                canRenew: holders.includes(ctx.userId) && ctx.canFeature(state.row.feature as FeatureId, 'write'),
+                unsealing: unsealingOf(state)
             });
         }
         return { userId: ctx.userId, identity, features };
@@ -192,6 +198,10 @@ export const memberKeysStatusFeature: FeatureDefinition<
             new Set<number>();
         const identities = await eligible(ctx.db, ctx.workspaceId);
         const renewedAt = state?.renewed[0]?.renewed_at ?? null;
+        const holders = state ? holdersOf(state) : [];
+        const stranded = state && holders.length === 0 ? strandedOf(state) : [];
+        const names = new Map((await ctx.db.users.findByIds(stranded)).map((user) => [user.id, user.username]));
+        const manages = ctx.can('workspace.manage') && ctx.canFeature(input.feature, 'write');
         return {
             sealed: state
                 ? {
@@ -202,17 +212,16 @@ export const memberKeysStatusFeature: FeatureDefinition<
                       departed: state.departed.map(departureOf),
                       renewed: renewedAt === null ? null : { at: renewedAt, departed: state.renewed.map(departureOf) },
                       renewing: leaseNow(ctx.workspaceId, input.feature),
-                      ...(await staleOf(ctx.db, ctx.crypt, ctx.workspace, input.feature))
+                      ...(await staleOf(ctx.db, ctx.crypt, ctx.workspace, input.feature)),
+                      unsealing: state.row.unsealing_at,
+                      stranded: stranded.map((userId) => ({ userId, username: names.get(userId) ?? null }))
                   }
                 : null,
             members: standings(rights, identities, state),
-            canEnable:
-                !state &&
-                ctx.can('workspace.manage') &&
-                ctx.canFeature(input.feature, 'write') &&
-                identities.has(ctx.userId),
-            canRenew:
-                state !== undefined && holdersOf(state).includes(ctx.userId) && ctx.canFeature(input.feature, 'write'),
+            canEnable: !state && manages && identities.has(ctx.userId),
+            canRenew: holders.includes(ctx.userId) && ctx.canFeature(input.feature, 'write'),
+            canDisable: state !== undefined && !unsealingOf(state) && manages && holders.includes(ctx.userId),
+            canForget: state !== undefined && manages && holders.length === 0,
             nextKid: await nextWorkspaceKid(ctx.db, ctx.workspaceId)
         };
     }
@@ -275,6 +284,7 @@ export const memberKeysPendingFeature: FeatureDefinition<
     handler: async (ctx) => {
         const pending = [];
         const renewals = [];
+        const members = new Map<number, MemberIdentity>();
         for (const workspaceId of await ctx.db.memberKeys.workspacesHeldBy(ctx.userId)) {
             const workspace = await ctx.db.workspaces.findById(workspaceId);
             if (!workspace) continue;
@@ -283,7 +293,11 @@ export const memberKeysPendingFeature: FeatureDefinition<
             for (const state of await reconcile(ctx.db, workspaceId)) {
                 const feature = state.row.feature;
                 const copy = state.copies.find((c) => c.key_id === state.current.id && c.user_id === ctx.userId);
-                if (!copy) continue;
+                if (!copy || !state.entitled.has(ctx.userId)) continue;
+                for (const userId of state.entitled) {
+                    const publicKey = identities.get(userId);
+                    if (userId !== ctx.userId && publicKey !== undefined) members.set(userId, { userId, publicKey });
+                }
                 const waiting = waitingFor(state, identities);
                 if (waiting.length > 0) {
                     pending.push({
@@ -296,7 +310,7 @@ export const memberKeysPendingFeature: FeatureDefinition<
                 }
                 if (!state.writers.has(ctx.userId)) continue;
                 const { stale } = await staleOf(ctx.db, ctx.crypt, scope, feature);
-                if (state.departed.length > 0 || retiringOf(state).length > 0 || stale > 0) {
+                if (unsealingOf(state) || state.departed.length > 0 || retiringOf(state).length > 0 || stale > 0) {
                     renewals.push({
                         workspaceId,
                         feature,
@@ -307,7 +321,12 @@ export const memberKeysPendingFeature: FeatureDefinition<
                 }
             }
         }
-        return { userId: ctx.userId, pending, renewals };
+        return {
+            userId: ctx.userId,
+            pending,
+            renewals,
+            members: [...members.values()].sort((a, b) => a.userId - b.userId)
+        };
     }
 });
 
@@ -364,8 +383,10 @@ export const memberKeysRotateBeginFeature: FeatureDefinition<
         const state = await heldBy(ctx, input.feature);
         const held = renewalLease(ctx.workspaceId, input.feature);
         if (held && held.sessionId !== ctx.sessionId) return { step: 'busy' as const, lease: leaseOf(held) };
-        const due = state.departed.length > 0;
-        if (!due && retiringOf(state).length === 0) {
+        // Une clé qui s'en va ne se renouvelle pas : il ne reste qu'à en sortir ce qu'elle scelle.
+        const unsealing = unsealingOf(state);
+        const due = !unsealing && state.departed.length > 0;
+        if (!due && !unsealing && retiringOf(state).length === 0) {
             const { stale } = await staleOf(ctx.db, ctx.crypt, ctx.workspace, input.feature);
             if (stale === 0) {
                 releaseRenewalLease(ctx.workspaceId, input.feature, ctx.sessionId);
@@ -401,6 +422,7 @@ export const memberKeysRotatePutFeature: FeatureDefinition<
         assertSealable(ctx, input.feature);
         assertUnlocked(ctx);
         const state = await heldBy(ctx, input.feature);
+        if (unsealingOf(state)) throw staleKeys();
         assertLease(ctx, input.feature);
         const identity = await ctx.db.userIdentityKeys.get(ctx.userId);
         if (!identity) throw staleKeys();
@@ -453,6 +475,7 @@ export const memberKeysRotateFinishFeature: FeatureDefinition<
         assertSealable(ctx, input.feature);
         const state = await heldBy(ctx, input.feature);
         assertLease(ctx, input.feature);
+        if (unsealingOf(state)) return unsealed(ctx, input.feature, state);
         const retiring = retiringOf(state);
         const emptied: number[] = [];
         for (const key of retiring) {
@@ -470,6 +493,98 @@ export const memberKeysRotateFinishFeature: FeatureDefinition<
             });
         }
         return { done: stale === 0 && emptied.length === retiring.length, stale };
+    }
+});
+
+/**
+ * La fin d'un retour sous la clé de l'espace : quand plus rien n'est sous une
+ * clé des membres, ces clés partent, et la fonctionnalité se rouvre à tous
+ * ceux qui en ont le droit.
+ */
+async function unsealed(
+    ctx: FeatureContext,
+    feature: FeatureId,
+    state: SealedFeatureState
+): Promise<{ done: boolean; stale: number }> {
+    let left = 0;
+    for (const key of state.keys) {
+        left += await remainingUnder(ctx.db.queryable, cellsOf(feature), ctx.workspaceId, key.kid);
+    }
+    if (left === 0) await ctx.db.memberKeys.unseal(ctx.workspaceId, feature, false);
+    releaseRenewalLease(ctx.workspaceId, feature, ctx.sessionId);
+    const { stale } = await staleOf(ctx.db, ctx.crypt, ctx.workspace, feature);
+    if (left > 0) return { done: false, stale };
+    // Ceux qui attendaient la clé n'ont plus rien à attendre.
+    ctx.live?.changed(ctx.workspaceId, ['workspace', feature as LiveTopic], ctx.userId);
+    ctx.audit({
+        action: 'memberKeys.disable',
+        level: 'warning',
+        description: `Chiffrement de bout en bout retiré : « ${labelOf(feature)} »`,
+        metadata: { feature }
+    });
+    return { done: stale === 0, stale };
+}
+
+export const memberKeysDisableFeature: FeatureDefinition<
+    typeof memberKeysDisable.command,
+    typeof memberKeysDisable.input,
+    typeof memberKeysDisable.output
+> = defineFeature({
+    ...memberKeysDisable,
+    mutates: true,
+    access: { capabilities: ['workspace.manage'] },
+    handler: async (ctx, input) => {
+        ctx.assertFeature(input.feature, 'write');
+        assertSealable(ctx, input.feature);
+        assertUnlocked(ctx);
+        await heldBy(ctx, input.feature);
+        const at = Math.floor(Date.now() / 1000);
+        if (!(await ctx.db.memberKeys.beginUnsealing(ctx.workspaceId, input.feature, at))) {
+            throw new FeatureError('conflict', 'Le retrait de ce chiffrement est déjà en cours');
+        }
+        // Un renouvellement en route n'a plus lieu d'être : son appareil l'apprend au prochain pas.
+        releaseRenewalLease(ctx.workspaceId, input.feature);
+        ctx.live?.changed(ctx.workspaceId, ['workspace', input.feature as LiveTopic], ctx.userId);
+        ctx.audit({
+            action: 'memberKeys.disableBegin',
+            level: 'warning',
+            description: `Retrait du chiffrement de bout en bout demandé : « ${labelOf(input.feature)} »`,
+            metadata: { feature: input.feature }
+        });
+        return { unsealing: at };
+    }
+});
+
+export const memberKeysForgetFeature: FeatureDefinition<
+    typeof memberKeysForget.command,
+    typeof memberKeysForget.input,
+    typeof memberKeysForget.output
+> = defineFeature({
+    ...memberKeysForget,
+    mutates: true,
+    access: { capabilities: ['workspace.manage'] },
+    handler: async (ctx, input) => {
+        ctx.assertFeature(input.feature, 'write');
+        assertSealable(ctx, input.feature);
+        const state = (await reconcile(ctx.db, ctx.workspaceId)).find((s) => s.row.feature === input.feature);
+        if (!state) throw staleKeys();
+        if (holdersOf(state).length > 0) {
+            throw new FeatureError('conflict', 'Un membre détient encore la clé de cette fonctionnalité');
+        }
+        let lost = 0;
+        for (const key of state.keys) {
+            lost += await remainingUnder(ctx.db.queryable, cellsOf(input.feature), ctx.workspaceId, key.kid);
+        }
+        await ctx.db.memberKeys.unseal(ctx.workspaceId, input.feature, true);
+        releaseRenewalLease(ctx.workspaceId, input.feature);
+        ctx.live?.changed(ctx.workspaceId, ['workspace', input.feature as LiveTopic], ctx.userId);
+        ctx.audit({
+            action: 'memberKeys.forget',
+            level: 'warning',
+            description: `Clé de « ${labelOf(input.feature)} » abandonnée : plus aucun membre ne la détenait`,
+            metadata: { feature: input.feature, lost }
+        });
+        return { lost };
     }
 });
 
@@ -545,6 +660,8 @@ export const memberKeysFeatures: FeatureDefinition<string, any, any>[] = [
     memberKeysMineFeature,
     memberKeysStatusFeature,
     memberKeysEnableFeature,
+    memberKeysDisableFeature,
+    memberKeysForgetFeature,
     memberKeysPendingFeature,
     memberKeysGrantFeature,
     memberKeysRotateBeginFeature,

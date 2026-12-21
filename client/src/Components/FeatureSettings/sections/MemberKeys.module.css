@@ -42,7 +42,7 @@
 
 .member {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--space-sm);
     padding: var(--space-sm) var(--space-md);
     border-bottom: 1px solid var(--glass-border);
@@ -52,6 +52,21 @@
 
 .member:last-child {
     border-bottom: none;
+}
+
+.memberText {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    min-width: 0;
+}
+
+/* À la hauteur de l'avatar, pour que le nom reste centré sur lui quand un avis s'ajoute dessous. */
+.memberName {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    min-height: 24px;
 }
 
 .you {

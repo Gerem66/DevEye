@@ -17,6 +17,13 @@ export interface UserIdentityKeysRepo {
     remove(userId: number): Promise<void>;
     /** Les clés publiques des membres d'un espace qui en ont une. */
     publicKeysOfMembers(workspaceId: number): Promise<{ user_id: number; public_key: string }[]>;
+    /** Ce que le compte retient des clés des autres, illisible ici ; `null` tant qu'aucun appareil ne l'a posé. */
+    pins(userId: number): Promise<{ sealed: string; revision: number } | null>;
+    /**
+     * Pose la liste si `revision` est encore celle que l'appareil a lue (0 :
+     * aucune). Rend la révision nouvelle, `null` quand un autre a écrit depuis.
+     */
+    setPins(userId: number, sealed: string, revision: number): Promise<number | null>;
 }
 
 export function userIdentityKeysRepo(pool: Queryable): UserIdentityKeysRepo {
@@ -58,6 +65,26 @@ export function userIdentityKeysRepo(pool: Queryable): UserIdentityKeysRepo {
                 [workspaceId]
             );
             return r.rows;
+        },
+        async pins(userId) {
+            const r = await pool.query<{ sealed: string; revision: number }>(
+                'SELECT sealed, revision FROM user_identity_pins WHERE user_id = ?',
+                [userId]
+            );
+            return r.rows[0] ?? null;
+        },
+        async setPins(userId, sealed, revision) {
+            const r =
+                revision === 0
+                    ? await pool.query(
+                          'INSERT IGNORE INTO user_identity_pins (user_id, sealed, revision) VALUES (?, ?, 1)',
+                          [userId, sealed]
+                      )
+                    : await pool.query(
+                          'UPDATE user_identity_pins SET sealed = ?, revision = revision + 1 WHERE user_id = ? AND revision = ?',
+                          [sealed, userId, revision]
+                      );
+            return r.rowCount === 1 ? revision + 1 : null;
         }
     };
 }

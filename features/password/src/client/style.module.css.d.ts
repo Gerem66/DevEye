@@ -26,6 +26,7 @@ declare const styles: {
     readonly headerText: string;
     readonly icon: string;
     readonly loadingCard: string;
+    readonly lost: string;
     readonly passwordField: string;
     readonly popupActions: string;
     readonly popupActionsLeft: string;

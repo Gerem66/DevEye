@@ -10,7 +10,13 @@ import {
 } from '@deveye/types';
 
 import { NameBook, safeSegment } from '@/Services/accountExport/names';
-import { addWrappedClientKey, listClientKeys, listWorkspaceClientKeys } from '@/Services/clientKeys';
+import {
+    addWrappedClientKey,
+    listClientKeys,
+    listWorkspaceClientKeys,
+    lostClientKids,
+    lostWorkspaceKids
+} from '@/Services/clientKeys';
 import {
     issueResealTicket,
     pendingCells,
@@ -42,7 +48,11 @@ export const clientKeysMineFeature: FeatureDefinition<
 > = defineFeature({
     ...clientKeysMine,
     access: { scope: 'account' },
-    handler: async (ctx) => ({ userId: ctx.userId, keys: await mine(ctx) })
+    handler: async (ctx) => ({
+        userId: ctx.userId,
+        keys: await mine(ctx),
+        lost: await lostClientKids(ctx.db, ctx.userId)
+    })
 });
 
 export const clientKeysCreateFeature: FeatureDefinition<
@@ -84,8 +94,11 @@ export const clientKeysWorkspaceFeature: FeatureDefinition<
     ...clientKeysWorkspace,
     handler: async (ctx) => {
         // Un espace personnel est sous les clés de son propriétaire : `clientKeys.mine`.
-        if (ctx.workspace.kind !== 'shared') return { keys: [] };
-        return { keys: await listWorkspaceClientKeys(ctx.db, ctx.crypt, ctx.workspaceId) };
+        if (ctx.workspace.kind !== 'shared') return { keys: [], lost: [] };
+        return {
+            keys: await listWorkspaceClientKeys(ctx.db, ctx.crypt, ctx.workspaceId),
+            lost: await lostWorkspaceKids(ctx.db, ctx.workspaceId)
+        };
     }
 });
 

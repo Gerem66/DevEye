@@ -60,4 +60,19 @@ describe('featureTierKeysOf', () => {
         assert.equal(others.current, 1);
         assert.deepEqual([...others.kids], [1]);
     });
+
+    it('fait sceller de nouveau sous la clé de l’espace quand celle des membres est en retrait', async () => {
+        const { db, sealed } = space();
+        await tierKeysOf(db, crypt, SHARED);
+        await sealed.memberKeys.seal(9, 'password', 1);
+        await sealed.memberKeys.insertKey(9, 'password', 2, 1);
+        await sealed.memberKeys.beginUnsealing(9, 'password', 1_700_000_100);
+
+        const keys = await featureTierKeysOf(db, crypt, SHARED, 'password');
+        assert.equal(keys.current, 1);
+        assert.deepEqual([...keys.kids].sort(), [1, 2]);
+        assert.ok(heldCipher(keys, 'password'));
+        assert.doesNotThrow(() => assertFresh(keys, 'S1.1.AAAA'));
+        assert.throws(() => assertFresh(keys, 'S1.2.AAAA'), isStaleKeyRefusal);
+    });
 });

@@ -7,7 +7,9 @@ import { maskEntry, openEntry, openVault, sealEntry } from './entries';
 /** Un chiffre de papier : la cellule porte son nom et son texte. */
 const cipher = {
     seal: async (plain: string, label: string) => `${label}|${plain}`,
-    tryOpen: async (blob: string, label: string) => (blob.startsWith(`${label}|`) ? blob.slice(label.length + 1) : null)
+    tryOpen: async (blob: string, label: string) =>
+        blob.startsWith(`${label}|`) ? blob.slice(label.length + 1) : null,
+    isLost: (blob: string) => blob.startsWith('perdue|')
 };
 
 const ENTRY: PasswordPayload = {
@@ -41,7 +43,8 @@ describe('les entrées du coffre', () => {
             { id: 1, sealed },
             { id: 2, sealed: empty },
             { id: 3, sealed: 'autre|x' },
-            { id: 4, sealed: null }
+            { id: 4, sealed: null },
+            { id: 5, sealed: 'perdue|x' }
         ]);
         assert.deepEqual(
             vault.entries.map((e) => [e.id, e.service, e.password, e.hasPassword]),
@@ -57,7 +60,7 @@ describe('les entrées du coffre', () => {
                 [2, empty]
             ]
         );
-        assert.deepEqual([vault.unreadable, vault.waiting], [1, 1]);
+        assert.deepEqual([vault.unreadable, vault.waiting, vault.lost], [1, 1, [5]]);
         assert.ok(!JSON.stringify(vault.entries).includes('s3cret'));
     });
 

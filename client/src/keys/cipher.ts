@@ -1,6 +1,7 @@
 import {
     cellCipher,
     CryptoFailure,
+    sealedKid,
     type AesKey,
     type CellCipher,
     type CellKeys,
@@ -13,6 +14,7 @@ import {
     distributeMemberKeys,
     openFeatureKeys,
     renewSealedFeature,
+    type AdmitKeys,
     type DueRenewal,
     type MemberKeyConnection,
     type MemberKeyView,
@@ -89,7 +91,7 @@ export interface CipherSource {
 
 export interface CipherDeps {
     provider: () => Promise<CryptoProvider>;
-    agent: Pick<KeyAgent, 'keyring' | 'peek' | 'workspaceKeyring' | 'refresh' | 'held'>;
+    agent: Pick<KeyAgent, 'keyring' | 'peek' | 'workspaceKeyring' | 'rereadWorkspaces' | 'refresh' | 'held'>;
     activeInstance: () => number | null;
     /** L'espace actif : seul un espace partagé a des clés à lui. */
     activeWorkspace: () => { id: number; kind: 'personal' | 'shared' } | null;
@@ -104,6 +106,12 @@ export interface CipherDeps {
     sealable: (feature: string) => boolean;
     /** Le compte de l'instance active est chiffré par mot de passe : son déverrouillage lui donne une paire de clés. */
     passwordEncryption: () => boolean;
+    /** Ceux pour qui ce compte accepte de sceller : sa liste des clés connues en décide (`pins.ts`). */
+    admit: <T extends { userId: number; publicKey: string }>(
+        instanceId: number | null,
+        ring: Keyring,
+        members: readonly T[]
+    ) => Promise<T[]>;
     /**
      * Cet onglet vient de changer ce que le serveur tient des clés des
      * membres : une clé transmise (`null`), ou celle d'une fonctionnalité
@@ -194,19 +202,35 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         return task;
     }
 
-    function build(cells: CellCipher, protection: ClientKeyProtection): ClientCipher {
-        return { seal: cells.seal, open: cells.open, tryOpen: cells.tryOpen, protection };
+    function build(cells: CellCipher, protection: ClientKeyProtection, lost: ReadonlySet<number>): ClientCipher {
+        return {
+            seal: cells.seal,
+            open: cells.open,
+            tryOpen: cells.tryOpen,
+            isLost: (blob) => {
+                const kid = sealedKid(blob);
+                return kid !== null && lost.has(kid);
+            },
+            protection
+        };
     }
 
-    const ready = (cells: CellCipher, protection: ClientKeyProtection, rotating: boolean): KeyLook => ({
+    const ready = (
+        cells: CellCipher,
+        protection: ClientKeyProtection,
+        rotating: boolean,
+        lost: ReadonlySet<number>
+    ): KeyLook => ({
         status: { state: 'ready', protection, kid: cells.kid, rotating },
-        cipher: build(cells, protection)
+        cipher: build(cells, protection, lost)
     });
 
     function accountLook(provider: CryptoProvider, feature: string, ring: Keyring, outcome?: Outcome): KeyLook {
         const quiet = outcome?.settled === true && !outcome.draining;
         const cells = cellCipher(provider, feature, ring);
-        return ring.held ? ready(cells, 'escrowed', false) : ready(cells, quiet ? 'zeroKnowledge' : 'escrowed', !quiet);
+        return ring.held
+            ? ready(cells, 'escrowed', false, ring.lost)
+            : ready(cells, quiet ? 'zeroKnowledge' : 'escrowed', !quiet, ring.lost);
     }
 
     // ── Les fonctionnalités scellées de bout en bout d'un espace partagé ──
@@ -299,10 +323,16 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         if (!keys.has(entry.current)) return null;
         const escrow = await deps.agent.workspaceKeyring(workspaceId);
         return cellCipher(await deps.provider(), feature, {
-            current: entry.current,
+            // En retour sous la clé de l'espace, celle des membres ne fait plus que relire.
+            current: entry.unsealing ? escrow.current : entry.current,
             keys: new Map([...escrow.keys, ...keys])
         });
     }
+
+    const admitOn =
+        (instanceId: number | null, ring: Keyring): AdmitKeys =>
+        (members) =>
+            deps.admit(instanceId, ring, members);
 
     /**
      * Renouvelle la clé d'une fonctionnalité si elle est due, et passe sous la
@@ -320,8 +350,13 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         const task = (async (): Promise<boolean> => {
             const provider = await deps.provider();
             const work = (): Promise<RenewalOutcome> =>
-                renewSealedFeature(provider, conn, ring, due, () =>
-                    freshCells(instanceId, ring, due.workspaceId, due.feature)
+                renewSealedFeature(
+                    provider,
+                    conn,
+                    ring,
+                    due,
+                    () => freshCells(instanceId, ring, due.workspaceId, due.feature),
+                    admitOn(instanceId, ring)
                 );
             const outcome = deps.exclusive ? await deps.exclusive(`renew:${id}`, work) : await work();
             if (outcome === null) {
@@ -413,7 +448,10 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         if (!keys.has(entry.current)) return blocked('lost');
 
         const escrow = await deps.agent.workspaceKeyring(workspaceId);
-        const cellKeys: CellKeys = { current: entry.current, keys: new Map([...escrow.keys, ...keys]) };
+        const cellKeys: CellKeys = {
+            current: entry.unsealing ? escrow.current : entry.current,
+            keys: new Map([...escrow.keys, ...keys])
+        };
         const cells = cellCipher(await deps.provider(), feature, cellKeys);
         const retiring = entry.copies.some((copy) => copy.state === 'retiring');
         if (entry.canRenew && (entry.stale > 0 || entry.renewalDue !== null || retiring)) {
@@ -430,7 +468,9 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
                 if (ask && again && (await turn)) return sealedLook(feature, workspaceId, ask, false);
             }
         }
-        return ready(cells, entry.escrowed > 0 ? 'escrowed' : 'endToEnd', entry.stale > 0);
+        // Ce qui se scelle pendant le retour l'est déjà sous la clé que le serveur garde.
+        const protection = entry.unsealing || entry.escrowed > 0 ? 'escrowed' : 'endToEnd';
+        return ready(cells, protection, entry.unsealing || entry.stale > 0, escrow.lost);
     }
 
     const sharedWorkspace = (scope: CipherScope): number | null => {
@@ -439,8 +479,8 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
     };
 
     async function escrowed(feature: string, workspaceId: number): Promise<KeyLook> {
-        const cells = cellCipher(await deps.provider(), feature, await deps.agent.workspaceKeyring(workspaceId));
-        return ready(cells, 'escrowed', false);
+        const escrow = await deps.agent.workspaceKeyring(workspaceId);
+        return ready(cellCipher(await deps.provider(), feature, escrow), 'escrowed', false, escrow.lost);
     }
 
     async function look(feature: string, scope: CipherScope): Promise<KeyLook> {
@@ -458,7 +498,12 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
             .then(async () => {
                 const conn = deps.connectionFor(instanceId);
                 if (!conn) return;
-                const { granted, renewals } = await distributeMemberKeys(await deps.provider(), conn, ring);
+                const { granted, renewals } = await distributeMemberKeys(
+                    await deps.provider(),
+                    conn,
+                    ring,
+                    admitOn(instanceId, ring)
+                );
                 if (granted > 0) {
                     views.clear();
                     emit();
@@ -476,6 +521,8 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
 
     function workspaceChanged(): void {
         views.clear();
+        // Une clé abandonnée ou retirée change ce que l'espace annonce des siennes.
+        deps.agent.rereadWorkspaces();
         emit();
         const instanceId = deps.activeInstance();
         const ring = deps.agent.held(instanceId)?.ring;
@@ -510,7 +557,7 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
                 ring = deps.agent.held(instanceId)?.ring ?? null;
             }
             if (!ring) throw new Error('Les clés de cette instance n’ont pas pu être ouvertes.');
-            return build(cellCipher(await deps.provider(), feature, ring), 'escrowed');
+            return build(cellCipher(await deps.provider(), feature, ring), 'escrowed', ring.lost);
         },
         warm() {
             const instanceId = deps.activeInstance();
@@ -526,6 +573,7 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         async reread() {
             views.clear();
             attempted.clear();
+            deps.agent.rereadWorkspaces();
             await deps.agent.refresh(deps.activeInstance()).catch(() => {});
             emit();
         },

@@ -434,7 +434,9 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             setWrapped: { args: [1, 'I1'] },
             setRecoveryCopy: { args: [1, null] },
             remove: { args: [1] },
-            publicKeysOfMembers: { args: [1], guard: WORKSPACE }
+            publicKeysOfMembers: { args: [1], guard: WORKSPACE },
+            pins: { args: [1] },
+            setPins: { args: [1, 'P1', 1] }
         }
     },
     memberKeys: {
@@ -456,7 +458,10 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
             departures: { args: [1] },
             addDeparture: { args: [1, 'f', 2, 0] },
             dropDepartures: { args: [1, 'f', [2]] },
-            markRenewed: { args: [1, 'f', 0] }
+            markRenewed: { args: [1, 'f', 0] },
+            beginUnsealing: { args: [1, 'f', 0] },
+            unseal: { args: [1, 'f', false] },
+            spentKids: { args: [1] }
         }
     },
     userSecretKeys: {

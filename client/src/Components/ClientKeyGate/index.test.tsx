@@ -94,6 +94,7 @@ test('dit la clé perdue, et le navigateur qui ne sait pas l’ouvrir', async ()
     await mount();
     await screen.findByRole('heading', { name: 'Clé introuvable' });
     assert.ok(screen.getByText(/Si aucun autre membre ne la détient, son contenu est perdu/));
+    assert.ok(screen.getByText(/un membre qui gère l’espace peut alors abandonner cette clé/));
 
     server.ciphers.unavailable = { state: 'blocked', reason: 'unsupported' };
     invalidate('memberKeys.mine');

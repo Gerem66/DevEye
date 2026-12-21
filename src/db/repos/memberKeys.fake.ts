@@ -9,12 +9,14 @@ export function memoryMemberKeys(
     keys: FeatureKeyRow[];
     copies: MemberKeyRow[];
     departures: KeyDepartureRow[];
+    spent: { workspace_id: number; kid: number; feature: string; lost: boolean }[];
     memberKeys: MemberKeysRepo;
 } {
     const features: SealedFeatureRow[] = [];
     const keys: FeatureKeyRow[] = [];
     const copies: MemberKeyRow[] = [];
     const departures: KeyDepartureRow[] = [];
+    const spent: { workspace_id: number; kid: number; feature: string; lost: boolean }[] = [];
     let ids = 0;
     const pending = (workspaceId: number, feature: string) => (d: KeyDepartureRow) =>
         d.workspace_id === workspaceId && d.feature === feature && d.renewed_at === null;
@@ -30,7 +32,8 @@ export function memoryMemberKeys(
                 workspace_id: workspaceId,
                 feature,
                 enabled_by: byUserId,
-                enabled_at: now()
+                enabled_at: now(),
+                unsealing_at: null
             });
             return true;
         },
@@ -111,7 +114,42 @@ export function memoryMemberKeys(
                 if (d.renewed_at === null) d.renewed_at = at;
                 else departures.splice(i, 1);
             }
-        }
+        },
+        async beginUnsealing(workspaceId, feature, at) {
+            const row = features.find((f) => f.workspace_id === workspaceId && f.feature === feature);
+            if (!row || row.unsealing_at !== null) return false;
+            row.unsealing_at = at;
+            for (const key of keys) {
+                if (key.workspace_id === workspaceId && key.feature === feature) key.state = 'retiring';
+            }
+            return true;
+        },
+        async unseal(workspaceId, feature, lost) {
+            const own = (row: { workspace_id: number; feature: string }): boolean =>
+                row.workspace_id === workspaceId && row.feature === feature;
+            for (let i = keys.length - 1; i >= 0; i -= 1) {
+                const key = keys[i];
+                if (!own(key)) continue;
+                if (!spent.some((s) => s.workspace_id === workspaceId && s.kid === key.kid)) {
+                    spent.push({ workspace_id: workspaceId, kid: key.kid, feature, lost });
+                }
+                for (let j = copies.length - 1; j >= 0; j -= 1) {
+                    if (copies[j].key_id === key.id) copies.splice(j, 1);
+                }
+                keys.splice(i, 1);
+            }
+            for (let i = departures.length - 1; i >= 0; i -= 1) {
+                if (own(departures[i])) departures.splice(i, 1);
+            }
+            for (let i = features.length - 1; i >= 0; i -= 1) {
+                if (own(features[i])) features.splice(i, 1);
+            }
+        },
+        spentKids: async (workspaceId) =>
+            spent
+                .filter((s) => s.workspace_id === workspaceId)
+                .sort((a, b) => a.kid - b.kid)
+                .map((s) => ({ kid: s.kid, lost: s.lost }))
     };
-    return { features, keys, copies, departures, memberKeys };
+    return { features, keys, copies, departures, spent, memberKeys };
 }

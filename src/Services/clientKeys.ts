@@ -176,7 +176,22 @@ export async function nextWorkspaceKid(
     db: Pick<Database, 'workspaceClientKeys' | 'memberKeys'>,
     workspaceId: number
 ): Promise<number> {
-    return nextKid([...(await db.workspaceClientKeys.list(workspaceId)), ...(await db.memberKeys.keys(workspaceId))]);
+    return nextKid([
+        ...(await db.workspaceClientKeys.list(workspaceId)),
+        ...(await db.memberKeys.keys(workspaceId)),
+        // Une clé retirée ou abandonnée a pu laisser derrière elle des cellules, ou une copie dans un onglet.
+        ...(await db.memberKeys.spentKids(workspaceId))
+    ]);
+}
+
+/** Les rangs des clés du compte perdues avec un mot de passe oublié : ce qu'elles scellaient ne s'ouvrira plus. */
+export async function lostClientKids(db: Pick<Database, 'userClientKeys'>, userId: number): Promise<number[]> {
+    return (await db.userClientKeys.list(userId)).filter((row) => row.state === 'lost').map((row) => row.kid);
+}
+
+/** Les rangs des clés de fonctionnalité que cet espace a abandonnées, plus aucun membre ne les détenant. */
+export async function lostWorkspaceKids(db: Pick<Database, 'memberKeys'>, workspaceId: number): Promise<number[]> {
+    return (await db.memberKeys.spentKids(workspaceId)).filter((spent) => spent.lost).map((spent) => spent.kid);
 }
 
 /** Les clés d'un espace partagé, que le serveur tire et garde pour ses membres. */

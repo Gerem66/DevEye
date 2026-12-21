@@ -5,7 +5,7 @@ import { ws } from '@/api/ws';
 import { cryptoProvider } from '@/crypto/provider';
 import { moduleManifest } from '@/sdk/registry';
 import { invalidate, invalidateTopic, onResourceChange } from '@/stores/invalidation';
-import { getSecrecy } from '@/stores/secrecy';
+import { getSecrecy, onSecrecyLocked } from '@/stores/secrecy';
 import {
     getActiveInstanceId,
     getActiveWorkspaceKey,
@@ -15,6 +15,18 @@ import {
 } from '@/stores/workspace';
 import { keyAgent } from './agent';
 import { createCipherSource, type CipherScope, type CipherSource } from './cipher';
+import { createKeyBook } from './pins';
+
+/** Ce que le compte retient des clés de compte des autres membres de ses espaces. */
+export const keyBook = createKeyBook({
+    provider: cryptoProvider,
+    connectionFor: (instanceId) => ws.connectionFor(instanceId),
+    activeInstance: getActiveInstanceId,
+    keyring: () => keyAgent.keyring(),
+    // La clé confirmée, le membre qui l'attendait reçoit ce que ce compte détient.
+    confirmed: (instanceId, ring) => real.adopted(instanceId, ring)
+});
+onSecrecyLocked(() => keyBook.forget(getActiveInstanceId()));
 
 const real = createCipherSource({
     provider: cryptoProvider,
@@ -33,6 +45,7 @@ const real = createCipherSource({
     },
     sealable: (feature) => moduleManifest(feature)?.clientTier?.memberKeys === true,
     passwordEncryption: () => getSecrecy().enabled,
+    admit: keyBook.admit,
     // L'auteur d'une écriture ne reçoit pas sa propre diffusion : ses vues ouvertes se relisent d'ici.
     changed: (feature) => {
         invalidate('memberKeys.status');

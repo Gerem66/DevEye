@@ -14,6 +14,7 @@ export type MaskedEntry = Omit<PasswordEntry, 'password'> & { password: ''; hasP
 export type RowPassword = PasswordEntry | MaskedEntry;
 
 type Opener = Pick<ClientCipher, 'tryOpen'>;
+type VaultOpener = Pick<ClientCipher, 'tryOpen' | 'isLost'>;
 type Sealer = Pick<ClientCipher, 'seal'>;
 
 export const maskEntry = (entry: PasswordEntry): MaskedEntry => ({
@@ -44,7 +45,9 @@ export interface OpenedVault {
     entries: MaskedEntry[];
     /** La cellule de chaque entrée listée, par son rang : ce qu'un geste rouvre. */
     sealed: Map<number, string>;
-    /** Les entrées que ce navigateur n'ouvre pas : leur clé s'est perdue avec un mot de passe oublié. */
+    /** Les entrées scellées sous une clé abandonnée : plus personne ne les ouvrira, elles ne peuvent qu'être retirées. */
+    lost: number[];
+    /** Les autres entrées que ce navigateur n'ouvre pas. */
     unreadable: number;
     /** Les entrées qui n'ont pas encore rejoint l'étage navigateur. */
     waiting: number;
@@ -52,10 +55,10 @@ export interface OpenedVault {
 
 /** Ouvre la liste que le serveur rend. Une entrée qui ne s'ouvre pas est comptée, jamais montrée. */
 export async function openVault(
-    cipher: Opener,
+    cipher: VaultOpener,
     rows: readonly { id: number; sealed: string | null }[]
 ): Promise<OpenedVault> {
-    const vault: OpenedVault = { entries: [], sealed: new Map(), unreadable: 0, waiting: 0 };
+    const vault: OpenedVault = { entries: [], sealed: new Map(), lost: [], unreadable: 0, waiting: 0 };
     for (const row of rows) {
         if (row.sealed === null) {
             vault.waiting += 1;
@@ -63,7 +66,8 @@ export async function openVault(
         }
         const entry = await openEntry(cipher, row.id, row.sealed);
         if (!entry) {
-            vault.unreadable += 1;
+            if (cipher.isLost(row.sealed)) vault.lost.push(row.id);
+            else vault.unreadable += 1;
             continue;
         }
         vault.entries.push(maskEntry(entry));

@@ -15,7 +15,13 @@ import {
 /** Ce qu'il faut d'une socket pour tenir les clés du navigateur d'un compte, sa paire de clés, et celles d'un espace partagé. */
 export interface KeyConnection {
     send<
-        N extends 'clientKeys.mine' | 'clientKeys.create' | 'clientKeys.workspace' | 'identity.mine' | 'identity.create'
+        N extends
+            | 'clientKeys.mine'
+            | 'clientKeys.create'
+            | 'clientKeys.workspace'
+            | 'identity.mine'
+            | 'identity.create'
+            | 'identity.replace'
     >(
         command: N,
         input: CommandInput<N>,
@@ -27,6 +33,8 @@ export interface KeyConnection {
 export interface WorkspaceKeyring {
     current: number;
     keys: ReadonlyMap<number, AesKey>;
+    /** Les rangs des clés de fonctionnalité que l'espace a abandonnées : ce qu'elles scellaient ne s'ouvrira plus. */
+    lost: ReadonlySet<number>;
 }
 
 /** Les clés de l'étage navigateur d'un espace partagé ; `null` pour un espace personnel, qui est sous celles de son compte. */
@@ -35,12 +43,12 @@ export async function loadWorkspaceKeyring(
     conn: KeyConnection,
     workspaceId: number
 ): Promise<WorkspaceKeyring | null> {
-    const { keys } = await conn.send('clientKeys.workspace', {}, { workspaceId });
+    const { keys, lost } = await conn.send('clientKeys.workspace', {}, { workspaceId });
     const current = keys.find((k) => k.state === 'current');
     if (!current) return null;
     const open = new Map<number, AesKey>();
     for (const key of keys) open.set(key.kid, await importHeldKey(provider, key.held));
-    return { current: current.kid, keys: open };
+    return { current: current.kid, keys: open, lost: new Set(lost) };
 }
 
 /**
@@ -73,6 +81,10 @@ export interface Keyring {
      * annonce.
      */
     identity: KeyringIdentity | null;
+    /** Le compte a une paire que son mot de passe n'ouvre pas : seule une paire neuve la remplace ({@link replaceIdentity}). */
+    identityUnreadable: boolean;
+    /** Les rangs des clés perdues avec un mot de passe oublié : ce qu'elles scellaient ne s'ouvrira plus. */
+    lost: ReadonlySet<number>;
     /** Les clés en retrait : ce qu'elles scellent attend d'être rescellé sous la courante. */
     retiring: readonly number[];
     /** Le serveur garde une copie d'une clé en retrait : ce qu'elle scelle encore lui reste lisible. */
@@ -115,7 +127,7 @@ async function ownIdentity(
     conn: KeyConnection,
     userId: number,
     kek: AesKey
-): Promise<(KeyringIdentity & { recoveryCopy: boolean }) | null> {
+): Promise<(KeyringIdentity & { recoveryCopy: boolean }) | 'unreadable' | null> {
     for (let attempt = 0; ; attempt += 1) {
         const { identity } = await conn.send('identity.mine', {});
         if (identity) {
@@ -131,7 +143,7 @@ async function ownIdentity(
                     open
                 };
             } catch (e) {
-                if (e instanceof CryptoFailure && e.reason !== 'unsupported') return null;
+                if (e instanceof CryptoFailure && e.reason !== 'unsupported') return 'unreadable';
                 throw e;
             }
         }
@@ -163,7 +175,7 @@ export async function loadKeyring(
     kek: AesKey | null
 ): Promise<Keyring | null> {
     for (let attempt = 0; ; attempt += 1) {
-        const { userId, keys } = await conn.send('clientKeys.mine', {});
+        const { userId, keys, lost } = await conn.send('clientKeys.mine', {});
         const wrapped = keys.filter((k) => k.wrapped !== null);
         if (wrapped.length > 0 && !kek) return null;
 
@@ -177,7 +189,8 @@ export async function loadKeyring(
         const current = keys.find((k) => k.state === 'current');
         if (current) {
             const retiring = keys.filter((k) => k.state === 'retiring');
-            const identity = kek && current.held === null ? await ownIdentity(provider, conn, userId, kek) : null;
+            const own = kek && current.held === null ? await ownIdentity(provider, conn, userId, kek) : null;
+            const identity = own === 'unreadable' ? null : own;
             return {
                 userId,
                 current: current.kid,
@@ -189,12 +202,15 @@ export async function loadKeyring(
                     fingerprint: identity.fingerprint,
                     open: identity.open
                 },
+                identityUnreadable: own === 'unreadable',
+                lost: new Set(lost),
                 retiring: retiring.map((k) => k.kid),
                 draining: retiring.some((k) => k.held !== null)
             };
         }
         if (!kek) return null;
-        const kid = keys.reduce((max, k) => Math.max(max, k.kid), 0) + 1;
+        // Le rang d'une clé perdue ne se redonne pas.
+        const kid = Math.max(0, ...keys.map((k) => k.kid), ...lost) + 1;
         const made = await newClientKey(provider, { userId, kid }, kek);
         try {
             await conn.send('clientKeys.create', { kid, wrapped: made.wrapped });
@@ -202,4 +218,19 @@ export async function loadKeyring(
             if (attempt > 0 || !refusedAs(e, 'conflict')) throw e;
         }
     }
+}
+
+/**
+ * Tire une paire neuve à la place de celle que le mot de passe n'ouvre plus.
+ * Ce qui était scellé pour l'ancienne ne s'ouvrira pas : les membres qui
+ * détiennent les clés de ses espaces lui en refont un exemplaire, une fois sa
+ * nouvelle clé confirmée.
+ */
+export async function replaceIdentity(
+    provider: CryptoProvider,
+    conn: KeyConnection,
+    userId: number,
+    kek: AesKey
+): Promise<void> {
+    await conn.send('identity.replace', await newIdentity(provider, userId, kek));
 }

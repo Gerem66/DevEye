@@ -156,3 +156,26 @@ test('compte ce qui ne s’ouvre pas, sans le montrer', async () => {
     assert.ok(screen.getByText(/1 entrée ne s’ouvre pas avec les clés de ce navigateur/));
     assert.ok(screen.getByText(/1 entrée attend encore d’être chiffrée par ce navigateur/));
 });
+
+test('retire les entrées dont la clé est perdue, sans rien déverrouiller', async () => {
+    server.ciphers.lost = [3];
+    vault.on('password.delete', ({ passwordId }) => ({ passwordId }));
+    await mount([
+        { id: 1, sealed: cell(GITHUB) },
+        { id: 2, sealed: paperCell('password', ENTRY_CELL, JSON.stringify(GITHUB), 3) },
+        { id: 5, sealed: paperCell('password', ENTRY_CELL, JSON.stringify(GITHUB), 3) }
+    ]);
+    await screen.findByText(/2 entrées ne s’ouvriront plus : leur clé est perdue/);
+    assert.ok(screen.getByText(/1 entrée enregistrée/));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Retirer' }));
+    await screen.findByRole('heading', { name: 'Retirer 2 entrées illisibles ?' });
+    const [, confirm] = screen.getAllByRole('button', { name: 'Retirer' });
+    await user.click(confirm);
+    await waitFor(() => assert.ok(!screen.queryByText(/ne s’ouvriront plus/)));
+    assert.deepEqual(
+        vault.calls('password.delete').map((sent) => sent.passwordId),
+        [2, 5]
+    );
+    assert.ok(screen.getByText('GitHub'));
+});

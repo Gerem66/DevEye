@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { UserSecretKeyRow } from '@deveye/types';
-import { identityCreate, identityMembers, identityMine } from '@deveye/types';
+import { identityCreate, identityMembers, identityMine, identityPinsSet } from '@deveye/types';
 import { newIdentity, openIdentity } from '@deveye/types/crypto';
 
 import type { Database } from '@/db';
 import { memoryIdentityKeys } from '@/db/repos/identityKeys.fake';
+import { memoryMemberKeys } from '@/db/repos/memberKeys.fake';
 import { deviceCrypto, deviceKeys, freshKdf } from '@/Services/debug/e2e/device';
 import { FeatureError, type FeatureContext } from '../_define';
-import { identityCreateFeature, identityMembersFeature, identityMineFeature } from './index';
+import {
+    identityCreateFeature,
+    identityMembersFeature,
+    identityMineFeature,
+    identityPinsSetFeature,
+    identityReplaceFeature
+} from './index';
 
 const USER = 31;
 const WORKSPACE = 9;
@@ -16,11 +23,17 @@ const WORKSPACE = 9;
 /** Un compte, chiffré par mot de passe ou non, membre de l'espace 9 avec le compte 32. */
 function account(options: { wrapped: boolean; unlocked?: boolean }) {
     const identities = memoryIdentityKeys(new Map([[WORKSPACE, [USER, 32]]]));
+    const sealed = memoryMemberKeys();
     const audits: string[] = [];
+    const db = {
+        userIdentityKeys: identities.userIdentityKeys,
+        memberKeys: sealed.memberKeys,
+        transaction: <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => fn(db)
+    } as unknown as Database;
     const ctx = {
         userId: USER,
         workspaceId: WORKSPACE,
-        db: { userIdentityKeys: identities.userIdentityKeys } as unknown as Database,
+        db,
         secretKeys: {
             ensureRow: async () => ({ wrap_mode: options.wrapped ? 'password' : 'server' }) as UserSecretKeyRow,
             isPasswordWrapped: (row: UserSecretKeyRow) => row.wrap_mode === 'password'
@@ -28,7 +41,7 @@ function account(options: { wrapped: boolean; unlocked?: boolean }) {
         secure: { isUnlockedPassive: async () => options.unlocked ?? true },
         audit: (entry: { action: string }) => void audits.push(entry.action)
     } as unknown as FeatureContext;
-    return { ctx, identities, audits };
+    return { ctx, identities, sealed, audits };
 }
 
 const refused = (code: string) => (error: unknown) => error instanceof FeatureError && error.code === code;
@@ -42,7 +55,11 @@ async function drawn() {
 describe('identity.create', () => {
     it('range la paire qu’un appareil a tirée, telle quelle, et la lui rend', async () => {
         const { ctx, identities, audits } = account({ wrapped: true });
-        assert.deepEqual(await identityMineFeature.handler(ctx, {}), { userId: USER, identity: null });
+        assert.deepEqual(await identityMineFeature.handler(ctx, {}), {
+            userId: USER,
+            identity: null,
+            pins: { sealed: null, revision: 0 }
+        });
 
         const { device, pair } = await drawn();
         const input = identityCreate.input.parse(pair);
@@ -88,6 +105,93 @@ describe('identity.create', () => {
             { ...pair, recoveryWrapped: 'I1.court' }
         ]) {
             assert.equal(identityCreate.input.safeParse(bad).success, false);
+        }
+    });
+});
+
+const PINS = `P1.${'A'.repeat(60)}`;
+
+describe('identity.replace', () => {
+    it('pose la paire neuve à la place de l’ancienne, et oublie ce qui était scellé pour elle', async () => {
+        const { ctx, identities, sealed, audits } = account({ wrapped: true });
+        const old = (await drawn()).pair;
+        await identityCreateFeature.handler(ctx, old);
+        await identityPinsSetFeature.handler(ctx, { sealed: PINS, revision: 0 });
+        await sealed.memberKeys.seal(WORKSPACE, 'password', 32);
+        const keyId = await sealed.memberKeys.insertKey(WORKSPACE, 'password', 1, 32);
+        await sealed.memberKeys.insertCopy({
+            key_id: keyId ?? 0,
+            workspace_id: WORKSPACE,
+            user_id: USER,
+            sealed: 'M1.x',
+            sender_key: 'B'.repeat(43),
+            sealed_by: 32
+        });
+
+        const { pair } = await drawn();
+        const { identity } = await identityReplaceFeature.handler(ctx, pair);
+        assert.equal(identity.publicKey, pair.publicKey);
+        assert.notEqual(pair.publicKey, old.publicKey);
+        assert.deepEqual(
+            identities.rows.map((row) => row.public_key),
+            [pair.publicKey]
+        );
+        // Scellés pour l'ancienne paire ou sous elle : plus rien ne les ouvre.
+        assert.deepEqual(sealed.copies, []);
+        assert.deepEqual((await identityMineFeature.handler(ctx, {})).pins, { sealed: null, revision: 0 });
+        assert.deepEqual(audits, ['identity.create', 'identity.replace']);
+    });
+
+    it('se refuse sans paire à remplacer, sans chiffrement par mot de passe, et session verrouillée', async () => {
+        const { pair } = await drawn();
+        const none = account({ wrapped: true });
+        await assert.rejects(identityReplaceFeature.handler(none.ctx, pair), refused('conflict'));
+        const held = account({ wrapped: false });
+        await assert.rejects(identityReplaceFeature.handler(held.ctx, pair), refused('conflict'));
+        const locked = account({ wrapped: true, unlocked: false });
+        await locked.identities.userIdentityKeys.insert(USER, 'B'.repeat(43), 'I1.x', null);
+        await assert.rejects(identityReplaceFeature.handler(locked.ctx, pair), refused('locked'));
+        assert.equal(locked.identities.rows[0].public_key, 'B'.repeat(43));
+        assert.deepEqual(none.identities.rows, []);
+    });
+});
+
+describe('identity.pinsSet', () => {
+    it('range la liste scellée sous la révision lue, et refuse celle d’un appareil en retard', async () => {
+        const { ctx } = account({ wrapped: true });
+        await identityCreateFeature.handler(ctx, (await drawn()).pair);
+
+        assert.deepEqual(await identityPinsSetFeature.handler(ctx, { sealed: PINS, revision: 0 }), { revision: 1 });
+        // Un second appareil avait lu la liste vide : il relit, fusionne et refait.
+        await assert.rejects(
+            identityPinsSetFeature.handler(ctx, { sealed: `${PINS}B`, revision: 0 }),
+            refused('conflict')
+        );
+        assert.deepEqual((await identityMineFeature.handler(ctx, {})).pins, { sealed: PINS, revision: 1 });
+        assert.deepEqual(await identityPinsSetFeature.handler(ctx, { sealed: `${PINS}B`, revision: 1 }), {
+            revision: 2
+        });
+        assert.deepEqual((await identityMineFeature.handler(ctx, {})).pins, { sealed: `${PINS}B`, revision: 2 });
+    });
+
+    it('se refuse sans paire de clés, session verrouillée, et pour une liste mal formée', async () => {
+        const none = account({ wrapped: true });
+        await assert.rejects(
+            identityPinsSetFeature.handler(none.ctx, { sealed: PINS, revision: 0 }),
+            refused('conflict')
+        );
+        const locked = account({ wrapped: true, unlocked: false });
+        await locked.identities.userIdentityKeys.insert(USER, 'B'.repeat(43), 'I1.x', null);
+        await assert.rejects(
+            identityPinsSetFeature.handler(locked.ctx, { sealed: PINS, revision: 0 }),
+            refused('locked')
+        );
+        for (const bad of [
+            { sealed: 'P1.court', revision: 0 },
+            { sealed: PINS.replace('P1.', 'I1.'), revision: 0 },
+            { sealed: PINS, revision: -1 }
+        ]) {
+            assert.equal(identityPinsSet.input.safeParse(bad).success, false);
         }
     });
 });

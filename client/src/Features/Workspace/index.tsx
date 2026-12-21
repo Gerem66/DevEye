@@ -8,10 +8,10 @@ import SearchSelect from '@/Components/SearchSelect';
 import TextInput from '@/Components/TextInput';
 import { featureLabel, type FeatureId, type WorkspaceRole } from '@deveye/types';
 import { useAuth } from '@/auth/AuthProvider';
+import MemberKeyTrust from '@/Components/MemberKeyTrust';
+import { useMemberKeys } from '@/Components/MemberKeyTrust/memberKeys';
 import { PlanPausedBadge, PlanPausedNotice } from '@/Components/PlanPause';
 import { useWorkspacePermissions } from '@/stores/workspace';
-import Term from '@/Components/Term';
-import { useMemberFingerprints } from './memberKeys';
 import RoleDialog from './RoleDialog';
 import Tabs, { type TabDef } from './Tabs';
 import { avatarSrc } from '@/Features/Profile/avatar';
@@ -84,7 +84,7 @@ export default function FeatureWorkspace() {
     const [roleEdited, setRoleEdited] = useState<{ role: WorkspaceRole | null } | null>(null);
     const [tab, setTab] = useState<TabId>('general');
 
-    const memberKeys = useMemberFingerprints(isShared && workspace ? workspace.id : null);
+    const memberKeys = useMemberKeys(isShared && workspace ? workspace.id : null);
 
     const { can } = useWorkspacePermissions();
     const canManageMembers = can('workspace.members');
@@ -225,7 +225,7 @@ export default function FeatureWorkspace() {
                         <div className={`${styles.card} ${styles.rowList}`}>
                             {workspace.users.map((u) => {
                                 const owner = u.id === workspace.ownerUserId;
-                                const fingerprint = memberKeys.get(u.id);
+                                const memberKey = memberKeys.get(u.id);
                                 return (
                                     <div key={u.id} className={styles.row}>
                                         <img className={styles.avatar} src={avatarSrc(u.avatar)} alt='' />
@@ -242,11 +242,13 @@ export default function FeatureWorkspace() {
                                             <span className={styles.rowMeta}>
                                                 {u.email} · {lastSeen(u.lastSeen)}
                                             </span>
-                                            {fingerprint && (
-                                                <span className={styles.rowKey}>
-                                                    <Term id='accountKey'>Clé de compte</Term>
-                                                    <code className={styles.fingerprint}>{fingerprint}</code>
-                                                </span>
+                                            {memberKey && (
+                                                <MemberKeyTrust
+                                                    userId={u.id}
+                                                    username={u.username}
+                                                    memberKey={memberKey}
+                                                    own={u.id === user?.id}
+                                                />
                                             )}
                                         </div>
                                         {/* Le propriétaire n'a pas de rôle : il a tout par
