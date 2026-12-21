@@ -53,10 +53,10 @@ const refusedAs = (e: unknown, ...codes: string[]): boolean =>
  */
 export async function openFeatureKeys(
     provider: CryptoProvider,
-    ring: Keyring,
+    ring: Pick<Keyring, 'identity'>,
     userId: number,
     workspaceId: number,
-    entry: SealedFeature
+    entry: Pick<SealedFeature, 'feature' | 'copies'>
 ): Promise<ReadonlyMap<number, AesKey>> {
     if (!ring.identity || entry.copies.length === 0) return new Map();
     const pair = await ring.identity.open();

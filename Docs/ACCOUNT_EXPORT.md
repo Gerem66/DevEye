@@ -61,8 +61,10 @@ disque ou son bucket S3 (`deps.objects`). **Tout est en clair**, étage de sessi
 titulaire a donné son mot de passe pour ça, et la popup le prévient. Deux
 exceptions, que le serveur ne sait pas ouvrir : un partage CloudSync chiffré de
 bout en bout ne laisse dans l'archive qu'un `LISEZMOI.txt` à la place de ses
-fichiers, et l'étage navigateur d'un compte chiffré par mot de passe y est
-laissé vide, puis écrit dans le fichier compagnon.
+fichiers, et ce que le navigateur scelle sous une clé que le serveur ne garde
+pas (l'étage navigateur d'un compte chiffré par mot de passe, une
+fonctionnalité d'un espace partagé chiffrée de bout en bout) y est laissé
+vide, puis écrit dans le fichier compagnon.
 
 ## Le fichier compagnon
 
@@ -77,11 +79,6 @@ lignes d'un projet confidentiel sont laissées au navigateur.
 - Là où le serveur garde la clé (un espace partagé, un compte sans chiffrement
   par mot de passe), il ouvre ces cellules comme les autres : tout est dans
   l'archive, et il n'y a pas de second fichier.
-- Une fonctionnalité d'un espace partagé passée de bout en bout
-  ([SECURITY_MODEL.md](./SECURITY_MODEL.md#les-clés-des-membres)) n'est sous
-  aucune clé que le serveur garde : ses cellules sont écrites `null` dans
-  l'archive et comptées de la même façon. Le fichier compagnon ne les porte
-  pas, il ne couvre que l'espace personnel.
 - Pour un compte chiffré par mot de passe, il ne le peut pas. La cellule est
   écrite `null` dans l'archive, comptée (`browserOnly` dans `export.json`, une
   ligne dans `LISEZMOI.txt`), et le navigateur prend le relais : il demande ces
@@ -90,6 +87,23 @@ lignes d'un projet confidentiel sont laissées au navigateur.
   `deveye-<pseudo>-<jour>-navigateur.json` à côté de l'archive
   (`client/src/Features/Profile/exportCompanion.ts`). Le serveur ne voit jamais
   ce fichier.
+- Une fonctionnalité d'un espace partagé passée de bout en bout
+  ([SECURITY_MODEL.md](./SECURITY_MODEL.md#les-clés-des-membres)) n'est sous
+  aucune clé que le serveur garde. Ses cellules sont écrites `null` dans
+  l'archive du propriétaire de l'espace, et son navigateur les demande à leur
+  tour (`memberKeys.export`) : une page par fonctionnalité scellée d'un espace
+  qu'il possède, avec ses exemplaires de la clé, toutes générations comprises.
+  Il les ouvre avec la paire de clés de son compte, puis les cellules, et les
+  range dans le même fichier, sous le dossier de cet espace. Le chemin est
+  celui de l'archive : les deux le tirent de `ownedWorkspaces`
+  (`src/Services/accountExport/folders.ts`), qui départage deux espaces du
+  même nom.
+- Le propriétaire peut ne pas détenir cette clé : son compte n'est pas chiffré
+  par mot de passe, il l'attend encore, ou il a remplacé sa paire et aucun
+  détenteur ne l'a resservi. Ces cellules ne sortent alors nulle part.
+  L'archive les compte parmi les illisibles (`unreadable`), pas parmi celles
+  qu'elle laisse au navigateur, et le fichier compagnon, s'il est écrit, les
+  ajoute à `illisibles`.
 
 ```
 {
@@ -107,13 +121,16 @@ lignes d'un projet confidentiel sont laissées au navigateur.
 
 Chaque entrée de `fichiers` porte le chemin d'un fichier de l'archive, et les
 lignes de ce fichier dont une valeur y est vide : la clé de la ligne, puis la
-valeur ouverte. `illisibles` compte ce que le navigateur n'a pas su ouvrir (une
-clé perdue avec un mot de passe oublié). Si l'écriture échoue, la popup le dit
-et l'archive reste valable pour tout le reste.
+valeur ouverte. `illisibles` compte ce que le navigateur n'a pas su ouvrir : une
+clé perdue avec un mot de passe oublié, une clé abandonnée, ou celle d'un
+espace partagé que ce compte ne détient pas. Si l'écriture échoue, la popup le
+dit et l'archive reste valable pour tout le reste.
 
 Portée : l'espace personnel et les espaces partagés que le compte **possède**.
 Ceux dont il n'est que membre sont nommés dans `compte.json`, pas exportés :
-leurs données sont à leur propriétaire.
+leurs données sont à leur propriétaire. Le fichier compagnon suit la même
+règle : un membre qui détient la clé d'un coffre partagé ne le reçoit pas dans
+son export, `memberKeys.export` ne lui rend rien.
 
 Une fonctionnalité qui échoue est notée dans le rapport et les autres
 continuent ; une cellule qu'aucune clé n'ouvre est laissée vide et comptée, à

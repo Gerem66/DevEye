@@ -27,6 +27,7 @@ import { registerModules } from '../_sdk/register';
 import {
     memberKeysDisableFeature,
     memberKeysEnableFeature,
+    memberKeysExportFeature,
     memberKeysForgetFeature,
     memberKeysGrantFeature,
     memberKeysMineFeature,
@@ -1086,5 +1087,125 @@ describe('memberKeys.stale et memberKeys.reseal', () => {
         // La fausse base ne rend aucune ligne à parcourir : la page est vide, pas refusée.
         const page = await memberKeysStaleFeature.handler(s.as(OWNER), { feature: VAULT });
         assert.deepEqual([page.cells, page.next], [[], null]);
+    });
+});
+
+describe('memberKeys.export', () => {
+    const OTHER = 12;
+    const FILE = 'Coffre de test/entrees.json';
+
+    /** Ce que la base rend à l'export : les espaces que chaque compte possède, et les lignes du coffre de chaque espace. */
+    function stored(s: ReturnType<typeof space>) {
+        const owned = new Map<number, { id: number; kind: 'personal' | 'shared'; name: string }[]>();
+        const entries = new Map<number, { id: number; content: string }[]>();
+        (s.db as unknown as { queryable: unknown }).queryable = {
+            query: async (sql: string, params: unknown[]) => {
+                if (sql.includes('FROM workspaces')) return { rows: owned.get(Number(params[0])) ?? [], rowCount: 0 };
+                const [workspaceId, , last] = params as [number, string, number | undefined];
+                const rows = (entries.get(workspaceId) ?? []).filter((row) => last === undefined || row.id > last);
+                return { rows: rows.slice(0, 100), rowCount: 0 };
+            }
+        };
+        return { owned, entries };
+    }
+
+    it('rend au propriétaire ce que le serveur ne sait pas ouvrir, sous le dossier de l’espace dans l’archive, avec ses exemplaires', async () => {
+        const s = space();
+        const { kid, key } = await s.shared();
+        const { owned, entries } = stored(s);
+        owned.set(OWNER, [
+            { id: 5, kind: 'personal', name: 'Perso' },
+            { id: 7, kind: 'shared', name: 'Équipe' },
+            { id: WS, kind: 'shared', name: 'Équipe' }
+        ]);
+        const scope = { id: WS, kind: 'shared' as const, ownerUserId: OWNER };
+        const [[heldKid, heldKey]] = [...(await featureTierKeysOf(s.db, crypt, scope, VAULT)).held];
+        entries.set(WS, [
+            { id: 1, content: await seal(deviceCrypto, key, kid, 'un') },
+            // Sous la clé de l'espace : le serveur l'ouvre, l'archive la porte déjà.
+            { id: 2, content: await seal(deviceCrypto, heldKey, heldKid, 'deux') },
+            { id: 3, content: await seal(deviceCrypto, key, kid, 'trois') }
+        ]);
+
+        const page = await memberKeysExportFeature.handler(s.as(OWNER, { personal: true }), {});
+        assert.deepEqual(
+            [page.sealed?.workspaceId, page.sealed?.feature, page.next],
+            [WS, VAULT, null],
+            'le seul espace scellé, sans page suivante'
+        );
+        assert.deepEqual(
+            page.cells.map((cell) => [cell.path, cell.key, cell.column, cell.feature, cell.label]),
+            [
+                [`Espaces/Équipe (2)/${FILE}`, { id: 1 }, 'content', VAULT, 'entry'],
+                [`Espaces/Équipe (2)/${FILE}`, { id: 3 }, 'content', VAULT, 'entry']
+            ]
+        );
+        const opened = await openMemberKeys(
+            deviceCrypto,
+            { workspaceId: WS, feature: VAULT },
+            s.self(OWNER),
+            page.sealed?.copies ?? []
+        );
+        assert.equal(await openSealed(deviceCrypto, (id) => opened.get(id) ?? null, page.cells[1].sealed), 'trois');
+    });
+
+    it('enchaîne les espaces, et reprend le coffre d’un espace là où sa page s’est arrêtée', async () => {
+        const s = space();
+        const { kid, key } = await s.shared();
+        const { owned, entries } = stored(s);
+        owned.set(OWNER, [
+            { id: WS, kind: 'shared', name: 'Équipe' },
+            { id: OTHER, kind: 'shared', name: 'Atelier' }
+        ]);
+        // Un second espace du même propriétaire, scellé lui aussi, dont il n'a pas encore d'exemplaire.
+        await s.sealed.memberKeys.seal(OTHER, VAULT, WRITER);
+        await s.sealed.memberKeys.insertKey(OTHER, VAULT, 1, WRITER);
+        const blob = await seal(deviceCrypto, key, kid, 'x');
+        entries.set(
+            WS,
+            Array.from({ length: 450 }, (_, i) => ({ id: i + 1, content: blob }))
+        );
+        entries.set(OTHER, [{ id: 900, content: blob }]);
+
+        const seen: [number | undefined, number, number][] = [];
+        let after: string | undefined;
+        do {
+            const page = await memberKeysExportFeature.handler(
+                s.as(OWNER, { personal: true }),
+                after === undefined ? {} : { after }
+            );
+            seen.push([page.sealed?.workspaceId, page.cells.length, page.sealed?.copies.length ?? 0]);
+            if (page.sealed?.workspaceId === OTHER) {
+                assert.equal(page.cells[0].path, `Espaces/Atelier/${FILE}`);
+            }
+            after = page.next ?? undefined;
+        } while (after !== undefined);
+        assert.deepEqual(seen, [
+            [WS, 400, 1],
+            [WS, 50, 1],
+            [OTHER, 1, 0]
+        ]);
+    });
+
+    it('ne rend rien d’un espace que l’appelant ne possède pas, et refuse une reprise qu’il n’a pas donnée', async () => {
+        const s = space();
+        const { kid, key } = await s.shared();
+        const { owned, entries } = stored(s);
+        owned.set(OWNER, [{ id: WS, kind: 'shared', name: 'Équipe' }]);
+        owned.set(WRITER, [{ id: 6, kind: 'personal', name: 'Perso' }]);
+        entries.set(WS, [{ id: 1, content: await seal(deviceCrypto, key, kid, 'un') }]);
+
+        // Il détient la clé du coffre, mais l'archive de son compte ne porte pas cet espace.
+        assert.deepEqual(await memberKeysExportFeature.handler(s.as(WRITER, { personal: true }), {}), {
+            sealed: null,
+            cells: [],
+            next: null
+        });
+        for (const after of ['pas-une-reprise', Buffer.from('["9","x",null]').toString('base64url')]) {
+            await assert.rejects(
+                memberKeysExportFeature.handler(s.as(OWNER, { personal: true }), { after }),
+                refused('validation')
+            );
+        }
     });
 });

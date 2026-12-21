@@ -107,7 +107,8 @@ serveur, une seule garde : `assertAccountPassword`
   `client/src/crypto/deviceKeys.ts`), et en fait une DEK prêtée à lui seul
   (voir [SECURITY_MODEL.md](./SECURITY_MODEL.md#la-dek-prêtée-à-une-exportation)),
   la session reste verrouillée. Du même mot de passe, la fenêtre tire les clés
-  du navigateur pour écrire le fichier compagnon
+  du navigateur et ouvre la paire de clés du compte pour écrire le fichier
+  compagnon
   ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#le-fichier-compagnon)), sans les
   garder.
 

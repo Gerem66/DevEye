@@ -18,6 +18,7 @@ import type Encryption from '@/Services/Encryption';
 import { cipherOfTier, createOpenCipher, type Cipher } from '@/Services/SecureStore';
 import { phoneContext } from '@/Services/sealContexts';
 import { SecretKeyService } from '@/Services/SecretKeyService';
+import { ownedWorkspaces } from './folders';
 import { NameBook, safeSegment } from './names';
 import type { ZipWriter } from './zip';
 
@@ -162,12 +163,7 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
         if (req.signal.aborted) throw new Error('Téléchargement interrompu');
     };
 
-    const owned = (
-        await q.query<{ id: number; kind: 'personal' | 'shared'; name: string; created: number }>(
-            'SELECT id, kind, name, created FROM workspaces WHERE owner_user_id = ? ORDER BY kind = ?, id',
-            [req.userId, 'shared']
-        )
-    ).map((w) => ({ ...w, id: Number(w.id) }));
+    const owned = await ownedWorkspaces(db.queryable, req.userId, names);
     const memberships = await q.query<{ id: number; name: string; owner: string }>(
         `SELECT w.id, w.name, u.username AS owner FROM workspace_members m
            JOIN workspaces w ON w.id = m.workspace_id JOIN users u ON u.id = w.owner_user_id
@@ -334,6 +330,21 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
         return tier;
     };
 
+    const copyKids = new Map<number, Promise<ReadonlySet<number>>>();
+    /** Les rangs des clés de membres dont le titulaire a un exemplaire dans un espace partagé : ce que son navigateur ouvrira. */
+    const copiesIn = (workspaceId: number): Promise<ReadonlySet<number>> => {
+        let kids = copyKids.get(workspaceId);
+        if (!kids) {
+            kids = (async () => {
+                const copies = await db.memberKeys.copies(workspaceId);
+                const mine = new Set(copies.filter((c) => c.user_id === req.userId).map((c) => c.key_id));
+                return new Set((await db.memberKeys.keys(workspaceId)).filter((k) => mine.has(k.id)).map((k) => k.kid));
+            })();
+            copyKids.set(workspaceId, kids);
+        }
+        return kids;
+    };
+
     /** Ce qu'une fonctionnalité écrit, sous son dossier ; une table d'une autre portée que celle du contexte est refusée. */
     const writerFor = (
         m: ExportModule,
@@ -368,6 +379,9 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
         // Une cellule de l'étage navigateur s'ouvre par la clé que le serveur en garde, s'il en garde une.
         const cells = host.clientCells.filter((c) => c.feature === report.id && c.table === table);
         const tier = cells.length > 0 ? await tierOf(workspaceId, report.id) : null;
+        // Dans un espace partagé, le navigateur du titulaire n'ouvre que les clés dont il a un exemplaire.
+        const shared = owned.find((w) => w.id === workspaceId)?.kind === 'shared';
+        const reach = tier && shared ? await copiesIn(workspaceId) : null;
         await rows(
             `${root}/${spec.file}`,
             exportTableRows(
@@ -381,7 +395,8 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
                 },
                 (blob) => {
                     const kid = sealedKid(blob);
-                    if (tier && kid !== null && tier.kids.has(kid) && !isHeld(tier, blob)) report.browserOnly++;
+                    const browser = tier && kid !== null && tier.kids.has(kid) && !isHeld(tier, blob);
+                    if (browser && (!reach || reach.has(kid))) report.browserOnly++;
                     else report.unreadable++;
                 }
             )
@@ -432,7 +447,7 @@ export async function writeAccountExport(zip: ZipWriter, host: ExportHost, req: 
     const folders: ExportReport['workspaces'] = [];
     for (const workspace of owned) {
         if (!(await req.stillValid())) throw new FeatureError('auth_invalid', 'Session révoquée pendant l’export');
-        const base = names.take(`Espaces/${workspace.name}`);
+        const base = workspace.folder;
         folders.push({ id: workspace.id, name: workspace.name, kind: workspace.kind, folder: base });
         await json(`${base}/espace.json`, await workspaceSheet(host, workspace.id, opener(workspace.id)));
         const [logo] = await q.query<{ logo: string | null }>('SELECT logo FROM workspaces WHERE id = ?', [

@@ -470,9 +470,11 @@ clientTier: {
   vient (`from`) quand elle existait avant. L'hôte s'en sert pour amener à
   l'étage ce qui était resté sous l'ancien (au démarrage là où il garde la clé,
   par le navigateur du compte sinon), pour faire resceller ce qu'une clé en
-  retrait scellait, et pour l'export du compte. Le module n'écrit rien de tout
-  cela. Une table déclarée ici figure aussi dans `accountExport.tables`, sa
-  colonne parmi les `sealed`.
+  retrait scellait, et pour l'export du compte : l'archive porte ce que le
+  serveur ouvre, le fichier compagnon ce que seul le navigateur ouvre, dans
+  l'espace personnel comme dans un espace partagé chiffré de bout en bout. Le
+  module n'écrit rien de tout cela. Une table déclarée ici figure aussi dans
+  `accountExport.tables`, sa colonne parmi les `sealed`.
 - **Une colonne qui mêle les étages** le dit par `where` : `'is_private = 1'`
   pour le contenu d'une note, cellule du navigateur quand elle est privée, blob
   de l'étage ouvert sinon. L'hôte ne touche alors qu'aux lignes retenues.

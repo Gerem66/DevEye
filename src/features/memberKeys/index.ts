@@ -2,6 +2,7 @@ import {
     maybeFeatureDescriptor,
     memberKeysDisable,
     memberKeysEnable,
+    memberKeysExport,
     memberKeysForget,
     memberKeysGrant,
     memberKeysMine,
@@ -15,11 +16,14 @@ import {
     type FeatureId,
     type LiveTopic,
     type MemberIdentity,
+    type MemberKeyCopy,
     type MemberKeyLease,
     type SealedFeature
 } from '@deveye/types';
 
 import type { Database } from '@/db';
+import type { FeatureKeyRow, MemberKeyRow } from '@/db/repos/memberKeys';
+import { ownedWorkspaces, type OwnedWorkspace } from '@/Services/accountExport/folders';
 import { nextWorkspaceKid, staleKeys } from '@/Services/clientKeys';
 import {
     featureTierKeysOf,
@@ -29,6 +33,7 @@ import {
     remainingUnder,
     resealCells,
     stalePage,
+    unheldPage,
     type TierScope
 } from '@/Services/clientTier';
 import type Encryption from '@/Services/Encryption';
@@ -55,6 +60,7 @@ import {
 import { hasLiveDek } from '@/Services/SecureStore';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
 import { moduleClientCells } from '../_sdk/register';
+import { exportedCells } from '../clientKeys';
 import { assertShared } from '../workspace/members';
 
 /**
@@ -126,6 +132,27 @@ async function heldBy(ctx: FeatureContext, feature: FeatureId, kid?: number): Pr
     return state;
 }
 
+/** Les exemplaires qu'un compte a de ces clés : ce que sa paire ouvre. */
+function copiesOf(keys: readonly FeatureKeyRow[], copies: readonly MemberKeyRow[], userId: number): MemberKeyCopy[] {
+    const byId = new Map(keys.map((key) => [key.id, key]));
+    return copies
+        .filter((copy) => copy.user_id === userId)
+        .flatMap((copy) => {
+            const key = byId.get(copy.key_id);
+            return key
+                ? [
+                      {
+                          kid: key.kid,
+                          state: key.state,
+                          sealed: copy.sealed,
+                          senderKey: copy.sender_key,
+                          sealedBy: copy.sealed_by
+                      }
+                  ]
+                : [];
+        });
+}
+
 export const memberKeysMineFeature: FeatureDefinition<
     typeof memberKeysMine.command,
     typeof memberKeysMine.input,
@@ -139,7 +166,6 @@ export const memberKeysMineFeature: FeatureDefinition<
         let joined: number | null = null;
         for (const state of await reconcile(ctx.db, ctx.workspaceId)) {
             if (!state.entitled.has(ctx.userId)) continue;
-            const kinds = new Map(state.keys.map((key) => [key.id, key]));
             const holders = holdersOf(state);
             let since: number | null = null;
             if (!holders.includes(ctx.userId)) {
@@ -153,22 +179,7 @@ export const memberKeysMineFeature: FeatureDefinition<
             features.push({
                 feature: state.row.feature,
                 current: state.current.kid,
-                copies: state.copies
-                    .filter((copy) => copy.user_id === ctx.userId)
-                    .flatMap((copy) => {
-                        const key = kinds.get(copy.key_id);
-                        return key
-                            ? [
-                                  {
-                                      kid: key.kid,
-                                      state: key.state,
-                                      sealed: copy.sealed,
-                                      senderKey: copy.sender_key,
-                                      sealedBy: copy.sealed_by
-                                  }
-                              ]
-                            : [];
-                    }),
+                copies: copiesOf(state.keys, state.copies, ctx.userId),
                 holders,
                 since,
                 ...(await staleOf(ctx.db, ctx.crypt, ctx.workspace, state.row.feature)),
@@ -655,6 +666,86 @@ export const memberKeysResealFeature: FeatureDefinition<
     }
 });
 
+/** Où `memberKeys.export` reprend : une fonctionnalité d'un espace, et la reprise de ses cellules, `null` quand elle est finie. */
+interface ExportCursor {
+    workspaceId: number;
+    feature: string;
+    after: string | null;
+}
+
+const exportCursor = (at: ExportCursor): string =>
+    Buffer.from(JSON.stringify([at.workspaceId, at.feature, at.after])).toString('base64url');
+
+function exportCursorOf(text: string): ExportCursor {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
+    } catch {
+        parsed = null;
+    }
+    const [workspaceId, feature, after] = Array.isArray(parsed) ? (parsed as unknown[]) : [];
+    if (
+        typeof workspaceId !== 'number' ||
+        !Number.isSafeInteger(workspaceId) ||
+        typeof feature !== 'string' ||
+        (after !== null && typeof after !== 'string')
+    ) {
+        throw new FeatureError('validation', 'Reprise inconnue');
+    }
+    return { workspaceId, feature, after };
+}
+
+export const memberKeysExportFeature: FeatureDefinition<
+    typeof memberKeysExport.command,
+    typeof memberKeysExport.input,
+    typeof memberKeysExport.output
+> = defineFeature({
+    ...memberKeysExport,
+    access: { scope: 'account' },
+    handler: async (ctx, input) => {
+        const from = input.after === undefined ? null : exportCursorOf(input.after);
+        // L'archive ne porte que les espaces que le compte possède : le fichier qui la complète aussi.
+        const todo: { workspace: OwnedWorkspace; feature: string; keys: FeatureKeyRow[] }[] = [];
+        for (const workspace of await ownedWorkspaces(ctx.db.queryable, ctx.userId)) {
+            if (workspace.kind !== 'shared' || (from && workspace.id < from.workspaceId)) continue;
+            const keys = await ctx.db.memberKeys.keys(workspace.id);
+            for (const feature of [...new Set(keys.map((key) => key.feature))].sort()) {
+                const done =
+                    from?.workspaceId === workspace.id &&
+                    (feature < from.feature || (feature === from.feature && from.after === null));
+                if (!done) todo.push({ workspace, feature, keys: keys.filter((key) => key.feature === feature) });
+            }
+        }
+        for (const [i, { workspace, feature, keys }] of todo.entries()) {
+            const scope: TierScope = { id: workspace.id, kind: workspace.kind, ownerUserId: ctx.userId };
+            const resumed = from?.workspaceId === workspace.id && from.feature === feature;
+            const page = await unheldPage(
+                ctx.db.queryable,
+                cellsOf(feature),
+                workspace.id,
+                await featureTierKeysOf(ctx.db, ctx.crypt, scope, feature),
+                resumed ? (from.after ?? undefined) : undefined
+            );
+            if (page.cells.length === 0) continue;
+            const at = { workspaceId: workspace.id, feature };
+            return {
+                sealed: {
+                    ...at,
+                    copies: copiesOf(keys, await ctx.db.memberKeys.copies(workspace.id), ctx.userId)
+                },
+                cells: exportedCells(workspace.folder, page.cells),
+                next:
+                    page.next !== null
+                        ? exportCursor({ ...at, after: page.next })
+                        : i + 1 < todo.length
+                          ? exportCursor({ ...at, after: null })
+                          : null
+            };
+        }
+        return { sealed: null, cells: [], next: null };
+    }
+});
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const memberKeysFeatures: FeatureDefinition<string, any, any>[] = [
     memberKeysMineFeature,
@@ -668,5 +759,6 @@ export const memberKeysFeatures: FeatureDefinition<string, any, any>[] = [
     memberKeysRotatePutFeature,
     memberKeysRotateFinishFeature,
     memberKeysStaleFeature,
-    memberKeysResealFeature
+    memberKeysResealFeature,
+    memberKeysExportFeature
 ];

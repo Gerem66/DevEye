@@ -600,6 +600,12 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   les annonce avec les clés de l'espace (`clientKeys.workspace`, `lost`) ; le
   navigateur reconnaît par eux une cellule qui ne s'ouvrira plus
   (`cipher.isLost`), et le coffre propose de retirer ces entrées.
+- **L'export du propriétaire** (`memberKeys.export`). L'archive d'un compte
+  porte les espaces qu'il possède, et le serveur n'ouvre pas ces cellules.
+  Il les rend donc scellées au navigateur du propriétaire, avec ses
+  exemplaires de la clé, sans exiger de session déverrouillée : rien de ce
+  qu'il envoie n'est lisible sans la paire du compte. Un membre qui détient
+  la clé sans posséder l'espace ne reçoit rien.
 - **À l'écran** : un membre qui attend, ou qui est bloqué, voit à la place de
   la fonctionnalité ce qui lui manque et qui détient la clé (`ClientKeyGate`) ;
   quand plus personne ne la détient, la porte ouvre les réglages.
@@ -638,6 +644,12 @@ Limites à connaître, en plus de celles de l'étage navigateur :
   récupération, le contenu est perdu pour tout le monde. Qui est seul à détenir
   une clé le lit dans l'onglet « Chiffrement ». Abandonner la clé rend la
   fonctionnalité utilisable, pas son contenu.
+- Le serveur ne sait pas qu'un détenteur a perdu son mot de passe : son
+  exemplaire est toujours là, et la clé ne s'abandonne pas tant qu'il compte.
+  Il faut d'abord lui retirer le droit d'ouvrir la fonctionnalité (le retirer
+  de l'espace, changer son rôle). Le propriétaire de l'espace garde toujours
+  ce droit : s'il est le seul détenteur et ne peut plus se connecter, la clé
+  ne s'abandonne pas.
 - Une sauvegarde de la base antérieure à l'activation, ou à la fin de la
   conversion, garde le contenu sous la clé de l'espace, que le serveur ouvre.
 - Retirer le chiffrement rend le contenu au serveur : c'est une décision de
@@ -645,8 +657,10 @@ Limites à connaître, en plus de celles de l'étage navigateur :
   l'onglet « Chiffrement » et dans le journal d'audit, sans avoir à
   l'approuver.
 - Le serveur sait qui détient la clé, qui l'attend, et depuis quand.
-- L'export du compte n'ouvre pas ces cellules
-  ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#le-fichier-compagnon)).
+- L'export du compte sort ces cellules par le navigateur du propriétaire de
+  l'espace, dans un fichier en clair que le serveur ne voit pas
+  ([ACCOUNT_EXPORT.md](./ACCOUNT_EXPORT.md#le-fichier-compagnon)). S'il ne
+  détient pas la clé, elles ne sortent pas ; un membre ne les exporte jamais.
 
 ## La DEK prêtée à une exportation
 

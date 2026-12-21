@@ -9,7 +9,8 @@ import {
     clientKeysWorkspace
 } from '@deveye/types';
 
-import { NameBook, safeSegment } from '@/Services/accountExport/names';
+import { ownedWorkspaces } from '@/Services/accountExport/folders';
+import { safeSegment } from '@/Services/accountExport/names';
 import {
     addWrappedClientKey,
     listClientKeys,
@@ -25,7 +26,8 @@ import {
     resealCells,
     stalePage,
     tierKeysOf,
-    unheldPage
+    unheldPage,
+    type ExportCell
 } from '@/Services/clientTier';
 import { defineFeature, FeatureError, type FeatureContext, type FeatureDefinition } from '../_define';
 import { clientCellExportPath, moduleClientCells } from '../_sdk/register';
@@ -208,6 +210,21 @@ export const clientKeysDropFeature: FeatureDefinition<
     }
 });
 
+/** Les cellules d'une page de l'export, chacune sous le fichier de l'archive qui l'a laissée vide, dans le dossier de son espace. */
+export const exportedCells = (folder: string, cells: readonly ExportCell[]) =>
+    cells.map(({ cell, key, sealed }) => {
+        const place = clientCellExportPath(cell);
+        return {
+            path: `${folder}/${safeSegment(place.folder)}/${place.file}`,
+            key: Object.fromEntries(cell.key.map((column, i) => [column, key[i]])),
+            column: cell.column,
+            json: place.json,
+            feature: cell.feature,
+            label: cell.label,
+            sealed
+        };
+    });
+
 export const clientKeysExportFeature: FeatureDefinition<
     typeof clientKeysExport.command,
     typeof clientKeysExport.input,
@@ -223,23 +240,10 @@ export const clientKeysExportFeature: FeatureDefinition<
             await tierOf(ctx),
             input.after
         );
-        // Le dossier que l'archive donne à cet espace : le premier qu'elle nomme.
-        const folder = new NameBook().take(`Espaces/${ctx.workspace.name}`);
-        return {
-            next: page.next,
-            cells: page.cells.map(({ cell, key, sealed }) => {
-                const place = clientCellExportPath(cell);
-                return {
-                    path: `${folder}/${safeSegment(place.folder)}/${place.file}`,
-                    key: Object.fromEntries(cell.key.map((column, i) => [column, key[i]])),
-                    column: cell.column,
-                    json: place.json,
-                    feature: cell.feature,
-                    label: cell.label,
-                    sealed
-                };
-            })
-        };
+        const owned = await ownedWorkspaces(ctx.db.queryable, ctx.userId);
+        const folder = owned.find((workspace) => workspace.id === ctx.workspaceId)?.folder;
+        if (folder === undefined) throw new FeatureError('not_found', 'Espace personnel introuvable');
+        return { next: page.next, cells: exportedCells(folder, page.cells) };
     }
 });
 

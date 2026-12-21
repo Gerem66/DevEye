@@ -45,6 +45,7 @@ type Standing = CommandOutput<'memberKeys.status'>;
 type Pending = CommandOutput<'memberKeys.pending'>;
 type Begun = CommandOutput<'memberKeys.rotateBegin'>;
 type Finished = CommandOutput<'memberKeys.rotateFinish'>;
+type Exported = CommandOutput<'memberKeys.export'>;
 type Listed = { entries: { id: number; sealed: string | null }[] };
 
 const VAULT = 'password';
@@ -486,6 +487,52 @@ export const memberKeys: E2eScenario = {
                         entry('du membre'),
                     'Le propriétaire ne relit pas ce que le membre a scellé'
                 );
+            }
+        },
+        {
+            label: 'L’export du propriétaire rend le coffre et ses exemplaires de la clé : celui du membre n’en rend rien',
+            run: async (ctx) => {
+                const [owner, member] = ctx.accounts;
+                const page = await owner.client.send<Exported>('memberKeys.export', {});
+                check(
+                    page.sealed?.workspaceId === shared(ctx).workspaceId && page.sealed.feature === VAULT,
+                    'L’export ne nomme pas le coffre de cet espace'
+                );
+                check(
+                    page.cells.length === 4 && page.next === null,
+                    `Quatre cellules attendues, reçu ${page.cells.length}`
+                );
+                check(
+                    page.cells.every(
+                        (c) =>
+                            c.feature === VAULT &&
+                            /^Espaces\/Essai du coffre de bout en bout\/.+\/mots-de-passe\.json$/.test(c.path)
+                    ),
+                    `Chemin inattendu : ${page.cells[0]?.path}`
+                );
+                const opened = await openMemberKeys(
+                    deviceCrypto,
+                    { ...shared(ctx), feature: VAULT },
+                    deviceOf(ctx, owner).self,
+                    page.sealed.copies
+                );
+                const cipher = cellCipher(deviceCrypto, VAULT, { current: memberKid(ctx), keys: opened });
+                const plain = await Promise.all(page.cells.map((c) => cipher.open(c.sealed, CELL)));
+                check(
+                    plain.includes(entry('un')) && plain.includes(entry('du membre')),
+                    'Les cellules exportées ne se rouvrent pas avec l’exemplaire du propriétaire'
+                );
+                // L'espace personnel du propriétaire n'en porte aucune : elles ne passent que par ici.
+                const own = await owner.client.send<{ cells: unknown[] }>('clientKeys.export', {});
+                check(own.cells.length === 0, 'Le coffre partagé sort aussi par l’export de l’espace personnel');
+
+                // Le membre détient la clé, mais l'archive de son compte ne porte pas cet espace.
+                const theirs = await member.client.send<Exported>('memberKeys.export', {});
+                check(
+                    theirs.sealed === null && theirs.cells.length === 0 && theirs.next === null,
+                    'Le membre reçoit le coffre d’un espace qui n’est pas le sien'
+                );
+                await expectRefusal(owner.client.send('memberKeys.export', { after: 'inconnue' }), 'validation');
             }
         },
         {
