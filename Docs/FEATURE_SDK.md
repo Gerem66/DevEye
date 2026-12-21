@@ -757,6 +757,14 @@ source, `admit` et `settle` dans la transaction de destination. Uptime,
 Audience, Bases de données, Déploiements, Git, Mail, Notes, Projets, Tableau
 blanc et Stores se copient.
 
+Un élément que le serveur ne sait pas lire, scellé par le navigateur sous une
+clé à lui (`newItemKey`), le dit dans son plan (`byClient`). L'app ne lit alors
+aucune ligne : elle confie la copie, et le changement d'espace, au `carryItem`
+de l'entrée client du module, qui reçoit les clés de l'étage navigateur des
+deux côtés (`ItemCarryContext`), l'ouvre ici et l'écrit là-bas par ses propres
+commandes (`sendTo`). C'est le chemin d'un tableau blanc chiffré de bout en
+bout ([SHARING.md](./SHARING.md), « Un élément scellé sous sa propre clé »).
+
 Une colonne qui tient le condensé à clé d'une valeur chiffrée se déclare dans
 l'arbre (`digests` : la colonne, l'usage, la portée `'workspace'` ou `'item'`,
 la colonne scellée d'où la valeur se tire, et la fonction qui l'en extrait,
@@ -1172,4 +1180,4 @@ Par service créé (`FeatureService`) : `start`, `stop`, `agentHooks`,
 
 Par entrée client (`FeatureClient`) : `Widget`, `Full`, `AccountView`,
 `AdminTabs`, `Art`, `settingsPanels`, `TopbarWidget`, `cacheDurationMinutes`,
-`preload`, `holdSecrecy`, `providers`.
+`preload`, `holdSecrecy`, `carryItem`, `providers`.

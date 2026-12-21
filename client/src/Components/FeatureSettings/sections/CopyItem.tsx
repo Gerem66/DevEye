@@ -13,10 +13,10 @@ import { useRemoteTargets } from '@/sdk/remoteTargets';
 import { runTask } from '@/sdk/tasks';
 import { invalidate, type ResourceKey } from '@/stores/invalidation';
 import { UnlockCancelledError } from '@/stores/secrecy';
-import { TaskError, useTaskRecords } from '@/stores/tasks';
+import { TaskError, useTaskRecords, type TaskContext } from '@/stores/tasks';
 import { useWorkspacesHere, useWorkspaceState, workspaceKey } from '@/stores/workspace';
 
-import { copyItem, previewCopy, type CopyDestination, type CopyStep } from '../copyItem';
+import { carryItem, copyItem, previewCopy, type CopyDestination, type CopyStep } from '../copyItem';
 import styles from '../FeatureSettings.module.css';
 
 interface Props {
@@ -24,6 +24,14 @@ interface Props {
     itemId: string;
     /** Le nom de l'élément, pour la ligne de sa copie dans la zone des opérations. */
     itemLabel?: string;
+    /**
+     * L'élément change d'espace au lieu d'y laisser un double : pour celui que
+     * le client de son module porte lui-même, qui le retire d'ici une fois
+     * écrit là-bas.
+     */
+    leave?: boolean;
+    /** L'élément est parti : la fiche n'a plus rien à montrer. */
+    onGone?: () => void;
 }
 
 /** Le serveur ne tient qu'un transfert par compte : le suivant chasserait celui qui court. */
@@ -44,9 +52,10 @@ const STEP_LABEL: Record<CopyStep, string> = {
 
 /**
  * « Copier vers » : l'élément reste ici, un double naît ailleurs, dans un espace
- * d'ici ou d'une instance distante. Rien ne relie ensuite les deux.
+ * d'ici ou d'une instance distante. Rien ne relie ensuite les deux. Avec
+ * `leave`, « Changer d'espace » : le même chemin, puis l'élément quitte celui-ci.
  */
-export default function CopyItem({ feature, itemId, itemLabel }: Props) {
+export default function CopyItem({ feature, itemId, itemLabel, leave = false, onGone }: Props) {
     const { activeId, activeInstanceId } = useWorkspaceState();
     // Les espaces de l'instance de l'élément, puis ceux des autres instances.
     const workspaces = useWorkspacesHere();
@@ -56,20 +65,24 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
     const [error, setError] = useState<ErrorNoteInput | null>(null);
     const [done, setDone] = useState<string | null>(null);
     const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
-    // Quel que soit l'élément ou l'espace d'où elle est partie.
-    const copies = useTaskRecords().filter((task) => task.state === 'running' && task.key === COPY_KEY);
-    const copying = copies.length > 0;
-    const { dem, Dem } = itemNounForms(feature);
+    const title = leave ? 'Déplacement vers un autre espace' : 'Copie vers un autre espace';
+    // Quel que soit l'élément ou l'espace d'où il est parti.
+    const transfers = useTaskRecords().filter((task) => task.state === 'running' && task.key === COPY_KEY);
+    const copying = transfers.length > 0;
+    const { dem, Dem, Def } = itemNounForms(feature);
 
     const targets = useMemo<Target[]>(() => {
-        const here = workspaces.map((w) => ({
-            key: workspaceKey({ instanceId: activeInstanceId, id: w.id }),
-            instanceId: activeInstanceId,
-            workspaceId: w.id,
-            instanceLabel: 'cette instance',
-            name: w.id === activeId ? `${w.name} (cet espace)` : w.name,
-            unavailable: null
-        }));
+        // On ne déplace pas un élément là où il est déjà.
+        const here = workspaces
+            .filter((w) => !leave || w.id !== activeId)
+            .map((w) => ({
+                key: workspaceKey({ instanceId: activeInstanceId, id: w.id }),
+                instanceId: activeInstanceId,
+                workspaceId: w.id,
+                instanceLabel: 'cette instance',
+                name: w.id === activeId ? `${w.name} (cet espace)` : w.name,
+                unavailable: null
+            }));
         const elsewhere = remote.map((t) => ({
             key: t.key,
             instanceId: t.instanceId,
@@ -79,11 +92,14 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
             unavailable: t.unavailable
         }));
         return [...here, ...elsewhere];
-    }, [workspaces, remote, activeId, activeInstanceId]);
+    }, [workspaces, remote, activeId, activeInstanceId, leave]);
 
     const explain = (e: unknown, fallback: string): ErrorNoteInput => {
         if (e instanceof UnlockCancelledError) {
-            return { message: 'Copie annulée : le mot de passe n’a pas été saisi.', code: 'locked' };
+            return {
+                message: `${leave ? 'Déplacement annulé' : 'Copie annulée'} : le mot de passe n’a pas été saisi.`,
+                code: 'locked'
+            };
         }
         if (e instanceof WsError && e.code === 'closed')
             return { message: 'Cette instance ne répond plus.', code: 'closed' };
@@ -98,21 +114,31 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
         setDone(null);
         void previewCopy(feature, itemId, to)
             .then(({ plan, target }) => {
-                const blocker = plan.blockers[0] ?? target.blockers[0];
+                const blocker =
+                    plan.blockers[0] ??
+                    target.blockers[0] ??
+                    (leave && !plan.byClient ? `${Dem} ne change pas d’espace par ce chemin.` : undefined);
                 if (blocker) {
                     setError({ message: blocker, code: 'conflict' });
                     return;
                 }
                 setConfirm({
-                    title: `Copier vers « ${target.workspaceName} » ?`,
-                    confirmLabel: 'Copier',
-                    tone: 'primary',
+                    title: `${leave ? 'Déplacer' : 'Copier'} vers « ${target.workspaceName} » ?`,
+                    confirmLabel: leave ? 'Déplacer' : 'Copier',
+                    ...(leave ? {} : { tone: 'primary' as const }),
                     description: (
                         <>
-                            <p>
-                                {Dem} reste ici. Un double est créé dans « {target.workspaceName} », chiffré sous la clé
-                                de cet espace. Les deux vivent ensuite chacun leur vie.
-                            </p>
+                            {leave ? (
+                                <p>
+                                    {Dem} quittera cet espace : votre navigateur l’ouvre ici, l’écrit dans «{' '}
+                                    {target.workspaceName} », puis l’efface d’ici.
+                                </p>
+                            ) : (
+                                <p>
+                                    {Dem} reste ici. Un double est créé dans « {target.workspaceName} », chiffré sous la
+                                    clé de cet espace. Les deux vivent ensuite chacun leur vie.
+                                </p>
+                            )}
                             {plan.tier === 'session' && target.tier === 'open' && (
                                 <p>
                                     Ici, votre mot de passe protège {dem}. « {target.workspaceName} » est un espace
@@ -122,13 +148,13 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
                             {plan.tier === 'client' && target.tier === 'open' && (
                                 <p>
                                     Ici, votre navigateur chiffre {dem} lui-même. « {target.workspaceName} » est un
-                                    espace partagé, qui n’a pas ce niveau de protection : ses membres pourront lire la
-                                    copie, et le serveur aussi.
+                                    espace partagé, qui n’a pas ce niveau de protection : ses membres pourront lire{' '}
+                                    {leave ? dem : 'la copie'}, et le serveur aussi.
                                 </p>
                             )}
                             {plan.carries.length > 0 && (
                                 <>
-                                    <p>La copie emporte aussi :</p>
+                                    <p>{leave ? 'Le déplacement' : 'La copie'} emporte aussi :</p>
                                     <ul className={styles.usageList}>
                                         {plan.carries.map((line) => (
                                             <li key={line}>{line}</li>
@@ -138,7 +164,7 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
                             )}
                             {plan.drops.length > 0 && (
                                 <>
-                                    <p>La copie n’emporte pas :</p>
+                                    <p>{leave ? 'Le déplacement' : 'La copie'} n’emporte pas :</p>
                                     <ul className={styles.usageList}>
                                         {plan.drops.map((line) => (
                                             <li key={line}>{line}</li>
@@ -148,19 +174,31 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
                             )}
                         </>
                     ),
-                    onConfirm: () => run(to, target.workspaceName)
+                    onConfirm: () =>
+                        run(
+                            to,
+                            target.workspaceName,
+                            plan.byClient ? { sealedThere: target.tier === 'client', leave } : null
+                        )
                 });
             })
-            .catch((e: unknown) => setError(explain(e, 'Copie impossible à préparer.')))
+            .catch((e: unknown) => setError(explain(e, `${leave ? 'Déplacement' : 'Copie'} impossible à préparer.`)))
             .finally(() => setBusy(false));
     };
 
-    const run = (to: Target, workspaceName: string): void => {
+    /** `carried` : le client du module porte l'élément lui-même, la source ne le lit pas. */
+    const run = (to: Target, workspaceName: string, carried: { sealedThere: boolean; leave: boolean } | null): void => {
         setConfirm(null);
         setBusy(true);
-        const copied = `Une copie de ${dem} est maintenant dans « ${workspaceName} ».`;
-        const refused = `Copie vers « ${workspaceName} » impossible.`;
+        const copied = leave
+            ? `${Dem} est maintenant dans « ${workspaceName} ».`
+            : `Une copie de ${dem} est maintenant dans « ${workspaceName} ».`;
+        const refused = `${leave ? 'Déplacement' : 'Copie'} vers « ${workspaceName} » impossible.`;
         const abort = new AbortController();
+        const report =
+            (task: Pick<TaskContext, 'report'>) =>
+            (step: CopyStep, value: number): void =>
+                task.report({ value, step: STEP_LABEL[step] });
         // Le transfert passe par ce navigateur : réduit, il continue, mais
         // fermer l'onglet le laisserait à moitié fait, que la destination jette.
         void runTask(
@@ -168,22 +206,27 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
                 feature,
                 itemId,
                 key: COPY_KEY,
-                title: 'Copie vers un autre espace',
+                title,
                 subject: itemLabel ? `« ${itemLabel} » vers « ${workspaceName} »` : `Vers « ${workspaceName} »`,
-                description: 'Lecture ici, transfert par ce navigateur, puis écriture dans l’espace d’arrivée.',
+                description: leave
+                    ? 'Lecture ici, écriture dans l’espace d’arrivée par ce navigateur, puis suppression ici.'
+                    : 'Lecture ici, transfert par ce navigateur, puis écriture dans l’espace d’arrivée.',
                 local: true,
                 done: copied,
                 failed: (e) => explain(e, refused),
                 cancel: () => abort.abort()
             },
-            (task) =>
-                copyItem(feature, itemId, to, (step, value) => task.report({ value, step: STEP_LABEL[step] }), {
-                    signal: abort.signal,
-                    beforePrompt: task.raise
-                })
+            (task) => {
+                const hooks = { signal: abort.signal, beforePrompt: task.raise };
+                return carried
+                    ? carryItem(feature, itemId, to, carried, report(task), hooks)
+                    : copyItem(feature, itemId, to, report(task), hooks);
+            }
         )
             .then(() => {
-                setDone(copied);
+                // La fiche d'un élément parti s'en va avant que ses ressources ne soient ravivées.
+                if (leave) onGone?.();
+                else setDone(copied);
                 // Copié dans l'espace où l'on se trouve, sa liste vient de changer.
                 for (const key of moduleManifest(feature)?.resources ?? []) invalidate(key as ResourceKey);
             })
@@ -196,12 +239,12 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
 
     return (
         <div className={styles.field}>
-            <span className={styles.fieldLabel}>Copier vers</span>
+            <span className={styles.fieldLabel}>{leave ? 'Changer d’espace' : 'Copier vers'}</span>
             <div className={styles.fieldWithAction}>
                 <SearchSelect
                     value={choice}
                     disabled={busy}
-                    aria-label={`Copier ${dem} vers`}
+                    aria-label={`${leave ? 'Déplacer' : 'Copier'} ${dem} vers`}
                     placeholder='Choisir un espace…'
                     options={targets.map((t) => ({
                         value: t.key,
@@ -212,18 +255,23 @@ export default function CopyItem({ feature, itemId, itemLabel }: Props) {
                     onChange={setChoice}
                 />
                 <Button variant='secondary' disabled={busy || copying || choice === ''} onClick={ask}>
-                    Copier…
+                    {leave ? 'Déplacer…' : 'Copier…'}
                 </Button>
             </div>
             <span className={styles.fieldHint}>
                 {copying
-                    ? 'Une copie est déjà en cours : attendez sa fin pour en lancer une autre.'
-                    : 'Un double indépendant, dans un autre de vos espaces ou sur une instance distante où vous êtes connecté. Ce qu’il n’emporte pas est nommé avant confirmation.'}
+                    ? 'Un transfert est déjà en cours : attendez sa fin pour en lancer un autre.'
+                    : leave
+                      ? `${Def} quitte cet espace pour de bon : votre navigateur l’ouvre ici, l’écrit dans l’espace choisi, puis l’efface d’ici. Sa fiche se referme ensuite.`
+                      : 'Un double indépendant, dans un autre de vos espaces ou sur une instance distante où vous êtes connecté. Ce qu’il n’emporte pas est nommé avant confirmation.'}
             </span>
-            {/* La barre du haut est sous le voile des réglages : la copie réduite se suit ici. */}
-            {copies.map((task) => (
-                <TaskProgress key={task.id} task={task} />
-            ))}
+            {/* La barre du haut est sous le voile des réglages : le transfert réduit se suit ici,
+                sous le champ de son geste quand la fiche montre copie et déplacement. */}
+            {transfers
+                .filter((task) => task.title === title)
+                .map((task) => (
+                    <TaskProgress key={task.id} task={task} />
+                ))}
             <ErrorNote note={error} />
             {done && <p className={styles.sectionHint}>{done}</p>}
 

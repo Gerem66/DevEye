@@ -413,7 +413,7 @@ describe('un tableau scellé, une fois créé', () => {
         assert.equal((await handlerFor(whiteboardJoin)(locked, { boardId, clientId: CLIENT })).sealed?.key, KEY);
     });
 
-    it('ne se duplique, ne se projette ni ne se copie par le serveur, et ne dit pas son titre', async () => {
+    it('ne se duplique ni ne se projette par le serveur, qui confie sa copie au navigateur, et ne dit pas son titre', async () => {
         const b = await withBoards();
         await assert.rejects(handlerFor(whiteboardDuplicate)(b.ctx, { boardId: b.sealed }), {
             code: 'validation'
@@ -426,8 +426,10 @@ describe('un tableau scellé, une fois créé', () => {
         assert.equal(await items.labelOf(b.repo, identity, String(b.ordinary), 1), 'Budget');
 
         const plan = await items.copy!.plan!({ repo: b.repo, itemId: String(b.sealed), workspaceId: 1 } as never);
-        assert.equal(plan.blockers.length, 1);
+        // Le serveur ne lit pas le tableau scellé : il confie sa copie au navigateur.
+        assert.deepEqual(plan, { blockers: [], drops: [], byClient: true });
         const free = await items.copy!.plan!({ repo: b.repo, itemId: String(b.ordinary), workspaceId: 1 } as never);
         assert.deepEqual(free.blockers, []);
+        assert.equal(free.byClient, undefined);
     });
 });

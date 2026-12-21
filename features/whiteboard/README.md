@@ -155,8 +155,9 @@ l'export SVG) ne se chargent qu'à l'ouverture d'un tableau.
 
 `shareTier: 'perItem'` : un tableau ordinaire se projette dans un autre espace,
 où ses membres le dessinent selon leur rôle. Sa scène reste scellée sous la clé
-de son espace d'origine. Un tableau chiffré de bout en bout ne se projette, ne
-se déplace, ne se copie ni ne se duplique : le serveur ne sait pas le relire.
+de son espace d'origine. Un tableau chiffré de bout en bout ne se projette
+pas, et le serveur ne sait pas le relire : c'est le navigateur qui le copie, le
+déplace et le duplique ([plus bas](#copier-déplacer-dupliquer)).
 
 - **Copier** duplique la ligne et ses images : chaque objet est recopié tel
   quel sous une nouvelle clé, le scellé ne dépendant pas du chemin. La copie
@@ -264,6 +265,36 @@ son thème, le nombre de ses éléments, leurs identifiants, versions, ordre et
 tailles, lesquels montrent une image, la sélection et le laser de chacun, qui
 dessine et quand. Il peut supprimer, retenir ou rejouer une version d'un
 élément ; il ne peut ni la lire ni en forger une.
+
+### Copier, déplacer, dupliquer
+
+Le plan de copie d'un tableau scellé dit `byClient` (`src/server/copy.ts`) :
+l'app ne lit aucune ligne et confie le tableau à `carryBoard`
+(`src/client/carry.ts`, le `carryItem` de l'entrée client). Le navigateur
+s'assoit dans le tableau, ouvre sa clé, ses éléments et ses images, puis
+l'écrit dans l'espace d'arrivée par `whiteboard.add` et `whiteboard.fileAdd` :
+
+- sous une clé neuve quand l'arrivée a des clés de navigateur (un espace
+  personnel), si bien que rien de la copie ne s'ouvre sous la clé de
+  l'original ;
+- en tableau ordinaire quand elle n'en a pas (un espace partagé), ce que la
+  confirmation dit avant.
+
+Il refuse plutôt que d'affaiblir en silence : là où les tableaux scellés sont
+interdits (`sealable`), et vers un compte sans chiffrement par mot de passe
+depuis un compte qui l'a. Un élément ou une image qui ne s'ouvre pas arrête
+tout. Les éléments supprimés et les images qu'aucun élément ne montre ne sont
+pas portés. Un tableau écrit à moitié (une image refusée, une annulation) est
+retiré de l'arrivée.
+
+**Déplacer** est la même copie, suivie de la suppression de l'original
+(`whiteboard.remove`) : si elle échoue, le tableau est aux deux endroits et
+l'écran le dit. **Dupliquer**, dans la vue, refait le tableau dans son espace
+sous une clé neuve, et son titre ne passe pas par le serveur. L'import chiffré
+d'un `.excalidraw` écrit par le même chemin.
+
+`src/contracts/transfer.ts` tient la routine (`openSealedBoard`, `writeBoard`),
+jouée par le client et par le parcours d'essai du serveur.
 
 ### Dans le navigateur
 

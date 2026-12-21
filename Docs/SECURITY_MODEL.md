@@ -1385,9 +1385,20 @@ blobs `I1.<…>`).
   mémoire avec celle de l'étage. Le dessin déjà ouvert, lui, reste dans la
   mémoire de l'onglet, sous le voile. Tant qu'un tableau scellé est ouvert, la
   session ne se verrouille pas par inactivité.
-- **Ce qui ne se fait plus par le serveur** : projeter le tableau dans un
-  autre espace, le déplacer, le copier, le dupliquer, l'écrire dans l'export
-  des données (il y est cité, sans titre ni fichier).
+- **Ce que le serveur ne fait plus.** Il ne projette pas le tableau dans un
+  autre espace, et personne d'autre non plus : sa clé ne quitte pas l'espace.
+  Il ne le copie, ne le déplace ni ne le duplique : le navigateur s'en charge
+  (`features/whiteboard/src/client/carry.ts`). Il rouvre éléments et images
+  sous la clé du tableau et les réécrit sous une clé neuve, tirée pour
+  l'arrivée, si bien que tenir l'original n'ouvre pas la copie. Vers un espace
+  sans clés de navigateur (un espace partagé), le tableau arrive ordinaire,
+  lisible par ses membres et par le serveur, après une confirmation qui le
+  dit. Là où ces tableaux sont interdits, ou vers un compte sans chiffrement
+  par mot de passe depuis un compte qui l'a, le navigateur refuse au lieu
+  d'affaiblir en silence. Un élément ou une image qui ne s'ouvre pas arrête
+  tout : rien n'est copié à moitié. Le titre d'un tableau dupliqué ne passe
+  pas par le serveur. L'export des données cite le tableau, sans titre ni
+  fichier.
 - **Ce qui sort du chiffrement.** Un `.excalidraw` enregistré depuis l'éditeur
   est un fichier en clair sur le poste. Le titre, lui, ne sort pas : ce que le
   module donne aux autres (la liste des Projets) dit « Tableau chiffré ».

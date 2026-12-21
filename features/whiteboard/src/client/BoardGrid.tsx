@@ -7,7 +7,6 @@ import {
     formatBytesFr,
     invalidate,
     pickFiles,
-    randomUuid,
     SegmentedControl,
     StickyHeader,
     UsageMeter,
@@ -19,9 +18,10 @@ import {
 import type { ClientKeyProtection } from '@deveye/types/sdk/client';
 import { useEffect, useState, type ReactNode } from 'react';
 
-import { ELEMENT_MAX_CHARS, type BoardSummary } from '../contracts/domain';
+import type { BoardSummary } from '../contracts/domain';
 import { manifest } from '../manifest';
 import { api } from './api';
+import { importBoard } from './carry';
 import { EXCALIDRAW_SOURCE, updatedLabel } from './format';
 import { parseExcalidraw, type ImportedBoard } from './importFile';
 import { boardTitle, newBoardSeal, sealLabel, type BoardSeal } from './sealed';
@@ -76,61 +76,8 @@ export function usePreviews(
     return new Map([...cache].map(([id, entry]) => [id, entry.dataURL]));
 }
 
-/** Un `.excalidraw` importé en tableau scellé : tout part scellé sous une clé tirée ici. */
-async function importSealed(parsed: ImportedBoard): Promise<BoardSummary> {
-    const { board, codec } = await withClientKey(manifest, async (tier) => {
-        const { key, codec } = await newBoardSeal(tier);
-        const elements = (await Promise.all(parsed.elements.map((el) => codec.sealElement(el)))).filter(
-            (el) => JSON.stringify(el).length < ELEMENT_MAX_CHARS
-        );
-        const sealed = { key, title: await codec.sealTitle(parsed.title) };
-        const input = { title: '', sealed, elements, filesBytes: parsed.filesBytes, appearance: parsed.appearance };
-        const created = await withSecrecy(() => api.send('whiteboard.add', input, { timeoutMs: 60_000 }));
-        return { board: created.board, codec };
-    });
-    if (parsed.files.length === 0) return board;
-    // Un siège dans la séance : un compte qui valide chaque action ne redonne pas son mot de passe à chaque image.
-    const seat = { boardId: board.id, clientId: randomUuid() };
-    await withSecrecy(() => api.send('whiteboard.join', seat));
-    try {
-        for (const file of parsed.files) {
-            const sealed = await codec.sealFile(file);
-            if (sealed === null) continue;
-            await api.send(
-                'whiteboard.fileAdd',
-                { boardId: board.id, fileId: sealed.fileId, sealed: sealed.sealed },
-                { timeoutMs: 120_000 }
-            );
-        }
-    } finally {
-        api.send('whiteboard.leave', seat).catch(() => undefined);
-    }
-    return board;
-}
-
-async function importClear(parsed: ImportedBoard): Promise<BoardSummary> {
-    const { board } = await api.send(
-        'whiteboard.add',
-        {
-            title: parsed.title,
-            elements: parsed.elements,
-            filesBytes: parsed.filesBytes,
-            appearance: parsed.appearance
-        },
-        { timeoutMs: 60_000 }
-    );
-    for (const file of parsed.files) {
-        await api.send(
-            'whiteboard.fileAdd',
-            { boardId: board.id, fileId: file.id, mimeType: file.mimeType, dataURL: file.dataURL },
-            { timeoutMs: 120_000 }
-        );
-    }
-    return board;
-}
-
 const SEALED_HINT =
-    'Chiffré de bout en bout : le titre, le dessin et les images sont chiffrés par votre navigateur, et le serveur ne peut pas les lire. Le choix est définitif, et un tel tableau ne se partage pas avec un autre espace.';
+    'Chiffré de bout en bout : le titre, le dessin et les images sont chiffrés par votre navigateur, et le serveur ne peut pas les lire. Le choix est définitif. Un tel tableau ne s’affiche pas depuis un autre espace : il peut seulement y être copié ou déplacé.';
 
 export default function BoardGrid({
     boards,
@@ -183,11 +130,11 @@ export default function BoardGrid({
         }
     };
 
-    const importBoard = async (parsed: ImportedBoard, sealed: boolean): Promise<void> => {
+    const importParsed = async (parsed: ImportedBoard, sealed: boolean): Promise<void> => {
         setBusy(true);
         setError(null);
         try {
-            const board = await (sealed ? importSealed(parsed) : importClear(parsed));
+            const board = await importBoard(parsed, sealed);
             invalidate('whiteboard.list', 'whiteboard.count');
             onOpen(board.id);
         } catch (e) {
@@ -205,7 +152,7 @@ export default function BoardGrid({
             const parsed = parseExcalidraw(picked.file.name, await picked.file.text());
             // Le choix ne se pose qu'à qui peut chiffrer : sinon le fichier s'importe comme avant.
             if (canSeal) setImporting({ parsed, sealed: false });
-            else await importBoard(parsed, false);
+            else await importParsed(parsed, false);
         } catch (e) {
             setError(errorNote(e, 'Ce fichier n’a pas pu être importé.'));
         }
@@ -321,8 +268,8 @@ export default function BoardGrid({
                                         <ActionMenu
                                             label={`Actions sur « ${title} »`}
                                             items={[
-                                                // Le serveur ne peut pas relire un tableau scellé pour le copier.
-                                                ...(board.sealed !== null
+                                                // Un tableau que ce navigateur n'ouvre pas ne se copie pas d'ici.
+                                                ...(seal?.state === 'unreadable'
                                                     ? []
                                                     : [
                                                           {
@@ -365,7 +312,7 @@ export default function BoardGrid({
                             onClick={() => {
                                 if (importing === null) return;
                                 setImporting(null);
-                                void importBoard(importing.parsed, importing.sealed);
+                                void importParsed(importing.parsed, importing.sealed);
                             }}
                         >
                             Importer
@@ -390,7 +337,7 @@ export default function BoardGrid({
                         <span className={styles.fieldHint}>
                             {importing?.sealed
                                 ? SEALED_HINT
-                                : 'Ordinaire : le tableau se partage avec un autre espace, se copie et se déplace, et le serveur peut le lire.'}
+                                : 'Ordinaire : le tableau se partage avec un autre espace, et le serveur peut le lire.'}
                         </span>
                     </div>
                 </div>

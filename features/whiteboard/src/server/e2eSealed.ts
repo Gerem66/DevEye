@@ -5,12 +5,14 @@ import type { SdkE2eContext, SdkE2eScenario } from '@deveye/types/sdk/server';
 
 import {
     BOARD_KEY_CELL,
+    type BoardFile,
     type BoardSeal,
     type BoardSummary,
     type SceneElement,
     type SealedFile
 } from '../contracts/domain';
 import { sealedBoardCodec, type SealedBoardCodec } from '../contracts/sealedBoard';
+import { openSealedBoard, writeBoard, type BoardPort } from '../contracts/transfer';
 import { openScene, openTitle, whiteboard } from './_shared';
 import { SEALED_MIME } from './files';
 import type { WhiteboardRepo } from './repo';
@@ -22,7 +24,11 @@ const provider = webCryptoProvider();
 const TITLE = 'Plan de table confidentiel';
 const TEXT = 'Texte que le serveur ne doit jamais lire';
 const PREVIEW = 'data:image/webp;base64,UklGRhIAAABXRUJQVlA4TAYAAAAvQWxvAGs=';
-const IMAGE = Buffer.from('Octets d’une image que le serveur ne doit jamais lire');
+/** Un vrai PNG d'un pixel : porté en clair dans un espace partagé, le serveur vérifie que c'en est un. */
+const IMAGE = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    'base64'
+);
 const IMAGE_URL = `data:image/png;base64,${IMAGE.toString('base64')}`;
 /** L'identifiant de l'image chez Excalidraw : le serveur n'en voit que le pseudonyme tiré par le codec. */
 const FILE_ID = 'e2e-excalidraw-file';
@@ -63,6 +69,23 @@ function envelope(
     });
 }
 
+/** Les commandes du module vers un espace, comme le navigateur les envoie. */
+function portOf(ctx: Ctx, opts?: { workspaceId: number }): BoardPort {
+    return {
+        list: () => ctx.send('whiteboard.list', {}, opts),
+        add: (input) => ctx.send('whiteboard.add', input, opts),
+        join: (input) => ctx.send('whiteboard.join', input, opts),
+        leave: (input) => ctx.send('whiteboard.leave', input, opts),
+        files: (input) => ctx.send('whiteboard.files', input, opts),
+        fileAdd: (input) => ctx.send('whiteboard.fileAdd', input, opts),
+        previews: (input) => ctx.send('whiteboard.previews', input, opts),
+        setPreview: (input) => ctx.send('whiteboard.setPreview', input, opts),
+        remove: (input) => ctx.send('whiteboard.remove', input, opts),
+        unlocked: (run) => run(),
+        seat: randomUUID
+    };
+}
+
 async function refused(attempt: Promise<unknown>, code: string, what: string): Promise<void> {
     try {
         await attempt;
@@ -79,7 +102,7 @@ async function refused(attempt: Promise<unknown>, code: string, what: string): P
  * clé tirée par l'appareil et gardée en cellule de l'étage navigateur, son
  * titre, ses éléments, son aperçu et son image scellés sous elle. Le serveur
  * fusionne et range des enveloppes, refuse tout clair, et ne partage, ne copie
- * ni ne déplace ce qu'il ne lit pas.
+ * ni ne déplace ce qu'il ne lit pas : le navigateur le porte lui-même ailleurs.
  */
 export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
     id: 'sealed',
@@ -359,7 +382,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
             }
         },
         {
-            label: 'Ni projeté, ni copié, ni déplacé par le serveur',
+            label: 'Ni projeté, ni lu pour une copie, ni déplacé par le serveur',
             run: async (ctx) => {
                 const { boardId, codec } = sealedOf(ctx);
                 const ref = { feature: 'whiteboard', itemId: String(boardId) };
@@ -371,15 +394,21 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 });
                 const there = { workspaceId: workspace.id };
 
-                const state = await ctx.send<{ blocker: string | null }>('share.get', ref);
+                const state = await ctx.send<{ blocker: string | null; carried: boolean }>('share.get', ref);
                 if (state.blocker !== 'item') throw new Error(`Le partage s’offre (${state.blocker ?? 'aucun motif'})`);
+                if (!state.carried) throw new Error('L’écran n’apprend pas que le navigateur porte ce tableau');
                 await refused(
                     ctx.send('share.set', { ...ref, workspaceId: workspace.id, shared: true }),
                     'validation',
                     'La projection dans un autre espace'
                 );
-                const plan = await ctx.send<{ blockers: string[] }>('share.copyPlan', ref);
-                if (plan.blockers.length === 0) throw new Error('La copie par le serveur s’offre');
+                const plan = await ctx.send<{ blockers: string[]; byClient: boolean; tier: string }>(
+                    'share.copyPlan',
+                    ref
+                );
+                if (plan.blockers.length > 0 || !plan.byClient || plan.tier !== 'client') {
+                    throw new Error('Le plan ne confie pas la copie au navigateur');
+                }
                 await refused(ctx.send('share.copyExport', ref), 'validation', 'La lecture pour copie');
                 const move = await ctx.send<{ blockers: string[] }>('share.movePreview', {
                     ...ref,
@@ -401,6 +430,52 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                     'validation',
                     'Un tableau chiffré dans un espace partagé'
                 );
+                ctx.state.set('elsewhere', workspace.id);
+            }
+        },
+        {
+            label: 'Le navigateur le porte dans l’espace partagé, où il arrive ordinaire',
+            run: async (ctx) => {
+                const { boardId } = sealedOf(ctx);
+                const there = { workspaceId: ctx.state.get('elsewhere') as number };
+                const tier = await ctx.clientCipher();
+                const source = await openSealedBoard(portOf(ctx), boardId, async (key) =>
+                    codecOf(await openItemKey(provider, tier, BOARD_KEY_CELL, key))
+                );
+                let copy: BoardSummary;
+                try {
+                    copy = await writeBoard(portOf(ctx, there), source.draft, null);
+                } finally {
+                    await source.leave();
+                }
+                if (copy.sealed !== null || copy.title !== `${TITLE} (bis)`) {
+                    throw new Error('La copie n’arrive pas en tableau ordinaire, sous son titre');
+                }
+                const seat = { boardId: copy.id, clientId: randomUUID() };
+                const joined = await ctx.send<{ elements: SceneElement[] }>('whiteboard.join', seat, there);
+                await ctx.send('whiteboard.leave', seat, there);
+                if (joined.elements.find((el) => el.id === 'e2e-text')?.text !== TEXT) {
+                    throw new Error('Le texte porté ne se lit pas à l’arrivée');
+                }
+                const read = await ctx.send<{ files: BoardFile[] }>(
+                    'whiteboard.files',
+                    { boardId: copy.id, fileIds: [FILE_ID] },
+                    there
+                );
+                if (read.files[0]?.dataURL !== IMAGE_URL) throw new Error('L’image portée ne se lit pas à l’arrivée');
+                const shown = await ctx.send<{ previews: { dataURL: string }[] }>(
+                    'whiteboard.previews',
+                    { boardIds: [copy.id] },
+                    there
+                );
+                if (shown.previews[0]?.dataURL !== PREVIEW) throw new Error('L’aperçu n’a pas suivi le tableau');
+
+                // L'original reste scellé, chez lui.
+                const { boards } = await ctx.send<{ boards: BoardSummary[] }>('whiteboard.list', {});
+                if (boards.find((board) => board.id === boardId)?.sealed == null) {
+                    throw new Error('L’original a changé');
+                }
+                await ctx.send('whiteboard.remove', { boardId: copy.id }, there);
             }
         },
         {

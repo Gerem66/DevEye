@@ -107,7 +107,11 @@ async function shareState(
             blocker !== 'feature' &&
             blocker !== 'foreign' &&
             homeWorkspaceId === ctx.workspaceId &&
-            isModuleCopyable(feature)
+            isModuleCopyable(feature),
+        carried:
+            blocker === 'item' &&
+            homeWorkspaceId === ctx.workspaceId &&
+            (await moduleItems(feature, ctx.db)?.copy?.plan(itemId, homeWorkspaceId))?.byClient === true
     };
 }
 

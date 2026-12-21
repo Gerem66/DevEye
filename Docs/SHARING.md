@@ -450,6 +450,31 @@ qu'elle est scellée sous la clé courante de son étage navigateur
 chiffré par la clé de l'espace, il ne s'ouvrirait plus pour personne. Une
 cellule que ce navigateur n'ouvre pas annule la copie avant que rien ne parte.
 
+### Un élément scellé sous sa propre clé
+
+Un tableau blanc chiffré de bout en bout n'a pas de cellules à resceller : tout
+ce qui le dit est sous une clé à lui, que la source ne tient pas. Resceller la
+seule cellule de cette clé laisserait la copie sous la clé de l'original, et la
+remettrait au serveur là où l'arrivée n'a pas d'étage navigateur. Le plan du
+module le dit (`byClient`), et la copie change de chemin :
+
+- `share.copyPlan` rend `byClient` avec le palier `client`, et
+  `share.copyExport` refuse : la source ne lit aucune ligne ;
+- le client (`carryItem` de `copyItem.ts`) confie l'élément au client de son
+  module (`FeatureClient.carryItem`), avec les clés de l'étage navigateur d'ici,
+  celles de l'arrivée quand elle en a, la cible, et de quoi rouvrir la session
+  de là-bas ;
+- le module ouvre l'élément ici et l'écrit là-bas par ses propres commandes,
+  scellé sous une clé neuve quand l'arrivée a des clés de navigateur, ordinaire
+  sinon, ce que la confirmation a dit avant.
+
+Le déplacement, que `share.move` refuse à un élément gardé, prend le même
+chemin : `share.get` l'annonce (`carried`), l'écran propose « Changer d'espace »
+à qui peut écrire l'élément, et le module retire l'original une fois la copie
+écrite. Les droits sont ceux des commandes du module, vérifiés par chaque
+serveur : lire l'élément ici, écrire la fonctionnalité là-bas, supprimer
+l'élément ici pour un déplacement.
+
 ### Rien de ce qui arrive n'est cru
 
 Le paquet vient d'un navigateur, donc de n'importe qui :

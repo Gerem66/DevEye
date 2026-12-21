@@ -49,8 +49,6 @@ export const whiteboardTree: ItemTree = [
 /** Au-delà, la copie passe par l'export : la transaction de la destination tiendrait trop longtemps. */
 const COPY_MAX_IMAGE_BYTES = 256 * 1024 * 1024;
 
-const SEALED = 'Ce tableau est chiffré de bout en bout : le serveur ne peut pas le relire pour le copier.';
-
 const ELSEWHERE =
     'Les images de ce tableau sont restées sur son serveur d’origine : exportez-le en .excalidraw depuis le tableau, puis importez-le ici.';
 
@@ -81,7 +79,8 @@ export const whiteboardCopy: FeatureItemsCopy<WhiteboardRepo> = {
     async plan({ repo, itemId, workspaceId }) {
         const boardId = Number(itemId);
         const board = await repo.boards.findVisible(boardId, workspaceId);
-        if (board !== null && board.board_key !== null) return { blockers: [SEALED], drops: [] };
+        // Un tableau scellé ne se relit pas d'ici : le navigateur l'ouvre et le réécrit à l'arrivée.
+        if (board !== null && board.board_key !== null) return { blockers: [], drops: [], byClient: true };
         // La base doit porter ce que la séance tient : la copie lit les lignes.
         await whiteboard().sessions.flushNow(boardId);
         const files = await repo.files.listOf(boardId);

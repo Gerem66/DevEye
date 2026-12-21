@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SecrecyStatus } from '@deveye/types';
-import { isItemSealed, newItemKey, webCryptoProvider } from '@deveye/types/crypto';
+import { isItemSealed, newItemKey, openItemKey, webCryptoProvider } from '@deveye/types/crypto';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { fakeServer, paperCell, readPaperCell, Refusal } from 'deveye-sdk-client/testing';
@@ -124,11 +124,89 @@ test('là où le serveur l’interdit, rien ne propose un tableau chiffré', asy
     assert.ok(!screen.queryByRole('button', { name: 'Nouveau tableau chiffré' }));
 });
 
-test('ne propose pas de dupliquer un tableau chiffré, que le serveur ne peut pas relire', async () => {
-    await mount([board(1, { sealed: await sealOf('Plan de table') })], { encrypted: true });
+test('duplique un tableau chiffré ici : le serveur ne reçoit qu’un double scellé sous une autre clé', async () => {
+    const provider = webCryptoProvider();
+    const tier = { seal: async (plain: string, label: string) => paperCell('whiteboard', label, plain) };
+    const { cell, cipher } = await newItemKey(provider, tier, BOARD_KEY_CELL);
+    const codec = sealedBoardCodec(cipher, () => 'alias');
+    const sealed = { key: cell, title: await codec.sealTitle('Plan de table') };
+    const drawn = {
+        id: 'a',
+        type: 'text',
+        version: 1,
+        versionNonce: 10,
+        isDeleted: false,
+        index: 'a0',
+        updated: 1_700_000_000_000,
+        text: 'Texte que le serveur ne lit pas'
+    };
+    const envelope = await codec.sealElement(drawn);
+    const vignette = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA';
+    const shown = await codec.sealPreview(vignette);
+    await mount([board(1, { sealed })], { encrypted: true });
     await screen.findByText('Plan de table');
+
+    let seats = 0;
+    boards.on('whiteboard.join', (input) => {
+        // Sur le double : le siège de qui l'écrit, puis l'éditeur, dont la séance n'est pas l'objet de ce test.
+        if (input.boardId !== 1 && (seats += 1) > 1) throw new Refusal('not_found');
+        return {
+            seq: 1,
+            title: '',
+            elements: input.boardId === 1 ? [envelope] : [],
+            fileIds: [],
+            peers: [],
+            canWrite: true,
+            appearance: { background: null, theme: null },
+            overQuota: false,
+            channel: null,
+            sealed
+        };
+    });
+    boards.on('whiteboard.leave', () => ({}));
+    boards.on('whiteboard.previews', () => ({ previews: [], sealed: [{ boardId: 1, preview: shown }] }));
+    boards.on('whiteboard.setPreview', (input) => ({ boardId: input.boardId }));
+    boards.on('whiteboard.add', (input) => ({ board: board(9, { sealed: input.sealed ?? null }) }));
+
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Actions sur « Plan de table »' }));
+    await user.click(await screen.findByText('Dupliquer'));
+    await screen.findByText('Ce tableau a été supprimé.');
+
+    // Le serveur n'a pas à copier ce qu'il ne lit pas.
+    assert.equal(boards.calls('whiteboard.duplicate').length, 0);
+    const [input] = boards.calls('whiteboard.add');
+    assert.ok(input?.sealed);
+    assert.equal(input.title, '');
+    assert.notEqual(input.sealed.key, cell);
+    assert.equal(JSON.stringify(input).includes('Texte que le serveur'), false);
+
+    const opened = sealedBoardCodec(
+        await openItemKey(
+            provider,
+            { open: async (blob, label) => readPaperCell('whiteboard', label, blob) ?? '' },
+            BOARD_KEY_CELL,
+            input.sealed.key
+        ),
+        () => 'alias'
+    );
+    assert.equal(await opened.openTitle(input.sealed.title), 'Plan de table (copie)');
+    assert.deepEqual(await opened.openElement(input.elements![0]!), drawn);
+    // La vignette suit, rescellée elle aussi.
+    const [carried] = boards.calls('whiteboard.setPreview');
+    assert.equal(carried?.boardId, 9);
+    assert.equal(carried?.dataURL, undefined);
+    assert.equal(await opened.openPreview(carried?.sealed ?? ''), vignette);
+    // Sous la clé de l'original, rien du double ne s'ouvre.
+    assert.equal(await codec.openElement(input.elements![0]!), null);
+    assert.equal(await codec.openPreview(carried?.sealed ?? ''), null);
+});
+
+test('ne propose pas de dupliquer un tableau que ce navigateur n’ouvre pas', async () => {
+    await mount([board(1, { sealed: await sealOf('Titre scellé ailleurs', 'ailleurs') })], { encrypted: true });
+    await screen.findByText('Ne s’ouvre pas dans ce navigateur');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Actions sur « Tableau chiffré »' }));
     await screen.findByText('Supprimer');
     assert.ok(!screen.queryByText('Dupliquer'));
 });

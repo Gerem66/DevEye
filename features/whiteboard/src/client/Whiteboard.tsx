@@ -23,6 +23,7 @@ import { manifest } from '../manifest';
 import { api } from './api';
 import BoardEditor from './BoardEditor';
 import BoardGrid from './BoardGrid';
+import { duplicateSealed } from './carry';
 import { boardTitle, useBoardSeals } from './sealed';
 
 export interface BoardActions {
@@ -85,9 +86,22 @@ export default function Whiteboard(_props: FeatureViewProps) {
     const actions: BoardActions = {
         duplicate(board) {
             setActionError(null);
-            runTask(duplicationOf(board), (task) =>
-                api.send('whiteboard.duplicate', { boardId: board.id }, task.sendOptions)
-            )
+            const copying =
+                board.sealed === null
+                    ? runTask(duplicationOf(board), (task) =>
+                          api.send('whiteboard.duplicate', { boardId: board.id }, task.sendOptions)
+                      )
+                    : // Le serveur ne peut pas relire un tableau scellé : la copie se fait ici, et il n'en suit rien.
+                      runTask(
+                          {
+                              ...duplicationOf({ id: board.id, title: boardTitle(board, seals.get(board.id)) }),
+                              local: true
+                          },
+                          async (task) => ({
+                              board: await duplicateSealed(board.id, (value) => task.report({ value }))
+                          })
+                      );
+            copying
                 .then(({ board: copy }) => {
                     invalidate('whiteboard.list', 'whiteboard.count');
                     setOpenedId(copy.id);

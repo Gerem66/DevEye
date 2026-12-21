@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 624,
+  "ceiling": 623,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -30,7 +30,6 @@
     "client/src/Components/FeatureSettings/SaveButton.tsx",
     "client/src/Components/FeatureSettings/SideNav.tsx",
     "client/src/Components/FeatureSettings/index.tsx",
-    "client/src/Components/FeatureSettings/sections/CopyItem.tsx",
     "client/src/Components/FeatureSettings/sections/DomainRecordsDialog.tsx",
     "client/src/Components/FeatureSettings/sections/DomainsSection.tsx",
     "client/src/Components/FeatureSettings/sections/ItemGrantsPanel.tsx",

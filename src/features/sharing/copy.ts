@@ -125,12 +125,15 @@ const planFeature = defineFeature({
         if (tier === null) throw new FeatureError('not_found', 'Élément introuvable');
         const plan = await copy.plan(input.itemId, home);
         const label = await moduleItems(input.feature, ctx.db)!.labelOf(ctx.secure.open, input.itemId, home);
+        const byClient = plan.byClient === true;
         return {
             label,
-            tier,
+            // Ce que le navigateur porte lui-même est scellé par lui, quoi qu'en dise l'arbre.
+            tier: byClient ? 'client' : tier,
             blockers: [...plan.blockers],
             drops: [...plan.drops],
-            carries: [...(plan.carries ?? [])]
+            carries: [...(plan.carries ?? [])],
+            byClient
         };
     }
 });
@@ -144,6 +147,9 @@ const exportFeature = defineFeature({
         const copy = copyOf(ctx, input.feature);
         const plan = await copy.plan(input.itemId, home);
         if (plan.blockers.length > 0) throw new FeatureError('validation', plan.blockers[0]);
+        if (plan.byClient) {
+            throw new FeatureError('validation', 'Cet élément est chiffré par le navigateur, qui le copie lui-même.');
+        }
         const tier = await copy.tierOf(input.itemId);
         if (tier === null) throw new FeatureError('not_found', 'Élément introuvable');
 

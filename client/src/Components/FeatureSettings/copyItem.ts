@@ -5,6 +5,7 @@ import type { ClientCipher } from '@deveye/types/sdk/client';
 import { ws, WsError } from '@/api/ws';
 import { cryptoProvider } from '@/crypto/provider';
 import { clientCiphers } from '@/keys/ciphers';
+import { moduleClient } from '@/sdk/registry';
 import { ensureUnlocked, ensureUnlockedOn } from '@/stores/secrecy';
 import { getActiveInstanceId, getActiveWorkspaceId, getWorkspacesHere } from '@/stores/workspace';
 
@@ -21,6 +22,10 @@ import { chunksOf, rebundle } from './copyBundle';
  * source ne sait pas ouvrir : ce navigateur prend alors le paquet entier, ouvre
  * chaque cellule avec ses clés et la rescelle pour l'arrivée, ou la remet en
  * clair là où l'arrivée n'a pas ce niveau, puis annonce le paquet qu'il a refait.
+ *
+ * Un élément scellé sous une clé à lui, que la source ne rend pas même en
+ * cellules (`byClient`), ne passe pas par ces tranches : `carryItem` le confie
+ * au client de son module.
  */
 
 export interface CopyDestination {
@@ -203,4 +208,38 @@ export async function copyItem(
     );
     onProgress('write', 1);
     return copied;
+}
+
+const NO_CARRIER = 'Cette fonctionnalité ne sait pas porter cet élément vers un autre espace.';
+
+/**
+ * Un élément que la source ne sait pas lire (`byClient`), copié ou déplacé par
+ * le client de son module, à qui ce navigateur remet les clés des deux côtés :
+ * il l'ouvre ici et l'écrit là-bas, puis le retire d'ici quand `leave`.
+ * `sealedThere` : l'arrivée a des clés de navigateur, la copie y reste scellée.
+ */
+export async function carryItem(
+    feature: FeatureId,
+    itemId: string,
+    to: CopyDestination,
+    opts: { sealedThere: boolean; leave: boolean },
+    onProgress: (step: CopyStep, value: number) => void,
+    hooks: CopyHooks = {}
+): Promise<string> {
+    const carry = moduleClient(feature)?.carryItem;
+    if (!carry) throw new WsError('validation', NO_CARRIER);
+    onProgress('read', 0);
+    const here = await cipherHere(feature, hooks);
+    const there = opts.sealedThere ? await cipherThere(feature, to, here, hooks) : null;
+    hooks.signal?.throwIfAborted();
+    return carry({
+        itemId,
+        to: { instanceId: to.instanceId, workspaceId: to.workspaceId },
+        here,
+        there,
+        leave: opts.leave,
+        unlockedThere: (run) => unlocking(run, () => ensureUnlockedOn(to.instanceId, to.instanceLabel), hooks),
+        signal: hooks.signal ?? new AbortController().signal,
+        report: (value) => onProgress('transfer', Math.min(1, Math.max(0, value)))
+    });
 }

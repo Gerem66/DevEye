@@ -12,6 +12,7 @@ import Switch from '@/Components/Switch';
 import { moduleManifest } from '@/sdk/registry';
 import { runTask, useTasks } from '@/sdk/tasks';
 import { invalidate, type ResourceKey } from '@/stores/invalidation';
+import { useWorkspacePermissions } from '@/stores/workspace';
 
 import { type SettingsScope } from '../scope';
 import styles from '../FeatureSettings.module.css';
@@ -71,6 +72,7 @@ export default function SharingSection({ scope, onGone }: Props) {
     const itemId = scope.kind === 'item' ? scope.itemId : '';
     const itemLabel = scope.kind === 'item' ? scope.itemLabel : undefined;
     const { dem, Dem, Def } = itemNounForms(feature);
+    const permissions = useWorkspacePermissions();
     // Lu dans la zone des opérations : un déplacement réduit tient encore l'élément.
     const moving = useTasks({ feature, itemId, key: MOVE_KEY }).length > 0;
 
@@ -226,10 +228,18 @@ export default function SharingSection({ scope, onGone }: Props) {
 
     // Gardé par mot de passe : ni projection ni déplacement, aucun autre espace
     // ne saurait l'ouvrir. Reste la copie, que la destination rescelle chez elle.
+    // Celui que le client de son module porte lui-même change aussi d'espace par lui.
     if (state.blocker === 'item') {
         return (
             <div className={styles.section}>
-                <p className={styles.sectionHint}>{BLOCKER_TEXT.item}</p>
+                <p className={styles.sectionHint}>
+                    {state.carried
+                        ? `Votre navigateur chiffre ${dem} de bout en bout : aucun autre espace ne peut l’afficher. Vous pouvez en revanche l’y copier ou l’y déplacer : votre navigateur l’ouvre ici et l’écrit là-bas.`
+                        : BLOCKER_TEXT.item}
+                </p>
+                {state.carried && permissions.canFeature(feature, 'write', itemId) && (
+                    <CopyItem feature={feature} itemId={itemId} itemLabel={itemLabel} leave onGone={onGone} />
+                )}
                 {state.copyable && <CopyItem feature={feature} itemId={itemId} itemLabel={itemLabel} />}
             </div>
         );
@@ -251,7 +261,7 @@ export default function SharingSection({ scope, onGone }: Props) {
                             checked={w.shared}
                             aria-label={
                                 w.isHome
-                                    ? `${w.workspaceName} — espace d’origine`
+                                    ? `${w.workspaceName}, espace d’origine`
                                     : `Rendre visible dans ${w.workspaceName}`
                             }
                             // L'origine n'est pas décochable : l'élément y est
@@ -338,7 +348,7 @@ export default function SharingSection({ scope, onGone }: Props) {
             <Dialog
                 open={grantsFor !== null}
                 onClose={() => setGrantsFor(null)}
-                title={grantsFor ? `Permissions — ${grantsFor.workspaceName}` : ''}
+                title={grantsFor ? `Permissions dans « ${grantsFor.workspaceName} »` : ''}
                 description={`Ce que chaque rôle de cet espace voit de ${dem}. On ne peut qu’abaisser ce que son rôle y donne.`}
                 width={560}
             >

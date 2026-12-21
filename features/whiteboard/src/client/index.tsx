@@ -2,6 +2,7 @@ import { WHITEBOARD_CLIENT_PROVIDER } from '@deveye/types/sdk';
 import type { FeatureClient } from '@deveye/types/sdk/client';
 
 import BoardGeneralPanel from './BoardGeneralPanel';
+import { carryBoard } from './carry';
 import { clientProvider } from './provider';
 import Whiteboard from './Whiteboard';
 import WhiteboardWidget from './WhiteboardWidget';
@@ -15,5 +16,6 @@ export const clientEntry: FeatureClient = {
     Full: Whiteboard,
     cacheDurationMinutes: 0,
     settingsPanels: { general: BoardGeneralPanel },
-    providers: { [WHITEBOARD_CLIENT_PROVIDER]: clientProvider }
+    providers: { [WHITEBOARD_CLIENT_PROVIDER]: clientProvider },
+    carryItem: carryBoard
 };
