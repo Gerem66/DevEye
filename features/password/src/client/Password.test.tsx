@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { SecrecyStatus } from '@deveye/types';
+import { STALE_KEY_DETAILS, type SecrecyStatus } from '@deveye/types';
+import { sealedKid } from '@deveye/types/crypto';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { fakeServer, paperCell, readPaperCell } from 'deveye-sdk-client/testing';
+import { fakeServer, paperCell, readPaperCell, Refusal } from 'deveye-sdk-client/testing';
 
 import { ENTRY_CELL, type PasswordPayload } from '../contracts/domain';
 import { manifest } from '../manifest';
@@ -85,6 +86,33 @@ test('enregistre une entrée scellée : le serveur ne reçoit que sa cellule', a
     assert.deepEqual(JSON.parse(readPaperCell('password', ENTRY_CELL, sent.sealed) ?? 'null'), GITHUB);
     await screen.findByText('GitHub');
     assert.ok(!screen.queryByText(GITHUB.password));
+});
+
+test('rescelle et renvoie une fois quand la clé du coffre a été renouvelée entre-temps', async () => {
+    server.ciphers.protection = 'endToEnd';
+    await mount([], 'shared');
+    await screen.findByText('Aucun mot de passe trouvé');
+    // Un autre détenteur vient de renouveler la clé : cet onglet scelle encore sous l'ancienne.
+    server.ciphers.renewedTo = 2;
+    vault.on('password.add', ({ sealed }) => {
+        if (sealedKid(sealed) !== 2) throw new Refusal('conflict', 'Clé renouvelée', STALE_KEY_DETAILS);
+        return { passwordId: 4 };
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Ajouter' }));
+    await user.type(await screen.findByPlaceholderText('Catégorie'), 'Web');
+    await user.type(screen.getByPlaceholderText('Service'), 'GitHub');
+    await user.type(screen.getByPlaceholderText("Nom d'utilisateur / Email"), 'camille@example.test');
+    await user.type(screen.getByPlaceholderText('Mot de passe'), 's3cret-du-coffre');
+    const [, submit] = screen.getAllByRole('button', { name: 'Ajouter' });
+    await user.click(submit);
+
+    await screen.findByText('GitHub');
+    assert.deepEqual(
+        vault.calls('password.add').map((sent) => sealedKid(sent.sealed)),
+        [1, 2]
+    );
+    assert.ok(!screen.queryByText('Enregistrement impossible.'));
 });
 
 test('dit que le serveur ne peut pas lire le coffre, là où le chiffre le dit', async () => {

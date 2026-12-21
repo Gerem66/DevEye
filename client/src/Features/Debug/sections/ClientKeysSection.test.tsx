@@ -131,8 +131,26 @@ test('les clés que les membres de l’espace se transmettent se lisent sans ouv
             instanceId={instanceId}
             sealed={() =>
                 Promise.resolve([
-                    { feature: 'password', current: 3, mine: true, holders: 1, stale: 2 },
-                    { feature: 'x-inconnue', current: 5, mine: false, holders: 2, stale: 0 }
+                    {
+                        feature: 'password',
+                        current: 3,
+                        mine: true,
+                        holders: 1,
+                        stale: 2,
+                        retiring: 1,
+                        renewalDue: true,
+                        renewing: true
+                    },
+                    {
+                        feature: 'x-inconnue',
+                        current: 5,
+                        mine: false,
+                        holders: 2,
+                        stale: 0,
+                        retiring: 0,
+                        renewalDue: false,
+                        renewing: false
+                    }
                 ])
             }
         />
@@ -141,7 +159,7 @@ test('les clés que les membres de l’espace se transmettent se lisent sans ouv
     assert.ok(await screen.findByText(/^Clé des membres : Mots de passe/));
     assert.equal(
         cell('Clé des membres : Mots de passe'),
-        'n° 3, ce compte est seul à en avoir un exemplaire, 2 cellules à passer sous cette clé'
+        'n° 3, ce compte est seul à en avoir un exemplaire, 2 cellules à passer sous cette clé, 1 clé d’avant encore en main, à renouveler, un appareil y travaille'
     );
     assert.equal(cell('Clé des membres : x-inconnue'), 'n° 5, ce compte l’attend de 2 membres');
     assert.equal(cell('Trousseau'), 'Fermé dans cet onglet');

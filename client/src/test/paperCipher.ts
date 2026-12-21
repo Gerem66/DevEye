@@ -40,19 +40,28 @@ export interface PaperCiphers {
     unavailable: Extract<ClientKeyStatus, { state: 'waiting' | 'blocked' }> | null;
     /** Combien de chiffres ont été demandés avec invite. */
     asked: number;
+    /** Le rang de la clé sous laquelle l'onglet scelle. */
+    kid: number;
+    /** La clé a été renouvelée à ce rang sans que l'onglet le sache : il y passe en relisant ses clés. */
+    renewedTo: number | null;
 }
 
-export function paperCipherSource(state: PaperCiphers): Pick<CipherSource, 'cipher' | 'peek' | 'look' | 'accountOn'> {
-    const cipher = (feature: string): ClientCipher => ({
-        seal: async (plain, label) => paperCell(feature, label, plain),
-        tryOpen: async (blob, label) => readPaperCell(feature, label, blob),
-        async open(blob, label) {
-            const plain = readPaperCell(feature, label, blob);
-            if (plain === null) throw new Error('cellule de papier illisible');
-            return plain;
-        },
-        protection: state.protection
-    });
+export function paperCipherSource(
+    state: PaperCiphers
+): Pick<CipherSource, 'cipher' | 'peek' | 'look' | 'accountOn' | 'reread'> {
+    const cipher = (feature: string): ClientCipher => {
+        const kid = state.kid;
+        return {
+            seal: async (plain, label) => paperCell(feature, label, plain, kid),
+            tryOpen: async (blob, label) => readPaperCell(feature, label, blob),
+            async open(blob, label) {
+                const plain = readPaperCell(feature, label, blob);
+                if (plain === null) throw new Error('cellule de papier illisible');
+                return plain;
+            },
+            protection: state.protection
+        };
+    };
     return {
         async cipher(feature) {
             state.asked += 1;
@@ -64,13 +73,18 @@ export function paperCipherSource(state: PaperCiphers): Pick<CipherSource, 'ciph
             if (state.unavailable) return { status: state.unavailable, cipher: null };
             if (!state.held) return { status: { state: 'locked' }, cipher: null };
             return {
-                status: { state: 'ready', protection: state.protection, kid: 1, rotating: false },
+                status: { state: 'ready', protection: state.protection, kid: state.kid, rotating: false },
                 cipher: cipher(feature)
             };
         },
         async accountOn(_instanceId, feature) {
             state.asked += 1;
             return cipher(feature);
+        },
+        async reread() {
+            if (state.renewedTo === null) return;
+            state.kid = state.renewedTo;
+            state.renewedTo = null;
         }
     };
 }

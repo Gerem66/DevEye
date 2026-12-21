@@ -442,16 +442,21 @@ const SCOPES: { [K in RepoKey]: RepoScope<K> } = {
         methods: {
             sealedFeatures: { args: [1] },
             seal: { args: [1, 'f', 2] },
-            markRenewalDue: { args: [1, 'f', 0] },
             keys: { args: [1] },
             insertKey: { args: [1, 'f', 1, 2] },
+            retireOthers: { args: [1, 'f', 1] },
+            dropRetired: { args: [1, [1]] },
             copies: { args: [1] },
             insertCopy: {
                 args: [{ key_id: 1, workspace_id: 1, user_id: 2, sealed: 'M1', sender_key: 'clé', sealed_by: 2 }]
             },
             removeCopies: { args: [1, [1], [2]] },
             workspacesHeldBy: { args: [2], guard: ACCOUNT },
-            removeCopiesOfUser: { args: [2], guard: ACCOUNT }
+            removeCopiesOfUser: { args: [2], guard: ACCOUNT },
+            departures: { args: [1] },
+            addDeparture: { args: [1, 'f', 2, 0] },
+            dropDepartures: { args: [1, 'f', [2]] },
+            markRenewed: { args: [1, 'f', 0] }
         }
     },
     userSecretKeys: {

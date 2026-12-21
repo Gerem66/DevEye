@@ -450,11 +450,14 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
 ```
 
 - **Où elles sont** : `workspace_sealed_features` (la fonctionnalité scellée,
-  par qui, depuis quand, et depuis quand sa clé est à renouveler),
-  `workspace_feature_keys` (les générations de la clé : leur rang `kid` est
-  pris dans la même suite que les clés de l'espace, un rang n'y désigne jamais
-  deux clés) et `workspace_member_keys` (l'exemplaire de chaque membre, avec la
-  clé publique de qui l'a scellé). Aucune de ces tables ne porte la clé.
+  par qui, depuis quand), `workspace_feature_keys` (les générations de la
+  clé : la courante, et celles d'avant tant qu'il reste des cellules dessous ;
+  leur rang `kid` est pris dans la même suite que les clés de l'espace, un rang
+  n'y désigne jamais deux clés), `workspace_member_keys` (l'exemplaire de
+  chaque membre, avec la clé publique de qui l'a scellé) et
+  `workspace_key_departures` (qui a perdu le droit en tenant la clé courante,
+  et quand elle a été renouvelée ensuite). Aucune de ces tables ne porte la
+  clé.
 - **Le sceau est authentifié.** Sa clé vient de deux échanges avec la clé
   publique du destinataire : l'un avec une clé tirée pour ce sceau, l'autre
   avec la paire de l'expéditeur. Un exemplaire qui s'ouvre a donc été scellé
@@ -473,10 +476,11 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
 - **Convertir.** Ce qui était sous la clé de l'espace y reste jusqu'à ce que
   le navigateur d'un détenteur qui peut écrire le rescelle (`memberKeys.stale`,
   `memberKeys.reseal` : par pages, sous un droit de réécrire qui expire au bout
-  de cinq minutes). Il le fait à l'activation, et tout détenteur reprend une
-  conversion interrompue en ouvrant la fonctionnalité. D'ici là le serveur sait
-  encore ouvrir les cellules qui restent : l'écran ne dit « de bout en bout »
-  qu'une fois leur nombre à zéro.
+  de cinq minutes, et sous le bail décrit plus bas). Il le fait à l'activation,
+  et tout détenteur qui peut écrire reprend une conversion interrompue dès que
+  son navigateur a ses clés. D'ici là le serveur sait encore ouvrir les
+  cellules qui restent : l'écran ne dit « de bout en bout » qu'une fois leur
+  nombre à zéro.
 - **Transmettre.** Un membre qui a le droit d'ouvrir la fonctionnalité et une
   paire de clés **attend** ; sans paire de clés, donc sans chiffrement par mot
   de passe, il est **bloqué** : rien ne peut être scellé pour lui. Le
@@ -490,9 +494,30 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   reverrouillée, elle attend le geste suivant, ou un autre détenteur. Celui qui
   reçoit l'apprend sans recharger s'il a la fonctionnalité sous les yeux.
 - **Perdre le droit** (rôle changé, membre retiré, espace quitté, compte
-  supprimé) : le serveur retire l'exemplaire du membre et note la clé « à
-  renouveler », ce que l'onglet « Chiffrement » affiche
-  (`src/Services/memberKeys.ts`). La clé elle-même ne change pas.
+  supprimé) : le serveur retire les exemplaires du membre et, s'il tenait la
+  clé courante, note son départ (`src/Services/memberKeys.ts`). La clé est
+  alors « à renouveler », et les détenteurs l'apprennent où qu'ils soient
+  assis. Le droit rendu avant le renouvellement efface la note : le membre
+  attend de nouveau la même clé.
+- **Renouveler** (`memberKeys.rotateBegin`, `rotatePut`, `rotateFinish`). Le
+  serveur ne peut pas le faire : c'est le navigateur d'un détenteur qui peut
+  écrire qui s'en charge, dès qu'il a ses clés en main. Celui de qui vient de
+  retirer le membre, s'il détient la clé ; sinon le premier détenteur qui
+  déverrouille sa session, à qui `memberKeys.pending` annonce les clés à
+  renouveler avec celles à transmettre. Il prend un **bail** de cinq minutes
+  sur la clé (en mémoire du serveur, lié à sa session, prolongé à chaque
+  étape), tire la clé suivante, la scelle pour lui et pour chaque membre qui a
+  encore le droit et une paire de clés, puis passe dessous ce que l'ancienne
+  scellait. Quand plus rien n'est sous l'ancienne, le serveur la retire avec
+  ses exemplaires. Un seul appareil y travaille à la fois, et aucun sous une
+  session verrouillée. Un onglet fermé au milieu laisse courir son bail ;
+  passé ce délai, le navigateur d'un autre détenteur reprend où il s'était
+  arrêté.
+- **La clé périmée.** Dès la clé suivante posée, le serveur refuse toute
+  cellule scellée sous une autre : `conflict`, avec le détail `staleKey`. Une
+  page ouverte avant le renouvellement relit alors ses clés et scelle de
+  nouveau, une fois (`withClientKey` du SDK client). L'ancienne clé ne sert
+  plus qu'à relire ce qui attend d'être rescellé.
 - **Perdre sa paire de clés** (chiffrement par mot de passe désactivé, mot de
   passe oublié sans code qui la couvre) : les exemplaires du compte sont
   retirés. Il attend de nouveau avec sa paire suivante, ou reste bloqué sans
@@ -502,7 +527,11 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   la fonctionnalité ce qui lui manque et qui détient la clé (`ClientKeyGate`).
   L'onglet « Chiffrement » nomme, pour qui lit la fonctionnalité, les membres
   qui détiennent la clé, ceux qui l'attendent et ceux qui ne peuvent pas la
-  recevoir.
+  recevoir. Il dit aussi la clé à renouveler, pour le départ de qui, et quel
+  appareil s'en charge ; qui peut la renouveler y trouve le geste. Une fois la
+  clé renouvelée, il rappelle que ce que l'ancien membre a lu lui reste connu,
+  avec le conseil du module (`clientTier.renewalAdvice` : « changez les mots
+  de passe qui comptent » pour le coffre).
 
 Limites à connaître, en plus de celles de l'étage navigateur :
 
@@ -513,9 +542,17 @@ Limites à connaître, en plus de celles de l'étage navigateur :
 - Lire et écrire restent tranchés par le serveur. Un lecteur tient la même clé
   qu'un rédacteur : c'est son rôle, vérifié par le serveur, qui lui refuse
   d'écrire.
-- Un ancien membre garde ce qu'il a lu. Tant que la clé n'est pas renouvelée,
-  il ouvrirait aussi, s'il l'a gardée, ce qu'une copie de la base lui
-  livrerait ; le serveur, lui, ne lui remet plus rien.
+- Un ancien membre garde ce qu'il a lu, et le renouvellement ne le lui
+  reprend pas. Il met hors de sa portée ce qui est écrit ensuite, et ce qu'une
+  copie de la base prise après le rescellement lui livrerait. Une sauvegarde
+  d'avant garde les cellules sous l'ancienne clé, qu'il ouvre s'il l'a gardée.
+  Le serveur, lui, ne lui remet plus rien dès que le droit est perdu.
+- Le renouvellement attend un détenteur qui peut écrire. Tant qu'aucun ne
+  déverrouille sa session, la clé reste celle que l'ancien membre a tenue ;
+  s'il ne reste que des lecteurs, elle ne se renouvelle pas.
+- Le bail vit dans la mémoire du serveur : un redémarrage le rend. Deux
+  appareils ne posent pas deux clés pour autant, le rang attendu les
+  départage (`conflict`).
 - Si tous les détenteurs perdent leur mot de passe et leur code de
   récupération, le contenu est perdu pour tout le monde. Qui est seul à détenir
   une clé le lit dans l'onglet « Chiffrement ».

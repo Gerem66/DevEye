@@ -5,29 +5,45 @@ import {
     memberKeysMine,
     memberKeysPending,
     memberKeysReseal,
+    memberKeysRotateBegin,
+    memberKeysRotateFinish,
+    memberKeysRotatePut,
     memberKeysStale,
     memberKeysStatus,
     type FeatureId,
     type LiveTopic,
+    type MemberKeyLease,
     type SealedFeature
 } from '@deveye/types';
 
+import type { Database } from '@/db';
 import { nextWorkspaceKid, staleKeys } from '@/Services/clientKeys';
 import {
     featureTierKeysOf,
     issueResealTicket,
     pendingCells,
     redeemResealTicket,
+    remainingUnder,
     resealCells,
-    stalePage
+    stalePage,
+    type TierScope
 } from '@/Services/clientTier';
+import type Encryption from '@/Services/Encryption';
 import {
+    departureOf,
     eligible,
     entitled,
     holdersOf,
+    keepRenewalLease,
+    leaseOf,
     reconcile,
+    releaseRenewalLease,
+    renewalDueOf,
+    renewalLease,
+    retiringOf,
     sealable,
     standings,
+    takeRenewalLease,
     waitingFor,
     type SealedFeatureState
 } from '@/Services/memberKeys';
@@ -38,9 +54,10 @@ import { assertShared } from '../workspace/members';
 
 /**
  * Les clés des fonctionnalités d'un espace partagé passées de bout en bout :
- * ce que le navigateur d'un membre tire, scelle pour les autres et leur
- * transmet, et que le serveur ne fait que ranger. Voir `Services/memberKeys.ts`
- * pour ce qu'un départ ou un changement de rôle en fait.
+ * ce que le navigateur d'un membre tire, scelle pour les autres, leur transmet
+ * et renouvelle, et que le serveur ne fait que ranger. Voir
+ * `Services/memberKeys.ts` pour ce qu'un départ ou un changement de rôle en
+ * fait.
  */
 
 const labelOf = (feature: FeatureId): string => maybeFeatureDescriptor(feature)?.label ?? feature;
@@ -61,11 +78,37 @@ function assertUnlocked(ctx: FeatureContext): void {
 
 const cellsOf = (feature: string) => moduleClientCells().filter((cell) => cell.feature === feature);
 
-/** Les cellules de la fonctionnalité qui ne sont pas encore sous sa clé courante. */
-async function staleCount(ctx: FeatureContext, feature: string): Promise<number> {
-    const keys = await featureTierKeysOf(ctx.db, ctx.crypt, ctx.workspace, feature);
-    const { legacy, stale } = await pendingCells(ctx.db.queryable, cellsOf(feature), ctx.workspaceId, keys);
-    return legacy + stale;
+function leaseNow(workspaceId: number, feature: string): MemberKeyLease | null {
+    const lease = renewalLease(workspaceId, feature);
+    return lease ? leaseOf(lease) : null;
+}
+
+/**
+ * Les cellules de la fonctionnalité qui ne sont pas encore sous sa clé
+ * courante, et parmi elles celles que le serveur sait encore ouvrir.
+ */
+async function staleOf(
+    db: Database,
+    crypt: Encryption,
+    scope: TierScope,
+    feature: string
+): Promise<{ stale: number; escrowed: number }> {
+    const keys = await featureTierKeysOf(db, crypt, scope, feature);
+    const cells = cellsOf(feature);
+    const { legacy, stale } = await pendingCells(db.queryable, cells, scope.id, keys);
+    if (legacy + stale === 0) return { stale: 0, escrowed: 0 };
+    let escrowed = legacy;
+    for (const kid of keys.held.keys()) {
+        if (kid !== keys.current) escrowed += await remainingUnder(db.queryable, cells, scope.id, kid);
+    }
+    return { stale: legacy + stale, escrowed };
+}
+
+/** Le travail sur une clé va à l'appareil qui en tient le bail : un autre l'a repris quand celui-ci a tardé. */
+function assertLease(ctx: FeatureContext, feature: string): void {
+    if (!keepRenewalLease(ctx.workspaceId, feature, ctx.sessionId)) {
+        throw new FeatureError('conflict', 'Un autre appareil a repris le travail sur cette clé');
+    }
 }
 
 /** La fonctionnalité scellée dont l'appelant tient la clé courante, sinon un refus : lui seul la convertit et la transmet. */
@@ -123,7 +166,10 @@ export const memberKeysMineFeature: FeatureDefinition<
                     }),
                 holders,
                 since,
-                stale: await staleCount(ctx, state.row.feature)
+                ...(await staleOf(ctx.db, ctx.crypt, ctx.workspace, state.row.feature)),
+                renewalDue: renewalDueOf(state),
+                renewing: leaseNow(ctx.workspaceId, state.row.feature),
+                canRenew: holders.includes(ctx.userId) && ctx.canFeature(state.row.feature as FeatureId, 'write')
             });
         }
         return { userId: ctx.userId, identity, features };
@@ -142,17 +188,21 @@ export const memberKeysStatusFeature: FeatureDefinition<
         const state = (await reconcile(ctx.db, ctx.workspaceId)).find((s) => s.row.feature === input.feature);
         const rights =
             state?.entitled ??
-            (await entitled(ctx.db, ctx.workspaceId, [input.feature])).get(input.feature) ??
+            (await entitled(ctx.db, ctx.workspaceId, [input.feature])).get(input.feature)?.members ??
             new Set<number>();
         const identities = await eligible(ctx.db, ctx.workspaceId);
+        const renewedAt = state?.renewed[0]?.renewed_at ?? null;
         return {
             sealed: state
                 ? {
                       kid: state.current.kid,
                       enabledBy: state.row.enabled_by,
                       enabledAt: state.row.enabled_at,
-                      renewalDue: state.row.renewal_due,
-                      stale: await staleCount(ctx, input.feature)
+                      renewalDue: renewalDueOf(state),
+                      departed: state.departed.map(departureOf),
+                      renewed: renewedAt === null ? null : { at: renewedAt, departed: state.renewed.map(departureOf) },
+                      renewing: leaseNow(ctx.workspaceId, input.feature),
+                      ...(await staleOf(ctx.db, ctx.crypt, ctx.workspace, input.feature))
                   }
                 : null,
             members: standings(rights, identities, state),
@@ -161,6 +211,8 @@ export const memberKeysStatusFeature: FeatureDefinition<
                 ctx.can('workspace.manage') &&
                 ctx.canFeature(input.feature, 'write') &&
                 identities.has(ctx.userId),
+            canRenew:
+                state !== undefined && holdersOf(state).includes(ctx.userId) && ctx.canFeature(input.feature, 'write'),
             nextKid: await nextWorkspaceKid(ctx.db, ctx.workspaceId)
         };
     }
@@ -222,22 +274,40 @@ export const memberKeysPendingFeature: FeatureDefinition<
     access: { scope: 'account' },
     handler: async (ctx) => {
         const pending = [];
+        const renewals = [];
         for (const workspaceId of await ctx.db.memberKeys.workspacesHeldBy(ctx.userId)) {
+            const workspace = await ctx.db.workspaces.findById(workspaceId);
+            if (!workspace) continue;
+            const scope: TierScope = { id: workspace.id, kind: workspace.kind, ownerUserId: workspace.owner_user_id };
             const identities = await eligible(ctx.db, workspaceId);
             for (const state of await reconcile(ctx.db, workspaceId)) {
+                const feature = state.row.feature;
                 const copy = state.copies.find((c) => c.key_id === state.current.id && c.user_id === ctx.userId);
-                const waiting = copy ? waitingFor(state, identities) : [];
-                if (!copy || waiting.length === 0) continue;
-                pending.push({
-                    workspaceId,
-                    feature: state.row.feature,
-                    kid: state.current.kid,
-                    copy: { sealed: copy.sealed, senderKey: copy.sender_key },
-                    waiting
-                });
+                if (!copy) continue;
+                const waiting = waitingFor(state, identities);
+                if (waiting.length > 0) {
+                    pending.push({
+                        workspaceId,
+                        feature,
+                        kid: state.current.kid,
+                        copy: { sealed: copy.sealed, senderKey: copy.sender_key },
+                        waiting
+                    });
+                }
+                if (!state.writers.has(ctx.userId)) continue;
+                const { stale } = await staleOf(ctx.db, ctx.crypt, scope, feature);
+                if (state.departed.length > 0 || retiringOf(state).length > 0 || stale > 0) {
+                    renewals.push({
+                        workspaceId,
+                        feature,
+                        stale,
+                        renewalDue: renewalDueOf(state),
+                        renewing: leaseNow(workspaceId, feature)
+                    });
+                }
             }
         }
-        return { userId: ctx.userId, pending };
+        return { userId: ctx.userId, pending, renewals };
     }
 });
 
@@ -280,6 +350,129 @@ export const memberKeysGrantFeature: FeatureDefinition<
     }
 });
 
+export const memberKeysRotateBeginFeature: FeatureDefinition<
+    typeof memberKeysRotateBegin.command,
+    typeof memberKeysRotateBegin.input,
+    typeof memberKeysRotateBegin.output
+> = defineFeature({
+    ...memberKeysRotateBegin,
+    handler: async (ctx, input) => {
+        // Renouveler une clé, c'est réécrire ce qu'elle scelle : un lecteur ne le fait pas.
+        ctx.assertFeature(input.feature, 'write');
+        assertSealable(ctx, input.feature);
+        assertUnlocked(ctx);
+        const state = await heldBy(ctx, input.feature);
+        const held = renewalLease(ctx.workspaceId, input.feature);
+        if (held && held.sessionId !== ctx.sessionId) return { step: 'busy' as const, lease: leaseOf(held) };
+        const due = state.departed.length > 0;
+        if (!due && retiringOf(state).length === 0) {
+            const { stale } = await staleOf(ctx.db, ctx.crypt, ctx.workspace, input.feature);
+            if (stale === 0) {
+                releaseRenewalLease(ctx.workspaceId, input.feature, ctx.sessionId);
+                return { step: 'idle' as const };
+            }
+        }
+        const lease = leaseOf(takeRenewalLease(ctx.workspaceId, input.feature, ctx.userId, ctx.sessionId).lease);
+        if (!due) return { step: 'cells' as const, lease };
+        const identities = await eligible(ctx.db, ctx.workspaceId);
+        return {
+            step: 'key' as const,
+            kid: await nextWorkspaceKid(ctx.db, ctx.workspaceId),
+            recipients: [...state.entitled]
+                .sort((a, b) => a - b)
+                .flatMap((userId) => {
+                    const publicKey = identities.get(userId);
+                    return userId !== ctx.userId && publicKey !== undefined ? [{ userId, publicKey }] : [];
+                }),
+            lease
+        };
+    }
+});
+
+export const memberKeysRotatePutFeature: FeatureDefinition<
+    typeof memberKeysRotatePut.command,
+    typeof memberKeysRotatePut.input,
+    typeof memberKeysRotatePut.output
+> = defineFeature({
+    ...memberKeysRotatePut,
+    mutates: true,
+    handler: async (ctx, input) => {
+        ctx.assertFeature(input.feature, 'write');
+        assertSealable(ctx, input.feature);
+        assertUnlocked(ctx);
+        const state = await heldBy(ctx, input.feature);
+        assertLease(ctx, input.feature);
+        const identity = await ctx.db.userIdentityKeys.get(ctx.userId);
+        if (!identity) throw staleKeys();
+        if (!input.copies.some((copy) => copy.userId === ctx.userId)) {
+            // Sans son propre exemplaire, plus personne ne pourrait la transmettre.
+            throw new FeatureError('validation', 'La clé renouvelée doit être scellée pour le compte qui la pose');
+        }
+        const identities = await eligible(ctx.db, ctx.workspaceId);
+        let holders = 0;
+        await ctx.db.transaction(async (tx) => {
+            if (input.kid !== (await nextWorkspaceKid(tx, ctx.workspaceId))) throw staleKeys();
+            const keyId = await tx.memberKeys.insertKey(ctx.workspaceId, input.feature, input.kid, ctx.userId);
+            if (keyId === null) throw staleKeys();
+            await tx.memberKeys.retireOthers(ctx.workspaceId, input.feature, keyId);
+            for (const copy of input.copies) {
+                if (!state.entitled.has(copy.userId) || !identities.has(copy.userId)) continue;
+                const added = await tx.memberKeys.insertCopy({
+                    key_id: keyId,
+                    workspace_id: ctx.workspaceId,
+                    user_id: copy.userId,
+                    sealed: copy.sealed,
+                    sender_key: identity.public_key,
+                    sealed_by: ctx.userId
+                });
+                if (added) holders += 1;
+            }
+            await tx.memberKeys.markRenewed(ctx.workspaceId, input.feature, Math.floor(Date.now() / 1000));
+        });
+        // Les vues ouvertes de la fonctionnalité relisent sous quelle clé elles scellent.
+        ctx.live?.changed(ctx.workspaceId, [input.feature as LiveTopic], ctx.userId);
+        ctx.audit({
+            action: 'memberKeys.rotate',
+            level: 'warning',
+            description: `Clé de « ${labelOf(input.feature)} » renouvelée`,
+            metadata: { feature: input.feature, kid: input.kid, holders }
+        });
+        return { kid: input.kid, holders };
+    }
+});
+
+export const memberKeysRotateFinishFeature: FeatureDefinition<
+    typeof memberKeysRotateFinish.command,
+    typeof memberKeysRotateFinish.input,
+    typeof memberKeysRotateFinish.output
+> = defineFeature({
+    ...memberKeysRotateFinish,
+    mutates: true,
+    handler: async (ctx, input) => {
+        ctx.assertFeature(input.feature, 'write');
+        assertSealable(ctx, input.feature);
+        const state = await heldBy(ctx, input.feature);
+        assertLease(ctx, input.feature);
+        const retiring = retiringOf(state);
+        const emptied: number[] = [];
+        for (const key of retiring) {
+            const left = await remainingUnder(ctx.db.queryable, cellsOf(input.feature), ctx.workspaceId, key.kid);
+            if (left === 0) emptied.push(key.id);
+        }
+        await ctx.db.memberKeys.dropRetired(ctx.workspaceId, emptied);
+        releaseRenewalLease(ctx.workspaceId, input.feature, ctx.sessionId);
+        const { stale } = await staleOf(ctx.db, ctx.crypt, ctx.workspace, input.feature);
+        if (emptied.length > 0) {
+            ctx.audit({
+                action: 'memberKeys.retire',
+                description: `Ancienne clé de « ${labelOf(input.feature)} » retirée : plus rien n’est scellé dessous`,
+                metadata: { feature: input.feature, keys: emptied.length }
+            });
+        }
+        return { done: stale === 0 && emptied.length === retiring.length, stale };
+    }
+});
+
 export const memberKeysStaleFeature: FeatureDefinition<
     typeof memberKeysStale.command,
     typeof memberKeysStale.input,
@@ -292,6 +485,7 @@ export const memberKeysStaleFeature: FeatureDefinition<
         assertSealable(ctx, input.feature);
         assertUnlocked(ctx);
         await heldBy(ctx, input.feature);
+        assertLease(ctx, input.feature);
         const page = await stalePage(
             ctx.db.queryable,
             cellsOf(input.feature),
@@ -319,6 +513,7 @@ export const memberKeysResealFeature: FeatureDefinition<
         ctx.assertFeature(input.feature, 'write');
         assertSealable(ctx, input.feature);
         await heldBy(ctx, input.feature);
+        assertLease(ctx, input.feature);
         redeemResealTicket(
             input.ticket,
             ctx.userId,
@@ -337,7 +532,7 @@ export const memberKeysResealFeature: FeatureDefinition<
             ctx.live?.changed(ctx.workspaceId, ['workspace', input.feature as LiveTopic], ctx.userId);
             ctx.audit({
                 action: 'memberKeys.reseal',
-                description: `Données de « ${labelOf(input.feature)} » rescellées sous sa clé de bout en bout`,
+                description: `Données de « ${labelOf(input.feature)} » rescellées sous sa clé courante`,
                 metadata: { feature: input.feature, cells: written }
             });
         }
@@ -352,6 +547,9 @@ export const memberKeysFeatures: FeatureDefinition<string, any, any>[] = [
     memberKeysEnableFeature,
     memberKeysPendingFeature,
     memberKeysGrantFeature,
+    memberKeysRotateBeginFeature,
+    memberKeysRotatePutFeature,
+    memberKeysRotateFinishFeature,
     memberKeysStaleFeature,
     memberKeysResealFeature
 ];

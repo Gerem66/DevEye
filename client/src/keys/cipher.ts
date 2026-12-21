@@ -10,11 +10,13 @@ import type { ClientCipher, ClientKeyProtection, ClientKeyStatus } from '@deveye
 
 import type { KeyAgent } from './keyAgent';
 import {
-    convertSealedFeature,
     distributeMemberKeys,
     openFeatureKeys,
+    renewSealedFeature,
+    type DueRenewal,
     type MemberKeyConnection,
-    type MemberKeyView
+    type MemberKeyView,
+    type RenewalOutcome
 } from './memberKeys';
 import type { Keyring } from './ring';
 import { settleAccountTier, type SettleConnection } from './settle';
@@ -71,9 +73,16 @@ export interface CipherSource {
     adopted(instanceId: number | null, ring: Keyring): void;
     /**
      * Les membres, les rôles ou les clés de l'espace ont changé : ce que
-     * l'onglet en savait ne vaut plus, et quelqu'un attend peut-être une clé.
+     * l'onglet en savait ne vaut plus, et quelqu'un attend peut-être une clé,
+     * ou une clé son renouvellement.
      */
     workspaceChanged(): void;
+    /**
+     * Le serveur vient de refuser une cellule scellée sous une clé qui n'est
+     * plus la courante, ou quelqu'un demande à reprendre une clé : l'onglet
+     * relit ses clés, et ce qu'une passe avait laissé se retente.
+     */
+    reread(): Promise<void>;
     /** Prévenu chaque fois que ce que {@link CipherSource.look} répondrait a pu changer. */
     subscribe(fn: () => void): () => void;
 }
@@ -97,11 +106,29 @@ export interface CipherDeps {
     passwordEncryption: () => boolean;
     /**
      * Cet onglet vient de changer ce que le serveur tient des clés des
-     * membres : une clé transmise (`null`), ou les cellules d'une
-     * fonctionnalité rescellées. Les autres onglets l'apprennent du serveur.
+     * membres : une clé transmise (`null`), ou celle d'une fonctionnalité
+     * renouvelée, ses cellules rescellées. Les autres onglets l'apprennent du
+     * serveur.
      */
     changed?: (feature: string | null) => void;
+    now?: () => number;
+    /** Rappelle `fn` dans `ms` millisecondes ; rend de quoi l'annuler. */
+    later?: (fn: () => void, ms: number) => () => void;
+    /**
+     * Lance `run` si aucun autre onglet de ce navigateur ne tient déjà `name`,
+     * et rend `null` sinon : ils partagent la session, donc le bail du serveur
+     * ne les départage pas.
+     */
+    exclusive?: <T>(name: string, run: () => Promise<T>) => Promise<T | null>;
 }
+
+/**
+ * Quand revenir voir une clé qu'un autre appareil renouvelle : à l'échéance de
+ * son bail, bornée des deux côtés pour qu'une horloge décalée ne fasse ni
+ * marteler le serveur ni attendre sans fin.
+ */
+const LOOK_AGAIN_FLOOR_MS = 15_000;
+const LOOK_AGAIN_CEILING_MS = 5 * 60_000 + 1000;
 
 interface Outcome {
     settled: boolean;
@@ -186,10 +213,38 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
 
     const views = new Map<string, Promise<MemberKeyView>>();
     const opened = new WeakMap<Keyring, Map<string, Promise<ReadonlyMap<number, AesKey>>>>();
-    const converting = new Map<string, Promise<boolean>>();
-    /** Ce qu'il restait à resceller à la dernière passe : la même quantité ne se retente pas. */
-    const attempted = new Map<string, number>();
+    const passes = new Map<string, Promise<boolean>>();
+    /** Ce qu'une passe a laissé derrière elle : le même reste ne se retente pas. */
+    const attempted = new Map<string, string>();
+    /** Le rang de la clé courante de chaque fonctionnalité scellée, tel que l'onglet l'a vu en dernier. */
+    const seenKids = new Map<string, number>();
+    const leftover = (stale: number, renewalDue: number | null): string => `${stale}:${renewalDue ?? ''}`;
     let handing: Promise<void> = Promise.resolve();
+    let waking: { at: number; cancel: () => void } | null = null;
+    const now = deps.now ?? Date.now;
+    const later =
+        deps.later ??
+        ((fn: () => void, ms: number) => {
+            const timer = setTimeout(fn, ms);
+            return () => clearTimeout(timer);
+        });
+
+    /** Un autre appareil tient le bail sur une clé : l'onglet y revient quand il a couru. */
+    function lookAgainAt(until: number): void {
+        const wait = Math.min(Math.max(until * 1000 - now(), LOOK_AGAIN_FLOOR_MS), LOOK_AGAIN_CEILING_MS);
+        const at = now() + wait;
+        if (waking && waking.at <= at) return;
+        waking?.cancel();
+        waking = {
+            at,
+            cancel: later(() => {
+                waking = null;
+                // Le bail a couru : ce que l'autre appareil a laissé se retente, même inchangé.
+                attempted.clear();
+                workspaceChanged();
+            }, wait)
+        };
+    }
 
     function viewOf(instanceId: number | null, workspaceId: number): Promise<MemberKeyView> {
         const id = `${instanceId}:${workspaceId}`;
@@ -229,32 +284,73 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         return task;
     }
 
-    /** Rescelle sous la clé des membres ce qui ne l'est pas encore. Vrai quand la passe est allée au bout. */
-    function convert(
+    /** Le chiffre d'une fonctionnalité scellée sur ce que le compte en ouvre, relu ; `null` quand il n'en tient pas la clé courante. */
+    async function freshCells(
         instanceId: number | null,
+        ring: Keyring,
         workspaceId: number,
-        feature: string,
-        stale: number,
-        cells: CellCipher
-    ): Promise<boolean> {
-        const id = `${instanceId}:${workspaceId}:${feature}`;
-        const pass = converting.get(id);
-        if (pass) return pass;
+        feature: string
+    ): Promise<CellCipher | null> {
+        views.delete(`${instanceId}:${workspaceId}`);
+        const view = await viewOf(instanceId, workspaceId);
+        const entry = view.features.find((f) => f.feature === feature);
+        if (!entry) return null;
+        const keys = await openedKeys(ring, view.userId, workspaceId, entry);
+        if (!keys.has(entry.current)) return null;
+        const escrow = await deps.agent.workspaceKeyring(workspaceId);
+        return cellCipher(await deps.provider(), feature, {
+            current: entry.current,
+            keys: new Map([...escrow.keys, ...keys])
+        });
+    }
+
+    /**
+     * Renouvelle la clé d'une fonctionnalité si elle est due, et passe sous la
+     * clé courante ce qui n'y est pas. Vrai quand l'onglet a de quoi relire.
+     */
+    function pass(instanceId: number | null, ring: Keyring, due: Omit<DueRenewal, 'renewing'>): Promise<boolean> {
+        const id = `${instanceId}:${due.workspaceId}:${due.feature}`;
+        const running = passes.get(id);
+        if (running) return running;
         const conn = deps.connectionFor(instanceId);
-        if (!conn || attempted.get(id) === stale) return Promise.resolve(false);
-        attempted.set(id, stale);
-        const task = convertSealedFeature(conn, workspaceId, feature, cells)
-            .catch(() => false)
-            .then((done) => {
-                converting.delete(id);
-                if (done) {
-                    views.delete(`${instanceId}:${workspaceId}`);
+        const left = leftover(due.stale, due.renewalDue);
+        // Les clés que le serveur garde pour l'espace ne se lisent que sur l'instance affichée.
+        if (!conn || instanceId !== deps.activeInstance() || attempted.get(id) === left) return Promise.resolve(false);
+        attempted.set(id, left);
+        const task = (async (): Promise<boolean> => {
+            const provider = await deps.provider();
+            const work = (): Promise<RenewalOutcome> =>
+                renewSealedFeature(provider, conn, ring, due, () =>
+                    freshCells(instanceId, ring, due.workspaceId, due.feature)
+                );
+            const outcome = deps.exclusive ? await deps.exclusive(`renew:${id}`, work) : await work();
+            if (outcome === null) {
+                attempted.delete(id);
+                return false;
+            }
+            if (outcome.busyUntil !== null) {
+                attempted.delete(id);
+                lookAgainAt(outcome.busyUntil);
+                return false;
+            }
+            if (!outcome.done && outcome.stale !== null) attempted.set(id, leftover(outcome.stale, null));
+            return outcome.changed;
+        })()
+            .catch(() => {
+                // Une passe coupée par autre chose qu'un refus reprend à la prochaine occasion.
+                attempted.delete(id);
+                return false;
+            })
+            .then((changed) => {
+                passes.delete(id);
+                if (changed) {
+                    views.delete(`${instanceId}:${due.workspaceId}`);
                     emit();
-                    deps.changed?.(feature);
+                    deps.changed?.(due.feature);
                 }
-                return done;
+                return changed;
             });
-        converting.set(id, task);
+        passes.set(id, task);
         return task;
     }
 
@@ -267,13 +363,20 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         feature: string,
         workspaceId: number,
         ask: boolean,
-        again = true
+        again = true,
+        prompted = false
     ): Promise<KeyLook | null> {
         if (!deps.sealable(feature)) return null;
         const instanceId = deps.activeInstance();
         const view = await viewOf(instanceId, workspaceId);
         const entry = view.features.find((f) => f.feature === feature);
         if (!entry) return null;
+
+        const slot = `${instanceId}:${workspaceId}:${feature}`;
+        const seen = seenKids.get(slot);
+        seenKids.set(slot, entry.current);
+        // Renouvelée ailleurs : ce qu'une vue ouverte a lu avec l'ancienne clé est à relire.
+        if (seen !== undefined && seen !== entry.current) deps.changed?.(feature);
 
         if (!entry.copies.some((copy) => copy.kid === entry.current)) {
             if (entry.holders.length === 0) return blocked('lost');
@@ -290,7 +393,14 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
             return LOCKED;
         }
 
-        const ring = ask ? await deps.agent.keyring() : (deps.agent.held(instanceId)?.ring ?? null);
+        const held = deps.agent.held(instanceId)?.ring ?? null;
+        if (ask && !held && !prompted) {
+            await deps.agent.keyring();
+            // L'invite a pu rester ouverte longtemps : la clé lue avant elle a pu être renouvelée entre-temps.
+            views.delete(`${instanceId}:${workspaceId}`);
+            return sealedLook(feature, workspaceId, ask, again, true);
+        }
+        const ring = ask ? await deps.agent.keyring() : held;
         if (!ring) return LOCKED;
         if (!ring.identity) return blocked('lost');
         let keys: ReadonlyMap<number, AesKey>;
@@ -305,12 +415,22 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         const escrow = await deps.agent.workspaceKeyring(workspaceId);
         const cellKeys: CellKeys = { current: entry.current, keys: new Map([...escrow.keys, ...keys]) };
         const cells = cellCipher(await deps.provider(), feature, cellKeys);
-        if (entry.stale > 0) {
-            const pass = convert(instanceId, workspaceId, feature, entry.stale, cells);
-            // Un module ne lit que des cellules qu'il sait ouvrir : celles restées sous un étage du serveur passent d'abord.
-            if (ask && again && (await pass)) return sealedLook(feature, workspaceId, ask, false);
+        const retiring = entry.copies.some((copy) => copy.state === 'retiring');
+        if (entry.canRenew && (entry.stale > 0 || entry.renewalDue !== null || retiring)) {
+            if (entry.renewing && !passes.has(slot)) {
+                lookAgainAt(entry.renewing.until);
+            } else {
+                const turn = pass(instanceId, ring, {
+                    workspaceId,
+                    feature,
+                    stale: entry.stale,
+                    renewalDue: entry.renewalDue
+                });
+                // Un module ne lit que des cellules qu'il sait ouvrir, et scelle sous la clé qui vaut : la passe d'abord.
+                if (ask && again && (await turn)) return sealedLook(feature, workspaceId, ask, false);
+            }
         }
-        return ready(cells, entry.stale > 0 ? 'escrowed' : 'endToEnd', entry.stale > 0);
+        return ready(cells, entry.escrowed > 0 ? 'escrowed' : 'endToEnd', entry.stale > 0);
     }
 
     const sharedWorkspace = (scope: CipherScope): number | null => {
@@ -331,19 +451,35 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
         return accountLook(await deps.provider(), feature, ring, known.get(ring));
     }
 
+    /** Ce que l'onglet doit aux espaces du compte : les clés qu'on attend de lui, et celles qu'il lui revient de renouveler. */
     function hand(instanceId: number | null, ring: Keyring): void {
         if (!ring.identity) return;
         handing = handing
             .then(async () => {
                 const conn = deps.connectionFor(instanceId);
                 if (!conn) return;
-                if ((await distributeMemberKeys(await deps.provider(), conn, ring)) === 0) return;
-                views.clear();
-                emit();
-                deps.changed?.(null);
+                const { granted, renewals } = await distributeMemberKeys(await deps.provider(), conn, ring);
+                if (granted > 0) {
+                    views.clear();
+                    emit();
+                    deps.changed?.(null);
+                }
+                for (const due of renewals) {
+                    if (due.renewing && !passes.has(`${instanceId}:${due.workspaceId}:${due.feature}`)) {
+                        lookAgainAt(due.renewing.until);
+                    } else await pass(instanceId, ring, due);
+                }
             })
-            // Une transmission qui échoue attend la prochaine occasion : un détenteur qui déverrouille, un espace qui change.
+            // Ce qui échoue attend la prochaine occasion : un détenteur qui déverrouille, un espace qui change.
             .catch(() => {});
+    }
+
+    function workspaceChanged(): void {
+        views.clear();
+        emit();
+        const instanceId = deps.activeInstance();
+        const ring = deps.agent.held(instanceId)?.ring;
+        if (ring) hand(instanceId, ring);
     }
 
     return {
@@ -381,13 +517,17 @@ export function createCipherSource(deps: CipherDeps): CipherSource {
             const ring = deps.agent.held(instanceId)?.ring;
             if (ring) void settle(instanceId, ring);
         },
-        adopted: hand,
-        workspaceChanged() {
+        adopted(instanceId, ring) {
+            // Une session qui vient de se déverrouiller peut ce qu'elle ne pouvait pas l'instant d'avant.
+            attempted.clear();
+            hand(instanceId, ring);
+        },
+        workspaceChanged,
+        async reread() {
             views.clear();
+            attempted.clear();
+            await deps.agent.refresh(deps.activeInstance()).catch(() => {});
             emit();
-            const instanceId = deps.activeInstance();
-            const ring = deps.agent.held(instanceId)?.ring;
-            if (ring) hand(instanceId, ring);
         },
         subscribe(fn) {
             listeners.add(fn);

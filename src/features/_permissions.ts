@@ -77,6 +77,9 @@ const ACCESS_EXEMPT = new Set([
     // Chaque handler ouvre sur `ctx.assertFeature(input.feature, ...)`.
     'memberKeys.status',
     'memberKeys.grant',
+    'memberKeys.rotateBegin',
+    'memberKeys.rotatePut',
+    'memberKeys.rotateFinish',
     'memberKeys.stale',
     'memberKeys.reseal',
     // Chaque handler ouvre sur `ctx.assertFeature(input.feature, ...)`.

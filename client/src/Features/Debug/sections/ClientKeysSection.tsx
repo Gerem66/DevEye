@@ -53,6 +53,12 @@ interface SealedFeature {
     mine: boolean;
     holders: number;
     stale: number;
+    /** Les clés d'avant dont ce compte garde un exemplaire, tant qu'il reste des cellules dessous. */
+    retiring: number;
+    /** Un membre qui détenait la clé a perdu son droit : elle attend son renouvellement. */
+    renewalDue: boolean;
+    /** Un appareil tient le bail sur cette clé. */
+    renewing: boolean;
 }
 
 const askSealed = async (): Promise<SealedFeature[]> =>
@@ -61,7 +67,10 @@ const askSealed = async (): Promise<SealedFeature[]> =>
         current: f.current,
         mine: f.copies.some((copy) => copy.kid === f.current),
         holders: f.holders.length,
-        stale: f.stale
+        stale: f.stale,
+        retiring: f.copies.filter((copy) => copy.state === 'retiring').length,
+        renewalDue: f.renewalDue !== null,
+        renewing: f.renewing !== null
     }));
 
 function holderText(mine: boolean, holders: number): string {
@@ -71,9 +80,12 @@ function holderText(mine: boolean, holders: number): string {
     return `ce compte en a un exemplaire, comme ${others} autre${others > 1 ? 's' : ''}`;
 }
 
-function sealedText({ current, mine, holders, stale }: SealedFeature): string {
+function sealedText({ current, mine, holders, stale, retiring, renewalDue, renewing }: SealedFeature): string {
     const parts = [`n° ${current}`, holderText(mine, holders)];
     if (stale > 0) parts.push(`${stale} cellule${stale > 1 ? 's' : ''} à passer sous cette clé`);
+    if (retiring > 0) parts.push(`${retiring} clé${retiring > 1 ? 's' : ''} d’avant encore en main`);
+    if (renewalDue) parts.push('à renouveler');
+    if (renewing) parts.push('un appareil y travaille');
     return parts.join(', ');
 }
 

@@ -2960,6 +2960,20 @@ CREATE TABLE `workspace_invitations` (
   CONSTRAINT `fk_invitation_workspace` FOREIGN KEY (`workspace_id`) REFERENCES `workspaces` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE `workspace_key_departures` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `workspace_id` int NOT NULL,
+  `feature` varchar(64) COLLATE utf8mb4_general_ci NOT NULL,
+  `user_id` int DEFAULT NULL,
+  `left_at` bigint NOT NULL,
+  `renewed_at` bigint DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_workspace_key_departures_feature` (`workspace_id`,`feature`),
+  KEY `fk_workspace_key_departures_user` (`user_id`),
+  CONSTRAINT `fk_workspace_key_departures_feature` FOREIGN KEY (`workspace_id`, `feature`) REFERENCES `workspace_sealed_features` (`workspace_id`, `feature`) ON DELETE CASCADE,
+  CONSTRAINT `fk_workspace_key_departures_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE `workspace_member_keys` (
   `key_id` bigint NOT NULL,
   `workspace_id` int NOT NULL,
@@ -3016,7 +3030,6 @@ CREATE TABLE `workspace_sealed_features` (
   `feature` varchar(64) COLLATE utf8mb4_general_ci NOT NULL,
   `enabled_by` int DEFAULT NULL,
   `enabled_at` bigint NOT NULL DEFAULT (unix_timestamp()),
-  `renewal_due` bigint DEFAULT NULL,
   PRIMARY KEY (`workspace_id`,`feature`),
   KEY `fk_workspace_sealed_features_by` (`enabled_by`),
   CONSTRAINT `fk_workspace_sealed_features_by` FOREIGN KEY (`enabled_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,

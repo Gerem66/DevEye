@@ -20,6 +20,6 @@ export const manifest = {
      */
     resources: ['password.count', 'password.list'],
     // Dans un espace partagé, le coffre peut passer sous une clé que seuls ses membres détiennent.
-    clientTier: { memberKeys: true },
+    clientTier: { memberKeys: true, renewalAdvice: 'changez les mots de passe qui comptent' },
     commands: passwordCommands
 } satisfies FeatureManifest;

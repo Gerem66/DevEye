@@ -38,12 +38,23 @@ export interface FakeSpace {
     feature: string;
     /** La clé que le serveur garde pour l'espace, au rang 1. */
     escrow: WorkspaceKeyring;
-    sealed: { kid: number; copies: Map<number, Copy> } | null;
+    sealed: {
+        kid: number;
+        copies: Map<number, Copy>;
+        /** Les clés d'avant, par leur rang, tant qu'il reste des cellules dessous. */
+        retiring: Map<number, Map<number, Copy>>;
+        /** Depuis quand la clé est à renouveler, en secondes. */
+        renewalDue: number | null;
+    } | null;
+    /** Le membre dont l'appareil travaille sur la clé, et jusqu'à quand. */
+    lease: { userId: number; until: number } | null;
     cells: FakeCell[];
     /** Chaque commande reçue, avec son auteur. */
     sent: [number, string][];
     /** Ajoute un membre ; `pair: false` pour un compte sans chiffrement par mot de passe. */
     join(userId: number, access: Member['access'], pair?: boolean): Promise<void>;
+    /** Retire à un membre le droit d'ouvrir la fonctionnalité : la clé qu'il détenait est à renouveler. */
+    leave(userId: number): void;
     member(userId: number): Member;
     /** La socket d'un membre. */
     conn(userId: number): MemberKeyConnection;
@@ -70,10 +81,17 @@ export async function fakeSpace(provider: CryptoProvider, feature = 'password'):
         feature,
         escrow: { current: 1, keys: new Map<number, AesKey>([[1, escrowKey]]) },
         sealed: null,
+        lease: null,
         cells: [],
         sent: [],
         async join(userId, access, pair = true) {
             members.set(userId, { access, pair: pair ? await provider.x25519KeyPair() : null, locked: false });
+        },
+        leave(userId) {
+            member(userId).access = null;
+            if (!space.sealed) return;
+            if (space.sealed.copies.delete(userId)) space.sealed.renewalDue ??= 1_700_000_100;
+            for (const copies of space.sealed.retiring.values()) copies.delete(userId);
         },
         member,
         conn: (userId) => ({ send: (command, input) => answer(userId, command, input as never) as never }),
@@ -98,8 +116,13 @@ export async function fakeSpace(provider: CryptoProvider, feature = 'password'):
     };
 
     const current = (): number => space.sealed?.kid ?? space.escrow.current;
+    const nextKid = (): number => Math.max(current(), ...(space.sealed?.retiring.keys() ?? [])) + 1;
     const stale = (): FakeCell[] =>
         space.cells.filter((c) => c.legacy !== null || sealedKid(c.sealed ?? '') !== current());
+    const under = (kid: number): number =>
+        space.cells.filter((c) => c.legacy === null && sealedKid(c.sealed ?? '') === kid).length;
+    const canRenew = (userId: number): boolean =>
+        members.get(userId)?.access === 'write' && space.sealed?.copies.has(userId) === true;
     const waiting = (): { userId: number; publicKey: string }[] =>
         [...members].flatMap(([userId, m]) => {
             const publicKey = publicKeyOf(userId);
@@ -107,12 +130,19 @@ export async function fakeSpace(provider: CryptoProvider, feature = 'password'):
         });
 
     /** Le détenteur qui écrit, sinon le refus du serveur. */
-    function holder(userId: number, writes: boolean): { kid: number; copies: Map<number, Copy> } {
+    function holder(userId: number, writes: boolean): NonNullable<FakeSpace['sealed']> {
         const m = member(userId);
         if (!m.access || (writes && m.access !== 'write')) throw refusal('forbidden');
         if (!space.sealed) throw refusal('conflict');
         if (!space.sealed.copies.has(userId)) throw refusal('forbidden');
         return space.sealed;
+    }
+
+    /** Le détenteur qui écrit et tient le bail sur la clé, sinon le refus du serveur. */
+    function leased(userId: number): NonNullable<FakeSpace['sealed']> {
+        const sealed = holder(userId, true);
+        if (space.lease?.userId !== userId) throw refusal('conflict');
+        return sealed;
     }
 
     async function answer(userId: number, command: string, input: Record<string, unknown>): Promise<unknown> {
@@ -129,10 +159,22 @@ export async function fakeSpace(provider: CryptoProvider, feature = 'password'):
                               {
                                   feature,
                                   current: space.sealed.kid,
-                                  copies: mine ? [{ kid: space.sealed.kid, state: 'current', ...mine }] : [],
+                                  copies: [
+                                      ...[...space.sealed.retiring].flatMap(([kid, copies]) => {
+                                          const old = copies.get(userId);
+                                          return old ? [{ kid, state: 'retiring' as const, ...old }] : [];
+                                      }),
+                                      ...(mine ? [{ kid: space.sealed.kid, state: 'current' as const, ...mine }] : [])
+                                  ],
                                   holders: [...space.sealed.copies.keys()],
                                   since: mine ? null : 1_700_000_000,
-                                  stale: stale().length
+                                  stale: stale().length,
+                                  escrowed: space.cells.filter(
+                                      (c) => c.legacy !== null || space.escrow.keys.has(sealedKid(c.sealed ?? '') ?? 0)
+                                  ).length,
+                                  renewalDue: space.sealed.renewalDue,
+                                  renewing: space.lease,
+                                  canRenew: canRenew(userId)
                               }
                           ]
                         : []
@@ -146,7 +188,9 @@ export async function fakeSpace(provider: CryptoProvider, feature = 'password'):
             if (m.locked) throw refusal('locked');
             space.sealed = {
                 kid: input.kid as number,
-                copies: new Map([[userId, { sealed: input.sealed as string, senderKey, sealedBy: userId }]])
+                copies: new Map([[userId, { sealed: input.sealed as string, senderKey, sealedBy: userId }]]),
+                retiring: new Map(),
+                renewalDue: null
             };
             return { kid: input.kid };
         }
@@ -165,9 +209,70 @@ export async function fakeSpace(provider: CryptoProvider, feature = 'password'):
                                   waiting: waiting()
                               }
                           ]
+                        : [],
+                renewals:
+                    space.sealed &&
+                    canRenew(userId) &&
+                    (space.sealed.renewalDue !== null || stale().length > 0 || space.sealed.retiring.size > 0)
+                        ? [
+                              {
+                                  workspaceId: space.workspaceId,
+                                  feature,
+                                  stale: stale().length,
+                                  renewalDue: space.sealed.renewalDue,
+                                  renewing: space.lease
+                              }
+                          ]
                         : []
             };
             return out;
+        }
+        if (command === 'memberKeys.rotateBegin') {
+            if (m.access !== 'write') throw refusal('forbidden');
+            if (m.locked) throw refusal('locked');
+            const sealed = holder(userId, true);
+            if (space.lease && space.lease.userId !== userId) return { step: 'busy', lease: space.lease };
+            const due = sealed.renewalDue !== null;
+            if (!due && sealed.retiring.size === 0 && stale().length === 0) {
+                space.lease = null;
+                return { step: 'idle' };
+            }
+            space.lease = { userId, until: 1_700_000_400 };
+            if (!due) return { step: 'cells', lease: space.lease };
+            return {
+                step: 'key',
+                kid: nextKid(),
+                recipients: [...members].flatMap(([id, other]) => {
+                    const publicKey = publicKeyOf(id);
+                    return id !== userId && other.access && publicKey ? [{ userId: id, publicKey }] : [];
+                }),
+                lease: space.lease
+            };
+        }
+        if (command === 'memberKeys.rotatePut') {
+            if (m.locked) throw refusal('locked');
+            const sealed = leased(userId);
+            const senderKey = publicKeyOf(userId);
+            const copies = input.copies as { userId: number; sealed: string }[];
+            if (input.kid !== nextKid() || !senderKey) throw refusal('conflict');
+            if (!copies.some((copy) => copy.userId === userId)) throw refusal('validation');
+            sealed.retiring.set(sealed.kid, sealed.copies);
+            sealed.kid = input.kid as number;
+            sealed.copies = new Map(
+                copies.flatMap((copy) =>
+                    members.get(copy.userId)?.access && publicKeyOf(copy.userId)
+                        ? [[copy.userId, { sealed: copy.sealed, senderKey, sealedBy: userId }]]
+                        : []
+                )
+            );
+            sealed.renewalDue = null;
+            return { kid: sealed.kid, holders: sealed.copies.size };
+        }
+        if (command === 'memberKeys.rotateFinish') {
+            const sealed = leased(userId);
+            for (const kid of [...sealed.retiring.keys()]) if (under(kid) === 0) sealed.retiring.delete(kid);
+            space.lease = null;
+            return { done: stale().length === 0 && sealed.retiring.size === 0, stale: stale().length };
         }
         if (command === 'memberKeys.grant') {
             if (m.locked) throw refusal('locked');
@@ -186,7 +291,7 @@ export async function fakeSpace(provider: CryptoProvider, feature = 'password'):
         if (command === 'memberKeys.stale') {
             if (m.access !== 'write') throw refusal('forbidden');
             if (m.locked) throw refusal('locked');
-            holder(userId, true);
+            leased(userId);
             const out: CommandOutput<'memberKeys.stale'> = {
                 ticket: 'ticket-de-papier',
                 cells: stale().map((c) => ({
@@ -201,7 +306,7 @@ export async function fakeSpace(provider: CryptoProvider, feature = 'password'):
             return out;
         }
         if (command === 'memberKeys.reseal') {
-            const sealed = holder(userId, true);
+            const sealed = leased(userId);
             let written = 0;
             for (const sent of input.cells as { ref: string; sealed: string }[]) {
                 const cell = space.cells.find((c) => c.ref === sent.ref);

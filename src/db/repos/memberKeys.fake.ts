@@ -1,16 +1,23 @@
-import type { FeatureKeyRow, MemberKeyRow, MemberKeysRepo, SealedFeatureRow } from './memberKeys';
+import type { FeatureKeyRow, KeyDepartureRow, MemberKeyRow, MemberKeysRepo, SealedFeatureRow } from './memberKeys';
 
-/** Le dépôt des clés de membres, en mémoire. */
-export function memoryMemberKeys(now: () => number = () => 1_700_000_000): {
+/** Le dépôt des clés de membres, en mémoire. `usernameOf` : le pseudo d'un compte parti, tant qu'il existe. */
+export function memoryMemberKeys(
+    now: () => number = () => 1_700_000_000,
+    usernameOf: (userId: number) => string | null = () => null
+): {
     features: SealedFeatureRow[];
     keys: FeatureKeyRow[];
     copies: MemberKeyRow[];
+    departures: KeyDepartureRow[];
     memberKeys: MemberKeysRepo;
 } {
     const features: SealedFeatureRow[] = [];
     const keys: FeatureKeyRow[] = [];
     const copies: MemberKeyRow[] = [];
+    const departures: KeyDepartureRow[] = [];
     let ids = 0;
+    const pending = (workspaceId: number, feature: string) => (d: KeyDepartureRow) =>
+        d.workspace_id === workspaceId && d.feature === feature && d.renewed_at === null;
     const memberKeys: MemberKeysRepo = {
         sealedFeatures: async (workspaceId) =>
             features
@@ -23,14 +30,9 @@ export function memoryMemberKeys(now: () => number = () => 1_700_000_000): {
                 workspace_id: workspaceId,
                 feature,
                 enabled_by: byUserId,
-                enabled_at: now(),
-                renewal_due: null
+                enabled_at: now()
             });
             return true;
-        },
-        async markRenewalDue(workspaceId, feature, at) {
-            const row = features.find((f) => f.workspace_id === workspaceId && f.feature === feature);
-            if (row && row.renewal_due === null) row.renewal_due = at;
         },
         keys: async (workspaceId) => keys.filter((k) => k.workspace_id === workspaceId).sort((a, b) => a.kid - b.kid),
         async insertKey(workspaceId, feature, kid) {
@@ -38,6 +40,23 @@ export function memoryMemberKeys(now: () => number = () => 1_700_000_000): {
             const id = ++ids;
             keys.push({ id, workspace_id: workspaceId, feature, kid, state: 'current' });
             return id;
+        },
+        async retireOthers(workspaceId, feature, keyId) {
+            for (const key of keys) {
+                if (key.workspace_id === workspaceId && key.feature === feature && key.id !== keyId) {
+                    key.state = 'retiring';
+                }
+            }
+        },
+        async dropRetired(workspaceId, keyIds) {
+            for (let i = keys.length - 1; i >= 0; i -= 1) {
+                const key = keys[i];
+                if (key.workspace_id !== workspaceId || key.state !== 'retiring' || !keyIds.includes(key.id)) continue;
+                keys.splice(i, 1);
+                for (let j = copies.length - 1; j >= 0; j -= 1) {
+                    if (copies[j].key_id === key.id) copies.splice(j, 1);
+                }
+            }
         },
         copies: async (workspaceId) =>
             copies
@@ -61,7 +80,38 @@ export function memoryMemberKeys(now: () => number = () => 1_700_000_000): {
             for (let i = copies.length - 1; i >= 0; i -= 1) {
                 if (copies[i].user_id === userId) copies.splice(i, 1);
             }
+        },
+        departures: async (workspaceId) =>
+            departures
+                .filter((d) => d.workspace_id === workspaceId)
+                .sort((a, b) => a.left_at - b.left_at || a.id - b.id)
+                .map((d) => ({ ...d, username: d.user_id === null ? null : usernameOf(d.user_id) })),
+        async addDeparture(workspaceId, feature, userId, at) {
+            departures.push({
+                id: ++ids,
+                workspace_id: workspaceId,
+                feature,
+                user_id: userId,
+                username: null,
+                left_at: at,
+                renewed_at: null
+            });
+        },
+        async dropDepartures(workspaceId, feature, userIds) {
+            const mine = pending(workspaceId, feature);
+            for (let i = departures.length - 1; i >= 0; i -= 1) {
+                const d = departures[i];
+                if (mine(d) && d.user_id !== null && userIds.includes(d.user_id)) departures.splice(i, 1);
+            }
+        },
+        async markRenewed(workspaceId, feature, at) {
+            for (let i = departures.length - 1; i >= 0; i -= 1) {
+                const d = departures[i];
+                if (d.workspace_id !== workspaceId || d.feature !== feature) continue;
+                if (d.renewed_at === null) d.renewed_at = at;
+                else departures.splice(i, 1);
+            }
         }
     };
-    return { features, keys, copies, memberKeys };
+    return { features, keys, copies, departures, memberKeys };
 }

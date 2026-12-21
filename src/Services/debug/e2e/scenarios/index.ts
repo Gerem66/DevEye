@@ -6,7 +6,7 @@ import { identityKey } from './identityKey';
 import { legacyAccount } from './legacyAccount';
 import { loginEmail } from './loginEmail';
 import { logsChannel } from './logsChannel';
-import { memberKeys } from './memberKeys';
+import { memberKeys, memberKeysRenewal } from './memberKeys';
 import { passwordReset } from './passwordReset';
 import { sharedWorkspace } from './sharing';
 import { terminalChannel } from './terminalChannel';
@@ -25,6 +25,7 @@ export const CORE_SCENARIOS = [
     clientTierPages,
     identityKey,
     memberKeys,
+    memberKeysRenewal,
     deviceKey,
     terminalChannel,
     filesChannel,

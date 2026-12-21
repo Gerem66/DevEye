@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { isStaleKeyRefusal } from '@deveye/types';
 
 import type { Database } from '@/db';
 import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
@@ -47,6 +48,12 @@ describe('featureTierKeysOf', () => {
 
         assert.doesNotThrow(() => assertFresh(keys, 'S1.2.AAAA'));
         assert.throws(() => assertFresh(keys, 'S1.1.AAAA'), refused('conflict'));
+        // Le refus dit sa raison : l'appareil relit ses clés et rescelle, sans rien montrer.
+        assert.throws(() => assertFresh(keys, 'S1.1.AAAA'), isStaleKeyRefusal);
+        assert.throws(
+            () => assertFresh(keys, 'pas une cellule'),
+            (error) => refused('validation')(error) && !isStaleKeyRefusal(error)
+        );
 
         // Les autres fonctionnalités de l'espace restent sous sa clé.
         const others = await featureTierKeysOf(db, crypt, SHARED, 'notes');

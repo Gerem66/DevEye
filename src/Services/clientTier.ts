@@ -11,6 +11,7 @@ import {
     type AesKey,
     type CellCipher
 } from '@deveye/types/crypto';
+import { STALE_KEY_DETAILS } from '@deveye/types';
 import type { FeatureClientCell } from '@deveye/types/sdk/server';
 
 import type { Database } from '@/db';
@@ -138,7 +139,7 @@ export function assertFresh(keys: TierKeys, blob: string): void {
     const kid = sealedKid(blob);
     if (kid === null) throw new FeatureError('validation', 'Ce contenu n’est pas chiffré par le navigateur');
     if (kid !== keys.current) {
-        throw new FeatureError('conflict', 'Les clés de chiffrement ont changé : réessayez');
+        throw new FeatureError('conflict', 'Les clés de chiffrement ont changé : réessayez', STALE_KEY_DETAILS);
     }
 }
 

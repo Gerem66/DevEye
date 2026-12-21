@@ -18,6 +18,7 @@ import {
     useLiveSegment,
     useResourceVersion,
     useSecrecy,
+    withClientKey,
     withSecrecy,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
@@ -264,17 +265,19 @@ function Password({ closeFeature }: FeatureViewProps) {
                 try {
                     const { id: _omit, ...payload } = result;
                     void _omit;
-                    const sealed = await sealEntry(await api.clientCipher(), payload);
-                    if (id === null || result.id === 0) {
-                        const res = await withSecrecy(() => api.send('password.add', { sealed }));
-                        cells.current.set(res.passwordId, sealed);
-                        upsertMasked({ id: res.passwordId, ...payload });
-                        invalidate('password.count');
-                    } else {
+                    // Scellée et envoyée d'un même geste : une clé renouvelée entre-temps fait resceller.
+                    const stored = await withClientKey(manifest, async (cipher) => {
+                        const sealed = await sealEntry(cipher, payload);
+                        if (id === null || result.id === 0) {
+                            const res = await withSecrecy(() => api.send('password.add', { sealed }));
+                            return { id: res.passwordId, sealed, added: true };
+                        }
                         await withSecrecy(() => api.send('password.edit', { passwordId: id, sealed }));
-                        cells.current.set(id, sealed);
-                        upsertMasked({ id, ...payload });
-                    }
+                        return { id, sealed, added: false };
+                    });
+                    cells.current.set(stored.id, stored.sealed);
+                    upsertMasked({ id: stored.id, ...payload });
+                    if (stored.added) invalidate('password.count');
                 } catch (e) {
                     setActionError(errorNote(e, 'Enregistrement impossible.'));
                 }

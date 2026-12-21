@@ -1,4 +1,5 @@
 import {
+    isStaleKeyRefusal,
     LIVE_CHANGED_EVENT,
     type AccountIdentity,
     type CommandOutput,
@@ -14,6 +15,7 @@ import {
     newMemberKey,
     openIdentity,
     openMemberKeys,
+    renewMemberKey,
     resealStaleCells,
     sealedKid,
     type AesKey,
@@ -23,6 +25,7 @@ import {
 
 import { moduleManifest } from '@/features/_sdk/register';
 import { maintenance } from '@/Services/maintenance';
+import { releaseRenewalLease } from '@/Services/memberKeys';
 
 import type { TestSession } from '../accounts';
 import { deviceAuthKey, deviceCellCipher, deviceCrypto, deviceKeys, freshKdf } from '../device';
@@ -32,6 +35,8 @@ type Status = { status: SecrecyStatus };
 type Mine = CommandOutput<'memberKeys.mine'>;
 type Standing = CommandOutput<'memberKeys.status'>;
 type Pending = CommandOutput<'memberKeys.pending'>;
+type Begun = CommandOutput<'memberKeys.rotateBegin'>;
+type Finished = CommandOutput<'memberKeys.rotateFinish'>;
 type Listed = { entries: { id: number; sealed: string | null }[] };
 
 const VAULT = 'password';
@@ -112,6 +117,51 @@ async function memberCipher(account: TestSession, ctx: E2eContext): Promise<Cell
     return cellCipher(deviceCrypto, VAULT, { current: feature.current, keys });
 }
 
+/** Passe sous la clé courante ce que l'appareil de ce compte sait ouvrir ; rend le nombre de cellules envoyées. */
+async function reseal(account: TestSession, ctx: E2eContext): Promise<number> {
+    const cipher = await memberCipher(account, ctx);
+    return resealStaleCells(
+        () => cipher,
+        (after) =>
+            account.client.send(
+                'memberKeys.stale',
+                after === undefined ? { feature: VAULT } : { feature: VAULT, after },
+                shared(ctx)
+            ),
+        (ticket, cells) => account.client.send('memberKeys.reseal', { feature: VAULT, ticket, cells }, shared(ctx))
+    );
+}
+
+const begin = (account: TestSession, ctx: E2eContext): Promise<Begun> =>
+    account.client.send<Begun>('memberKeys.rotateBegin', { feature: VAULT }, shared(ctx));
+const finish = (account: TestSession, ctx: E2eContext): Promise<Finished> =>
+    account.client.send<Finished>('memberKeys.rotateFinish', { feature: VAULT }, shared(ctx));
+
+/** Invite un compte dans l'espace de l'essai, qui accepte. */
+async function join(ctx: E2eContext, owner: TestSession, member: TestSession): Promise<void> {
+    const { workspaceId } = shared(ctx);
+    await owner.client.send('workspace.invite', { email: member.email }, shared(ctx));
+    const { invitations } = await member.client.send<{ invitations: { id: number; workspaceId: number }[] }>(
+        'user.invitations',
+        {}
+    );
+    const invitation = invitations.find((i) => i.workspaceId === workspaceId);
+    check(invitation, 'L’invité ne voit pas l’invitation');
+    await member.client.send('workspace.acceptInvite', { invitationId: invitation.id });
+}
+
+/** L'appareil d'un détenteur transmet la clé à ceux qui l'attendent. */
+async function handOver(ctx: E2eContext, holder: TestSession): Promise<void> {
+    const { pending } = await holder.client.send<Pending>('memberKeys.pending', {});
+    await grantPendingKeys(deviceCrypto, deviceOf(ctx, holder).self, pending, async (slot, copies) => {
+        await holder.client.send(
+            'memberKeys.grant',
+            { feature: slot.feature, kid: slot.kid, copies },
+            { workspaceId: slot.workspaceId }
+        );
+    });
+}
+
 const standingOf = async (reader: TestSession, ctx: E2eContext, userId: number): Promise<string | undefined> =>
     (await reader.client.send<Standing>('memberKeys.status', { feature: VAULT }, shared(ctx))).members.find(
         (m) => m.userId === userId
@@ -164,13 +214,7 @@ export const memberKeys: E2eScenario = {
                 ctx.ledger.defer('Supprimer l’espace partagé', async () => {
                     await owner.client.send('workspace.delete', { workspaceId: workspace.id });
                 });
-                await owner.client.send('workspace.invite', { email: member.email }, shared(ctx));
-                const { invitations } = await member.client.send<{
-                    invitations: { id: number; workspaceId: number }[];
-                }>('user.invitations', {});
-                const invitation = invitations.find((i) => i.workspaceId === workspace.id);
-                check(invitation, 'L’invité ne voit pas l’invitation');
-                await member.client.send('workspace.acceptInvite', { invitationId: invitation.id });
+                await join(ctx, owner, member);
                 const { role } = await owner.client.send<{ role: { id: number } }>(
                     'workspace.roleCreate',
                     { ...ROLE, features: [{ feature: VAULT, access: 'write', channels: false }] },
@@ -277,18 +321,15 @@ export const memberKeys: E2eScenario = {
                 const [owner] = ctx.accounts;
                 const kid = memberKid(ctx);
                 const cipher = await memberCipher(owner, ctx);
-                const sent = await resealStaleCells(
-                    () => cipher,
-                    (after) =>
-                        owner.client.send(
-                            'memberKeys.stale',
-                            after === undefined ? { feature: VAULT } : { feature: VAULT, after },
-                            shared(ctx)
-                        ),
-                    (ticket, cells) =>
-                        owner.client.send('memberKeys.reseal', { feature: VAULT, ticket, cells }, shared(ctx))
-                );
+                // Resceller se fait sous le bail : sans lui, le serveur ne remet aucune cellule.
+                await expectRefusal(owner.client.send('memberKeys.stale', { feature: VAULT }, shared(ctx)), 'conflict');
+                const begun = await begin(owner, ctx);
+                check(begun.step === 'cells', `Des cellules à resceller attendues, reçu ${JSON.stringify(begun)}`);
+                const sent = await reseal(owner, ctx);
                 check(sent === 2, `Deux entrées rescellées attendues, reçu ${sent}`);
+                const finished = await finish(owner, ctx);
+                check(finished.done && finished.stale === 0, `La passe n’est pas finie : ${JSON.stringify(finished)}`);
+                check((await begin(owner, ctx)).step === 'idle', 'Il reste du travail sur une clé à jour');
                 await owner.client.send(
                     'password.add',
                     { sealed: await cipher.seal(entry('trois'), CELL) },
@@ -450,6 +491,10 @@ export const memberKeys: E2eScenario = {
                 const status = await owner.client.send<Standing>('memberKeys.status', { feature: VAULT }, shared(ctx));
                 check(status.sealed?.renewalDue, 'La clé qu’un ancien lecteur a tenue n’est pas notée à renouveler');
                 check(
+                    status.sealed.departed.length === 1 && status.sealed.departed[0].userId === member.userId,
+                    `Le départ du membre n’est pas noté : ${JSON.stringify(status.sealed.departed)}`
+                );
+                check(
                     status.members.length === 1 && status.members[0].userId === owner.userId,
                     `Seul le propriétaire doit rester : ${JSON.stringify(status.members)}`
                 );
@@ -464,7 +509,7 @@ export const memberKeys: E2eScenario = {
             }
         },
         {
-            label: 'Le droit rendu, il attend de nouveau, et le détenteur l’apprend où qu’il soit assis',
+            label: 'Le droit rendu avant tout renouvellement, la clé n’est plus à renouveler : il attend, et le détenteur l’apprend',
             run: async (ctx) => {
                 const [owner, member] = ctx.accounts;
                 const told = toldToReread(owner, ctx);
@@ -478,12 +523,21 @@ export const memberKeys: E2eScenario = {
                     shared(ctx)
                 );
                 await told;
-                check((await standingOf(owner, ctx, member.userId)) === 'waiting', 'Le membre n’attend pas la clé');
-                const { pending } = await owner.client.send<Pending>('memberKeys.pending', {});
+                const status = await owner.client.send<Standing>('memberKeys.status', { feature: VAULT }, shared(ctx));
+                check(
+                    status.members.find((m) => m.userId === member.userId)?.standing === 'waiting',
+                    'Le membre n’attend pas la clé'
+                );
+                check(
+                    status.sealed?.renewalDue === null && status.sealed.departed.length === 0,
+                    'La clé reste à renouveler pour un membre qui a retrouvé son droit'
+                );
+                const { pending, renewals } = await owner.client.send<Pending>('memberKeys.pending', {});
                 check(
                     pending.length === 1 && pending[0].waiting[0]?.userId === member.userId,
                     `Le propriétaire n’a pas ce membre à servir : ${JSON.stringify(pending)}`
                 );
+                check(renewals.length === 0, `Rien n’est à renouveler : ${JSON.stringify(renewals)}`);
             }
         },
         {
@@ -499,6 +553,382 @@ export const memberKeys: E2eScenario = {
                 );
                 const { identity } = await owner.client.send<{ identity: AccountIdentity | null }>('identity.mine', {});
                 check(identity, 'Le refus a tout de même retiré la paire de clés');
+            }
+        }
+    ]
+};
+
+/**
+ * Le hub étouffe une diffusion qui suit de moins de 200 ms la précédente du
+ * même sujet, ce qu'une page rattrape en regroupant ses relectures. Un essai
+ * qui guette une diffusion précise laisse d'abord passer ce délai.
+ */
+const pastFloor = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 250));
+
+const LEFT = 'ancien';
+/** Le chiffre que l'appareil d'un membre gardait avant qu'on lui retire l'espace. */
+const formerCipher = (ctx: E2eContext): CellCipher => ctx.state.get(LEFT) as CellCipher;
+const listEntries = async (account: TestSession, ctx: E2eContext): Promise<string[]> =>
+    (await account.client.send<Listed>('password.list', {}, shared(ctx))).entries.map((e) => e.sealed ?? '');
+
+/**
+ * Un membre retiré de l'espace gardait la clé du coffre : elle est renouvelée
+ * par l'appareil d'un détenteur, sous un bail qu'un onglet fermé laisse courir,
+ * et un autre détenteur finit le travail. Ce que l'ancien membre tenait
+ * n'ouvre plus rien de ce qui est écrit ensuite. Jamais plus de deux membres à
+ * la fois : c'est ce qu'admet l'offre gratuite quand un module d'offre est
+ * installé.
+ */
+export const memberKeysRenewal: E2eScenario = {
+    id: 'core.memberKeysRenewal',
+    label: 'Espace partagé : la clé du coffre renouvelée',
+    sourceLabel: 'DevEye',
+    accounts: 3,
+    skip: memberKeys.skip,
+    steps: [
+        {
+            label: 'Un coffre chiffré de bout en bout, sa clé chez deux membres, deux entrées dessous',
+            run: async (ctx) => {
+                const [owner, , leaver] = ctx.accounts;
+                const { workspace } = await owner.client.send<{ workspace: { id: number } }>('workspace.add', {
+                    name: 'Essai du renouvellement de clé'
+                });
+                ctx.state.set('workspaceId', workspace.id);
+                ctx.ledger.defer('Supprimer l’espace partagé', async () => {
+                    await owner.client.send('workspace.delete', { workspaceId: workspace.id });
+                });
+                const { role } = await owner.client.send<{ role: { id: number } }>(
+                    'workspace.roleCreate',
+                    { ...ROLE, features: [{ feature: VAULT, access: 'write', channels: false }] },
+                    shared(ctx)
+                );
+                ctx.state.set('roleId', role.id);
+                await join(ctx, owner, leaver);
+                await owner.client.send(
+                    'workspace.assignRole',
+                    { userId: leaver.userId, roleId: role.id },
+                    shared(ctx)
+                );
+                for (const account of ctx.accounts) await encrypt(ctx, account);
+
+                const { self } = deviceOf(ctx, owner);
+                const { nextKid: kid } = await owner.client.send<Standing>(
+                    'memberKeys.status',
+                    { feature: VAULT },
+                    shared(ctx)
+                );
+                const made = await newMemberKey(deviceCrypto, { ...shared(ctx), feature: VAULT, kid }, self);
+                await owner.client.send('memberKeys.enable', { feature: VAULT, kid, sealed: made.sealed }, shared(ctx));
+                ctx.state.set('kid', kid);
+                await handOver(ctx, owner);
+
+                const cipher = await memberCipher(owner, ctx);
+                for (const service of ['un', 'deux']) {
+                    await owner.client.send(
+                        'password.add',
+                        { sealed: await cipher.seal(entry(service), CELL) },
+                        shared(ctx)
+                    );
+                }
+                const status = await owner.client.send<Standing>('memberKeys.status', { feature: VAULT }, shared(ctx));
+                check(
+                    status.members.length === 2 && status.members.every((m) => m.standing === 'holder'),
+                    `Deux détenteurs attendus : ${JSON.stringify(status.members)}`
+                );
+                check(status.sealed?.stale === 0 && status.canRenew, 'Le coffre n’est pas prêt');
+
+                // Ce que l'appareil du futur ancien membre garde en main, et que rien ne lui reprendra.
+                ctx.state.set(LEFT, await memberCipher(leaver, ctx));
+                await owner.client.send('live.here', { path: [`view:${VAULT}`] }, shared(ctx));
+                return `clé n° ${kid}`;
+            }
+        },
+        {
+            label: 'Un membre retiré de l’espace : son exemplaire part, la clé est à renouveler, le détenteur l’apprend',
+            run: async (ctx) => {
+                const [owner, , leaver] = ctx.accounts;
+                const told = toldToReread(owner, ctx);
+                await owner.client.send('workspace.removeMember', { userId: leaver.userId }, shared(ctx));
+                await told;
+
+                const status = await owner.client.send<Standing>('memberKeys.status', { feature: VAULT }, shared(ctx));
+                check(status.sealed?.renewalDue, 'La clé que l’ancien membre tenait n’est pas notée à renouveler');
+                check(
+                    status.sealed.departed.length === 1 &&
+                        status.sealed.departed[0].userId === leaver.userId &&
+                        status.sealed.departed[0].username === leaver.username,
+                    `Le départ n’est pas noté à son nom : ${JSON.stringify(status.sealed.departed)}`
+                );
+                check(
+                    status.members.length === 1 && status.members[0].userId === owner.userId && status.canRenew,
+                    `Seul le propriétaire doit rester, en mesure de renouveler : ${JSON.stringify(status.members)}`
+                );
+                const copies = await ctx.deps.db.memberKeys.copies(shared(ctx).workspaceId);
+                check(
+                    copies.length === 1 && copies[0].user_id === owner.userId,
+                    'L’exemplaire de l’ancien membre est resté dans la base'
+                );
+                const { renewals } = await owner.client.send<Pending>('memberKeys.pending', {});
+                check(
+                    renewals.length === 1 &&
+                        renewals[0].workspaceId === shared(ctx).workspaceId &&
+                        renewals[0].renewalDue !== null &&
+                        renewals[0].renewing === null,
+                    `Le renouvellement n’est pas annoncé au détenteur : ${JSON.stringify(renewals)}`
+                );
+                await expectRefusal(leaver.client.send('password.list', {}, shared(ctx)), 'forbidden');
+            }
+        },
+        {
+            label: 'Un membre arrive avant le renouvellement : il reçoit la clé, et la sait à renouveler',
+            run: async (ctx) => {
+                const [owner, writer] = ctx.accounts;
+                await join(ctx, owner, writer);
+                await owner.client.send(
+                    'workspace.assignRole',
+                    { userId: writer.userId, roleId: ctx.state.get('roleId') },
+                    shared(ctx)
+                );
+                check(
+                    (await standingOf(owner, ctx, writer.userId)) === 'waiting',
+                    'Le nouveau membre n’attend pas la clé'
+                );
+                await handOver(ctx, owner);
+                check((await standingOf(owner, ctx, writer.userId)) === 'holder', 'Le nouveau membre n’a pas la clé');
+                await writer.client.send('live.here', { path: [`view:${VAULT}`] }, shared(ctx));
+
+                const { renewals } = await writer.client.send<Pending>('memberKeys.pending', {});
+                check(
+                    renewals.length === 1 && renewals[0].renewalDue !== null,
+                    `Le renouvellement n’est pas annoncé au nouveau détenteur : ${JSON.stringify(renewals)}`
+                );
+                const entries = await listEntries(writer, ctx);
+                check(
+                    (await (await memberCipher(writer, ctx)).open(entries[0], CELL)) === entry('un'),
+                    'Le nouveau membre ne relit pas le coffre'
+                );
+            }
+        },
+        {
+            label: 'Le bail : un seul appareil renouvelle à la fois, et pas une session verrouillée',
+            run: async (ctx) => {
+                const [owner, writer, leaver] = ctx.accounts;
+                await owner.client.send('secrecy.lock', {});
+                await expectRefusal(begin(owner, ctx), 'locked');
+                await owner.client.send('secrecy.unlock', { sessionKey: deviceOf(ctx, owner).sessionKey });
+
+                const begun = await begin(writer, ctx);
+                check(begun.step === 'key', `Une clé à tirer attendue, reçu ${JSON.stringify(begun)}`);
+                check(begun.kid > memberKid(ctx), `Le rang annoncé n’est pas le suivant : ${begun.kid}`);
+                check(
+                    begun.recipients.length === 1 &&
+                        begun.recipients[0].userId === owner.userId &&
+                        begun.lease.userId === writer.userId,
+                    `La clé ne doit aller qu’au membre resté : ${JSON.stringify(begun)}`
+                );
+                check(
+                    !begun.recipients.some((r) => r.userId === leaver.userId),
+                    'L’ancien membre est encore destinataire'
+                );
+                ctx.state.set('begun', begun);
+
+                const other = await begin(owner, ctx);
+                check(
+                    other.step === 'busy' && other.lease.userId === writer.userId,
+                    `Un second appareil prend le bail : ${JSON.stringify(other)}`
+                );
+                await expectRefusal(owner.client.send('memberKeys.stale', { feature: VAULT }, shared(ctx)), 'conflict');
+                const mine = sealedVault(await owner.client.send<Mine>('memberKeys.mine', {}, shared(ctx)));
+                check(mine?.renewing?.userId === writer.userId, 'Le détenteur ne voit pas qui s’en charge');
+            }
+        },
+        {
+            label: 'L’appareil pose la clé suivante, scellée pour ceux qui ont encore droit : l’ancienne ne scelle plus rien',
+            run: async (ctx) => {
+                const [owner, writer] = ctx.accounts;
+                const begun = ctx.state.get('begun') as Extract<Begun, { step: 'key' }>;
+                const { self } = deviceOf(ctx, writer);
+                const before = await memberCipher(writer, ctx);
+                const slot = { ...shared(ctx), feature: VAULT, kid: begun.kid };
+                const copies = await renewMemberKey(deviceCrypto, slot, self, begun.recipients);
+                const put = (kid: number, sent: typeof copies) =>
+                    writer.client.send<{ kid: number; holders: number }>(
+                        'memberKeys.rotatePut',
+                        { feature: VAULT, kid, copies: sent },
+                        shared(ctx)
+                    );
+
+                await expectRefusal(put(begun.kid + 1, copies), 'conflict');
+                await expectRefusal(
+                    put(
+                        begun.kid,
+                        copies.filter((c) => c.userId !== writer.userId)
+                    ),
+                    'validation'
+                );
+                // Qui ne tient pas le bail ne pose rien, même avec de quoi le faire.
+                await expectRefusal(
+                    owner.client.send('memberKeys.rotatePut', { feature: VAULT, kid: begun.kid, copies }, shared(ctx)),
+                    'conflict'
+                );
+
+                await pastFloor();
+                const told = toldToReread(owner, ctx);
+                const done = await put(begun.kid, copies);
+                await told;
+                check(
+                    done.kid === begun.kid && done.holders === 2,
+                    `Deux détenteurs attendus : ${JSON.stringify(done)}`
+                );
+                ctx.state.set('kid', begun.kid);
+
+                // Une page ouverte avant le renouvellement scelle encore sous l'ancienne : refus, et de quoi le reconnaître.
+                const refused = await writer.client
+                    .send('password.add', { sealed: await before.seal(entry('refusé'), CELL) }, shared(ctx))
+                    .then(
+                        () => null,
+                        (e: unknown) => e
+                    );
+                check(isStaleKeyRefusal(refused), `Refus de clé périmée attendu, reçu ${JSON.stringify(refused)}`);
+                const fresh = await memberCipher(writer, ctx);
+                await writer.client.send(
+                    'password.add',
+                    { sealed: await fresh.seal(entry('trois'), CELL) },
+                    shared(ctx)
+                );
+
+                const mine = sealedVault(await owner.client.send<Mine>('memberKeys.mine', {}, shared(ctx)));
+                check(
+                    mine?.current === begun.kid &&
+                        mine.copies.map((c) => c.state).join() === 'retiring,current' &&
+                        mine.stale === 2 &&
+                        mine.escrowed === 0 &&
+                        mine.renewalDue === null,
+                    `L’autre détenteur ne voit pas la clé renouvelée : ${JSON.stringify(mine)}`
+                );
+                const { sealed } = await owner.client.send<Standing>(
+                    'memberKeys.status',
+                    { feature: VAULT },
+                    shared(ctx)
+                );
+                check(
+                    sealed?.renewalDue === null &&
+                        sealed.renewed?.departed.length === 1 &&
+                        sealed.departed.length === 0,
+                    `Le renouvellement n’est pas noté : ${JSON.stringify(sealed)}`
+                );
+                return `clé n° ${begun.kid}`;
+            }
+        },
+        {
+            label: 'Son onglet se ferme au milieu : une entrée rescellée, le bail court encore, personne ne reprend',
+            run: async (ctx) => {
+                const [owner, writer] = ctx.accounts;
+                const cipher = await memberCipher(writer, ctx);
+                const page = await writer.client.send<CommandOutput<'memberKeys.stale'>>(
+                    'memberKeys.stale',
+                    { feature: VAULT },
+                    shared(ctx)
+                );
+                check(page.cells.length === 2, `Deux entrées à resceller attendues, reçu ${page.cells.length}`);
+                const [first] = page.cells;
+                check(
+                    first.sealed !== null && first.plain === null,
+                    'Le serveur prétend ouvrir une cellule des membres'
+                );
+                const plain = await cipher.open(first.sealed, first.label);
+                await writer.client.send(
+                    'memberKeys.reseal',
+                    {
+                        feature: VAULT,
+                        ticket: page.ticket,
+                        cells: [{ ref: first.ref, sealed: await cipher.seal(plain, first.label) }]
+                    },
+                    shared(ctx)
+                );
+
+                const other = await begin(owner, ctx);
+                check(other.step === 'busy', `Le bail d’un onglet fermé a été repris : ${JSON.stringify(other)}`);
+                const { sealed } = await owner.client.send<Standing>(
+                    'memberKeys.status',
+                    { feature: VAULT },
+                    shared(ctx)
+                );
+                check(
+                    sealed?.stale === 1 && sealed.renewing?.userId === writer.userId,
+                    `Une entrée en attente sous le bail du premier appareil attendue : ${JSON.stringify(sealed)}`
+                );
+            }
+        },
+        {
+            label: 'Le bail a couru : un autre détenteur reprend, tout passe sous la nouvelle clé, l’ancienne est retirée',
+            run: async (ctx) => {
+                const [owner, writer] = ctx.accounts;
+                const { workspaceId } = shared(ctx);
+                // Cinq minutes en un geste : le serveur ne tient plus le bail pour personne.
+                releaseRenewalLease(workspaceId, VAULT);
+                const begun = await begin(owner, ctx);
+                check(begun.step === 'cells', `Des cellules à resceller attendues, reçu ${JSON.stringify(begun)}`);
+                // L'appareil revenu trop tard n'écrit plus rien.
+                await expectRefusal(
+                    writer.client.send('memberKeys.stale', { feature: VAULT }, shared(ctx)),
+                    'conflict'
+                );
+                await pastFloor();
+                const told = toldToReread(writer, ctx);
+                const sent = await reseal(owner, ctx);
+                await told;
+                check(sent === 1, `Une entrée rescellée attendue, reçu ${sent}`);
+                const finished = await finish(owner, ctx);
+                check(finished.done && finished.stale === 0, `La passe n’est pas finie : ${JSON.stringify(finished)}`);
+
+                const kid = memberKid(ctx);
+                const keys = (await ctx.deps.db.memberKeys.keys(workspaceId)).filter((k) => k.feature === VAULT);
+                check(
+                    keys.length === 1 && keys[0].kid === kid && keys[0].state === 'current',
+                    `Seule la clé n° ${kid} doit rester : ${JSON.stringify(keys.map((k) => [k.kid, k.state]))}`
+                );
+                const copies = await ctx.deps.db.memberKeys.copies(workspaceId);
+                check(
+                    copies.length === 2 && copies.every((c) => c.key_id === keys[0].id),
+                    'Un exemplaire de l’ancienne clé est resté dans la base'
+                );
+                const kids = (await listEntries(owner, ctx)).map((sealed) => sealedKid(sealed));
+                check(
+                    kids.length === 3 && kids.every((k) => k === kid),
+                    `Trois entrées sous la clé n° ${kid} attendues, reçu ${JSON.stringify(kids)}`
+                );
+                check((await begin(owner, ctx)).step === 'idle', 'Il reste du travail sur une clé à jour');
+                const { sealed } = await owner.client.send<Standing>(
+                    'memberKeys.status',
+                    { feature: VAULT },
+                    shared(ctx)
+                );
+                check(
+                    sealed?.stale === 0 && sealed.renewing === null && sealed.renewalDue === null,
+                    `Le coffre n’est pas au repos : ${JSON.stringify(sealed)}`
+                );
+            }
+        },
+        {
+            label: 'Ce que l’ancien membre tenait n’ouvre plus rien, et les détenteurs relisent tout',
+            run: async (ctx) => {
+                const [owner, writer, leaver] = ctx.accounts;
+                const former = formerCipher(ctx);
+                const entries = await listEntries(writer, ctx);
+                for (const sealed of entries) {
+                    check((await former.tryOpen(sealed, CELL)) === null, 'L’ancienne clé ouvre encore une entrée');
+                }
+                const cipher = await memberCipher(writer, ctx);
+                check((await cipher.open(entries[0], CELL)) === entry('un'), 'Une entrée rescellée ne se relit pas');
+                check(
+                    (await (await memberCipher(owner, ctx)).open(entries[2], CELL)) === entry('trois'),
+                    'Le propriétaire ne relit pas ce qui a été scellé sous la nouvelle clé'
+                );
+                await expectRefusal(leaver.client.send('password.list', {}, shared(ctx)), 'forbidden');
+                await expectRefusal(leaver.client.send('memberKeys.mine', {}, shared(ctx)), 'forbidden');
+                const { renewals } = await leaver.client.send<Pending>('memberKeys.pending', {});
+                check(renewals.length === 0, 'L’ancien membre a encore un renouvellement à faire');
             }
         }
     ]

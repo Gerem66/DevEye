@@ -414,9 +414,11 @@ Le serveur du module devient un rangement : il reçoit une cellule
 (`S1.<rang>.<…>`), la garde, la rend.
 
 ```ts
-// Client : un chiffre par geste, jamais gardé.
+// Client : un chiffre par geste, jamais gardé. Ce qui scelle puis envoie passe par `withClientKey`.
+await withClientKey(manifest, async (cipher) =>
+    api.send('password.add', { sealed: await cipher.seal(JSON.stringify(entry), 'entry') })
+);
 const cipher = await api.clientCipher();
-await api.send('password.add', { sealed: await cipher.seal(JSON.stringify(entry), 'entry') });
 const plain = await cipher.tryOpen(row.sealed, 'entry'); // null : ce navigateur ne l'ouvre pas
 
 // Serveur : la cellule telle qu'elle arrive, après une seule vérification.
@@ -447,9 +449,16 @@ clientTier: {
   cellule scellée sous un nom ne s'ouvre pas sous un autre, ni dans un autre
   module.
 - **`assertFresh`** refuse ce qui n'est pas une cellule (`validation`) et une
-  cellule scellée sous une clé qui n'est plus la courante (`conflict`). Le
+  cellule scellée sous une clé qui n'est plus la courante (`conflict`, avec le
+  détail `staleKey`, que `isStaleKeyRefusal` de `@deveye/types` reconnaît). Le
   module borne lui-même la taille (`sealedCellSchema.max(...)`), et garde le
   verrou s'il en veut un (`ctx.secrecy.isUnlocked()`).
+- **`withClientKey(manifest, run, { scope? })`** donne à `run` le chiffre que
+  `clientCipher()` rendrait. Une clé peut être renouvelée pendant qu'une page
+  est ouverte : quand le serveur refuse la cellule pour cela, l'onglet relit
+  ses clés et `run` est rappelé une fois avec le nouveau chiffre. Tout geste
+  qui scelle puis envoie s'écrit dedans, le scellement compris ; un autre
+  échec, ou un second refus, remonte tel quel.
 - **La déclaration** (`FeatureServer.clientTier.cells`) nomme la table, la
   colonne, le nom de la cellule, la clé de la ligne, et l'étage d'où la colonne
   vient (`from`) quand elle existait avant. L'hôte s'en sert pour amener à
@@ -474,7 +483,7 @@ clientTier: {
   réglages de la fonctionnalité dans un espace partagé, où un membre qui gère
   l'espace la scelle sous une clé que ses membres se transmettent
   ([SECURITY_MODEL.md](./SECURITY_MODEL.md#les-clés-des-membres)). Le module
-  n'écrit rien de la cryptographie ; il lui revient deux choses. Sa vue passe
+  n'écrit rien de la cryptographie ; il lui revient trois choses. Sa vue passe
   sous `ClientKeyGate` (`<ClientKeyGate manifest={manifest} what='ce coffre'>`),
   qui prend sa place tant que ce compte ne peut pas ouvrir la clé et dit ce qui
   lui manque. Et `clientCipher()` peut lever `ClientKeyUnavailableError`
@@ -482,7 +491,12 @@ clientTier: {
   clé, ce n'est ni une panne ni une invite refermée. `useClientKey(manifest)`
   rend l'état (`ready`, `locked`, `waiting`, `blocked`) tenu à jour, le chiffre
   quand l'onglet le tient déjà, et `ensure()`, qui demande le mot de passe au
-  besoin.
+  besoin. Enfin, ses écritures passent par `withClientKey` : la clé se
+  renouvelle quand un membre qui la détenait perd son droit, dans le
+  navigateur d'un autre membre. `clientTier.renewalAdvice` (une proposition
+  sans majuscule ni point final, 120 caractères au plus) dit quoi faire de ce
+  que l'ancien membre a déjà lu ; l'onglet « Chiffrement » l'écrit après
+  « Ce que {pseudo} a déjà lu reste connu de cette personne : ».
 - **Ce que le navigateur calcule** se partage par les contrats : une fonction
   pure du module (`digestNote` des Notes) sert au serveur pour ce qu'il lit et
   au client pour ce qu'il ouvre, et les deux listes se ressemblent.
@@ -493,7 +507,9 @@ clientTier: {
   (`@deveye/types/sdk/testing`) fabriquent une cellule à la forme d'une vraie,
   et `createTestContext({ clientKid })` règle la clé courante. Côté composants,
   `fakeServer().ciphers` remplace le chiffre par un chiffre de papier
-  (`paperCell(feature, label, plain)` de `deveye-sdk-client/testing`). Un
+  (`paperCell(feature, label, plain)` de `deveye-sdk-client/testing`) ; son
+  `renewedTo` joue une clé renouvelée ailleurs, que l'onglet n'apprend qu'en
+  relisant ses clés. Un
   parcours E2E reçoit `ctx.clientCipher()`, le chiffre que l'appareil du compte
   d'essai tiendrait.
 

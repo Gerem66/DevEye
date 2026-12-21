@@ -1,4 +1,5 @@
-import type { LiveTopic } from '@deveye/types';
+import { isStaleKeyRefusal, type LiveTopic } from '@deveye/types';
+import type { ClientCipher } from '@deveye/types/sdk/client';
 
 import { ws } from '@/api/ws';
 import { cryptoProvider } from '@/crypto/provider';
@@ -13,7 +14,7 @@ import {
     onWorkspaceChange
 } from '@/stores/workspace';
 import { keyAgent } from './agent';
-import { createCipherSource, type CipherSource } from './cipher';
+import { createCipherSource, type CipherScope, type CipherSource } from './cipher';
 
 const real = createCipherSource({
     provider: cryptoProvider,
@@ -36,6 +37,11 @@ const real = createCipherSource({
     changed: (feature) => {
         invalidate('memberKeys.status');
         if (feature !== null) invalidateTopic(feature as LiveTopic);
+    },
+    // Sans Web Locks (page servie en http), chaque onglet tente : le serveur n'accepte qu'une clé par rang.
+    exclusive: async (name, run) => {
+        if (typeof navigator === 'undefined' || !navigator.locks) return run();
+        return await navigator.locks.request(`deveye:${name}`, { ifAvailable: true }, (lock) => (lock ? run() : null));
     }
 });
 
@@ -58,18 +64,38 @@ onWorkspaceChange(() => {
     real.workspaceChanged();
 });
 
-type Ciphers = Pick<CipherSource, 'cipher' | 'peek' | 'look' | 'accountOn'>;
+type Ciphers = Pick<CipherSource, 'cipher' | 'peek' | 'look' | 'accountOn'> & Partial<Pick<CipherSource, 'reread'>>;
 
 let source: Ciphers = real;
 
 /** Les chiffres de l'étage navigateur de cet onglet : ce que `featureApi(...).clientCipher()` rend. */
-export const clientCiphers: Ciphers & Pick<CipherSource, 'subscribe'> = {
+export const clientCiphers: Required<Ciphers> & Pick<CipherSource, 'subscribe'> = {
     cipher: (feature, scope) => source.cipher(feature, scope),
     peek: (feature, scope) => source.peek(feature, scope),
     look: (feature, scope) => source.look(feature, scope),
     accountOn: (instanceId, feature, unlock) => source.accountOn(instanceId, feature, unlock),
+    reread: () => source.reread?.() ?? Promise.resolve(),
     subscribe: (fn) => real.subscribe(fn)
 };
+
+/**
+ * Ce que `withClientKey` du SDK fait : `run` reçoit le chiffre d'une
+ * fonctionnalité, et le reçoit une seconde fois, relu, quand le serveur a
+ * refusé une cellule scellée sous une clé renouvelée entre-temps.
+ */
+export async function withClientKey<T>(
+    feature: string,
+    scope: CipherScope,
+    run: (cipher: ClientCipher) => Promise<T>
+): Promise<T> {
+    try {
+        return await run(await clientCiphers.cipher(feature, scope));
+    } catch (e) {
+        if (!isStaleKeyRefusal(e)) throw e;
+        await clientCiphers.reread();
+        return run(await clientCiphers.cipher(feature, scope));
+    }
+}
 
 /** Le harnais des tests de composants n'a pas de vraie cryptographie : il pose la sienne, et la retire. */
 export function replaceCipherSource(next: Ciphers): () => void {

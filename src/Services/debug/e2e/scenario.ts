@@ -52,7 +52,7 @@ export interface E2eScenario {
     label: string;
     sourceLabel: string;
     /** Les comptes jetables ouverts et connectés avant la première étape. */
-    accounts: 0 | 1 | 2;
+    accounts: 0 | 1 | 2 | 3;
     skip?(deps: E2eDeps): Promise<string | null> | string | null;
     /** Le tiers sans lequel il ne peut pas réussir : la CI le laisse de côté. */
     external?: string;

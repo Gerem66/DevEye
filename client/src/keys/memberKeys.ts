@@ -3,6 +3,7 @@ import {
     grantPendingKeys,
     newMemberKey,
     openMemberKeys,
+    renewMemberKey,
     resealStaleCells,
     type AesKey,
     type CellCipher,
@@ -16,6 +17,9 @@ type MemberKeyCommand =
     | 'memberKeys.enable'
     | 'memberKeys.pending'
     | 'memberKeys.grant'
+    | 'memberKeys.rotateBegin'
+    | 'memberKeys.rotatePut'
+    | 'memberKeys.rotateFinish'
     | 'memberKeys.stale'
     | 'memberKeys.reseal';
 
@@ -85,10 +89,14 @@ export async function enableMemberKeys(
     }
 }
 
+/** Une clé à renouveler, ou des cellules à passer sous la clé courante, dans un des espaces de ce compte. */
+export type DueRenewal = CommandOutput<'memberKeys.pending'>['renewals'][number];
+
 /**
  * Transmet les clés que ce compte détient aux membres qui les attendent, dans
  * tous ses espaces : ce qu'un onglet fait dès qu'il a ouvert sa paire de clés.
- * Rend le nombre d'exemplaires rangés.
+ * Rend le nombre d'exemplaires rangés, et ce qu'il reste à cet appareil à
+ * renouveler ou à resceller ({@link renewSealedFeature}).
  *
  * Un refus du serveur n'arrête rien : la session s'est reverrouillée, la clé
  * a été renouvelée ou le droit s'est perdu entre-temps, et un autre détenteur,
@@ -98,10 +106,10 @@ export async function distributeMemberKeys(
     provider: CryptoProvider,
     conn: MemberKeyConnection,
     ring: Keyring
-): Promise<number> {
-    if (!ring.identity) return 0;
-    const { userId, pending } = await conn.send('memberKeys.pending', {});
-    if (pending.length === 0) return 0;
+): Promise<{ granted: number; renewals: DueRenewal[] }> {
+    if (!ring.identity) return { granted: 0, renewals: [] };
+    const { userId, pending, renewals } = await conn.send('memberKeys.pending', {});
+    if (pending.length === 0) return { granted: 0, renewals };
     let granted = 0;
     const pair = await ring.identity.open();
     try {
@@ -120,33 +128,89 @@ export async function distributeMemberKeys(
     } finally {
         pair.privateKey.fill(0);
     }
-    return granted;
+    return { granted, renewals };
+}
+
+/** Ce qu'une passe a fait de la clé d'une fonctionnalité. */
+export interface RenewalOutcome {
+    /** Une clé neuve a été posée. */
+    renewed: boolean;
+    /** Le serveur ne tient plus la même chose : une clé posée ou retirée, des cellules rescellées. */
+    changed: boolean;
+    /** Tout est sous la clé courante, et les clés d'avant sont retirées. */
+    done: boolean;
+    /** Ce qui reste hors de la clé courante quand la passe s'arrête là ; `null` si elle n'a pas pu le lire. */
+    stale: number | null;
+    /** Un autre appareil y travaille : rien à faire avant cette date, en secondes. */
+    busyUntil: number | null;
 }
 
 /**
- * Amène sous la clé des membres ce qui, dans la fonctionnalité, est encore
- * sous une clé que le serveur garde. Faux quand la passe s'est arrêtée en
- * chemin : un lecteur ne rescelle pas, une session reverrouillée non plus.
+ * Le travail d'un détenteur qui peut écrire sur la clé d'une fonctionnalité,
+ * sous le bail que le serveur lui donne : tirer la clé suivante quand un
+ * membre qui la détenait a perdu son droit, la sceller pour ceux qui l'ont
+ * encore, passer dessous ce qui est scellé sous une autre, puis faire retirer
+ * les clés d'avant. `cipherOf` rend le chiffre du coffre tel que le compte le
+ * tient, relu après la pose d'une clé ; `null` quand il ne l'ouvre pas.
+ *
+ * Un refus du serveur arrête la passe sans rien casser : un autre appareil a
+ * repris le bail, la session s'est reverrouillée, le droit s'est perdu. Ce
+ * qui reste se reprend de là, par cet appareil ou un autre.
  */
-export async function convertSealedFeature(
+export async function renewSealedFeature(
+    provider: CryptoProvider,
     conn: MemberKeyConnection,
-    workspaceId: number,
-    feature: string,
-    cipher: CellCipher
-): Promise<boolean> {
-    const id = feature as FeatureId;
+    ring: Keyring,
+    slot: { workspaceId: number; feature: string },
+    cipherOf: () => Promise<CellCipher | null>
+): Promise<RenewalOutcome> {
+    const feature = slot.feature as FeatureId;
+    const at = { workspaceId: slot.workspaceId };
+    const outcome: RenewalOutcome = { renewed: false, changed: false, done: false, stale: null, busyUntil: null };
     try {
-        await resealStaleCells(
-            () => cipher,
-            (after) =>
-                conn.send('memberKeys.stale', after === undefined ? { feature: id } : { feature: id, after }, {
-                    workspaceId
-                }),
-            (ticket, cells) => conn.send('memberKeys.reseal', { feature: id, ticket, cells }, { workspaceId })
-        );
-        return true;
+        // Un second tour : un départ survenu pendant le premier demande une clé de plus.
+        for (let turn = 0; turn < 2; turn += 1) {
+            const begun = await conn.send('memberKeys.rotateBegin', { feature }, at);
+            if (begun.step === 'idle') return { ...outcome, done: true, stale: 0 };
+            if (begun.step === 'busy') return { ...outcome, busyUntil: begun.lease.until };
+            if (begun.step === 'key') {
+                if (!ring.identity) return outcome;
+                const pair = await ring.identity.open();
+                try {
+                    const copies = await renewMemberKey(
+                        provider,
+                        { ...slot, kid: begun.kid },
+                        { userId: ring.userId, ...pair },
+                        begun.recipients
+                    );
+                    await conn.send('memberKeys.rotatePut', { feature, kid: begun.kid, copies }, at);
+                    outcome.renewed = true;
+                    outcome.changed = true;
+                } finally {
+                    pair.privateKey.fill(0);
+                }
+            }
+            const cipher = await cipherOf();
+            if (cipher) {
+                const sent = await resealStaleCells(
+                    () => cipher,
+                    (after) =>
+                        conn.send('memberKeys.stale', after === undefined ? { feature } : { feature, after }, at),
+                    (ticket, cells) => conn.send('memberKeys.reseal', { feature, ticket, cells }, at)
+                );
+                if (sent > 0) outcome.changed = true;
+            }
+            const finished = await conn.send('memberKeys.rotateFinish', { feature }, at);
+            if (finished.done) outcome.changed = true;
+            outcome.done = finished.done;
+            outcome.stale = finished.stale;
+            if (!finished.done) return outcome;
+        }
+        return outcome;
     } catch (e) {
         if (!refusedAs(e, 'locked', 'conflict', 'forbidden')) throw e;
-        return false;
+        // Le bail ne sert plus à cet appareil : rendu, un autre détenteur reprend sans l'attendre.
+        await conn.send('memberKeys.rotateFinish', { feature }, at).catch(() => {});
+        return { ...outcome, done: false };
     }
 }

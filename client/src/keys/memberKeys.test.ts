@@ -4,7 +4,7 @@ import { cellCipher } from '@deveye/types/crypto';
 
 import { cryptoProvider } from '@/crypto/provider';
 import { ClientKeyUnavailableError, createCipherSource, type CipherDeps, type CipherSource } from './cipher';
-import { distributeMemberKeys, enableMemberKeys, openFeatureKeys } from './memberKeys';
+import { distributeMemberKeys, enableMemberKeys, openFeatureKeys, renewSealedFeature } from './memberKeys';
 import { fakeSpace, type FakeSpace } from './memberKeys.fake';
 import type { Keyring } from './ring';
 
@@ -30,9 +30,17 @@ interface Tab {
     /** Le mot de passe ouvre ce trousseau ; `null` : l'invite est refermée. */
     opens: Keyring | null;
     prompts: number;
+    /** L'invite reste ouverte tant que cette promesse court. */
+    asking: Promise<void> | null;
     passwordEncryption: boolean;
     changed: (string | null)[];
     emitted: number;
+    /** L'heure de l'onglet, en millisecondes. */
+    clock: number;
+    /** Ce que l'onglet a remis à plus tard, avec son délai. */
+    timers: { fn: () => void; ms: number }[];
+    /** Un autre onglet du même navigateur travaille déjà sur la clé. */
+    elsewhere: boolean;
 }
 
 /** L'onglet d'un membre, assis dans l'espace. `unlocked` : il a déjà donné son mot de passe. */
@@ -41,9 +49,13 @@ function tab(s: FakeSpace, userId: number, unlocked = true): Tab {
         ring: unlocked ? s.ring(userId) : null,
         opens: s.ring(userId),
         prompts: 0,
+        asking: null,
         passwordEncryption: true,
         changed: [],
         emitted: 0,
+        clock: 1_700_000_200_000,
+        timers: [],
+        elsewhere: false,
         source: null as unknown as CipherSource
     };
     state.source = createCipherSource({
@@ -52,6 +64,7 @@ function tab(s: FakeSpace, userId: number, unlocked = true): Tab {
             keyring: async () => {
                 if (state.ring) return state.ring;
                 state.prompts += 1;
+                await state.asking;
                 if (!state.opens) throw new Error('invite refermée');
                 state.ring = state.opens;
                 return state.ring;
@@ -67,7 +80,14 @@ function tab(s: FakeSpace, userId: number, unlocked = true): Tab {
         recoveryLags: async () => false,
         sealable: (feature) => feature === s.feature,
         passwordEncryption: () => state.passwordEncryption,
-        changed: (feature) => void state.changed.push(feature)
+        changed: (feature) => void state.changed.push(feature),
+        exclusive: async (_name, run) => (state.elsewhere ? null : run()),
+        now: () => state.clock,
+        later: (fn, ms) => {
+            const timer = { fn, ms };
+            state.timers.push(timer);
+            return () => void state.timers.splice(state.timers.indexOf(timer), 1);
+        }
     });
     state.source.subscribe(() => void (state.emitted += 1));
     return state;
@@ -83,6 +103,12 @@ const enable = (s: FakeSpace): Promise<void> =>
 
 /** Laisse finir ce qu'un onglet a lancé sans qu'on l'attende. */
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+
+/** Attend qu'une passe lancée par un onglet ait abouti. */
+async function until(reached: () => boolean): Promise<void> {
+    for (let turn = 0; turn < 100 && !reached(); turn += 1) await settled();
+    assert.ok(reached(), 'la passe n’a pas abouti');
+}
 
 const count = (s: FakeSpace, userId: number, command: string): number =>
     s.sent.filter(([by, sent]) => by === userId && sent === command).length;
@@ -268,9 +294,9 @@ describe('un coffre chiffré de bout en bout', () => {
         const cipher = await t.source.cipher('password', 'workspace');
         assert.equal(cipher.protection, 'escrowed');
         assert.equal(await cipher.open(s.cells[0].sealed ?? '', 'entry'), 'ancienne');
-        await t.source.cipher('password', 'workspace');
         await t.source.look('password', 'workspace');
-        assert.equal(count(s, READER, 'memberKeys.stale'), 1);
+        // Resceller revient à qui peut écrire : son appareil ne demande pas le bail.
+        assert.equal(count(s, READER, 'memberKeys.rotateBegin'), 0);
         assert.deepEqual(t.changed, []);
     });
 
@@ -287,6 +313,205 @@ describe('un coffre chiffré de bout en bout', () => {
         s.sealed?.copies.clear();
         const member = tab(s, WRITER);
         assert.deepEqual((await member.source.look('password', 'workspace')).status, lost);
+    });
+});
+
+/** Un coffre passé de bout en bout, sa clé chez ses trois membres, une entrée scellée dessous. */
+async function vault(): Promise<FakeSpace> {
+    const s = await space();
+    await enable(s);
+    await distributeMemberKeys(provider, s.conn(OWNER), s.ring(OWNER));
+    const cipher = await tab(s, OWNER).source.cipher('password', 'workspace');
+    s.cells.push({ ref: 'a', label: 'entry', legacy: null, sealed: await cipher.seal('du coffre', 'entry') });
+    return s;
+}
+
+const sealedCell = (s: FakeSpace): string => s.cells[0].sealed ?? '';
+
+describe('la clé d’un coffre dont un détenteur a perdu son droit', () => {
+    it('se renouvelle dans le navigateur d’un détenteur, et ce que l’ancien membre tenait n’ouvre plus rien', async () => {
+        const s = await vault();
+        const former = await tab(s, READER).source.cipher('password', 'workspace');
+        assert.equal(await former.open(sealedCell(s), 'entry'), 'du coffre');
+        const open = tab(s, WRITER);
+        await open.source.look('password', 'workspace');
+
+        s.leave(READER);
+        const owner = tab(s, OWNER);
+        owner.source.workspaceChanged();
+        await until(() => owner.changed.length > 0);
+
+        assert.equal(s.sealed?.kid, 3);
+        assert.deepEqual([...(s.sealed?.copies.keys() ?? [])], [OWNER, WRITER]);
+        assert.deepEqual([s.sealed?.renewalDue, s.sealed?.retiring.size, s.lease], [null, 0, null]);
+        assert.match(sealedCell(s), /^S1\.3\./);
+        assert.equal(await former.tryOpen(sealedCell(s), 'entry'), null);
+        assert.deepEqual(owner.changed, ['password']);
+
+        // L'autre détenteur ouvre avec l'exemplaire scellé pour lui, sans rien avoir à faire.
+        const writer = await tab(s, WRITER).source.cipher('password', 'workspace');
+        assert.equal(await writer.open(sealedCell(s), 'entry'), 'du coffre');
+        assert.match(await writer.seal('nouveau', 'entry'), /^S1\.3\./);
+        assert.equal(writer.protection, 'endToEnd');
+        assert.equal(count(s, WRITER, 'memberKeys.rotatePut'), 0);
+
+        // Une vue restée ouverte chez lui relit ce qu'elle avait ouvert avec l'ancienne clé.
+        open.source.workspaceChanged();
+        await open.source.look('password', 'workspace');
+        assert.deepEqual(open.changed, ['password']);
+    });
+
+    it('se renouvelle avant de rendre le chiffre au module qui le demande', async () => {
+        const s = await vault();
+        s.leave(READER);
+
+        const cipher = await tab(s, WRITER).source.cipher('password', 'workspace');
+        assert.match(await cipher.seal('nouveau', 'entry'), /^S1\.3\./);
+        assert.equal(await cipher.open(sealedCell(s), 'entry'), 'du coffre');
+        assert.equal(s.sealed?.retiring.size, 0);
+    });
+
+    it('rend la clé qui vaut au membre dont l’invite du mot de passe était restée ouverte pendant le renouvellement', async () => {
+        const s = await vault();
+        const late = tab(s, WRITER, false);
+        let answer = (): void => undefined;
+        late.asking = new Promise((resolve) => (answer = resolve));
+        const asked = late.source.cipher('password', 'workspace');
+        await until(() => late.prompts === 1);
+
+        s.leave(READER);
+        const owner = tab(s, OWNER);
+        owner.source.workspaceChanged();
+        await until(() => owner.changed.length > 0);
+
+        answer();
+        const cipher = await asked;
+        assert.equal(await cipher.open(sealedCell(s), 'entry'), 'du coffre');
+        assert.match(await cipher.seal('nouveau', 'entry'), /^S1\.3\./);
+        assert.equal(count(s, WRITER, 'memberKeys.rotatePut'), 0);
+    });
+
+    it('n’est pas renouvelée par qui ne peut que lire, ni par une session reverrouillée', async () => {
+        const s = await vault();
+        s.leave(WRITER);
+
+        const reader = tab(s, READER);
+        reader.source.workspaceChanged();
+        await reader.source.look('password', 'workspace');
+        await settled();
+        assert.equal(count(s, READER, 'memberKeys.rotateBegin'), 0);
+
+        s.member(OWNER).locked = true;
+        const owner = tab(s, OWNER);
+        owner.source.workspaceChanged();
+        await until(() => count(s, OWNER, 'memberKeys.rotateBegin') > 0);
+        await settled();
+        assert.deepEqual([s.sealed?.kid, s.sealed?.renewalDue === null, owner.changed.length], [2, false, 0]);
+        // La même clé due ne se retente pas à chaque lecture, tant que la session n'a rien de neuf.
+        await owner.source.look('password', 'workspace');
+        await settled();
+        assert.equal(count(s, OWNER, 'memberKeys.rotateBegin'), 1);
+
+        // Le mot de passe redonné, l'onglet reprend.
+        s.member(OWNER).locked = false;
+        owner.source.adopted(null, s.ring(OWNER));
+        await until(() => owner.changed.length > 0);
+        assert.equal(s.sealed?.kid, 3);
+    });
+
+    it('attend l’appareil qui s’en charge déjà, et reprend quand son bail a couru sans qu’il finisse', async () => {
+        const s = await vault();
+        s.leave(READER);
+        // L'appareil d'un autre détenteur a posé la clé suivante, puis son onglet s'est fermé.
+        const first = await renewSealedFeature(provider, s.conn(WRITER), s.ring(WRITER), s, async () => null);
+        assert.deepEqual([first.renewed, first.done, first.stale], [true, false, 1]);
+        assert.match(sealedCell(s), /^S1\.2\./);
+        s.lease = { userId: WRITER, until: 1_700_000_260 };
+
+        const owner = tab(s, OWNER);
+        const look = await owner.source.look('password', 'workspace');
+        assert.deepEqual(look.status, { state: 'ready', protection: 'endToEnd', kid: 3, rotating: true });
+        owner.source.workspaceChanged();
+        await settled();
+        assert.equal(count(s, OWNER, 'memberKeys.rotateBegin'), 0);
+        assert.deepEqual(
+            owner.timers.map((t) => t.ms),
+            [60_000]
+        );
+
+        // Le bail a couru : le serveur ne le tient plus pour personne.
+        s.lease = null;
+        owner.timers[0].fn();
+        await until(() => owner.changed.length > 0);
+        assert.match(sealedCell(s), /^S1\.3\./);
+        assert.deepEqual([s.sealed?.retiring.size, s.lease], [0, null]);
+        assert.equal(
+            await (await owner.source.cipher('password', 'workspace')).open(sealedCell(s), 'entry'),
+            'du coffre'
+        );
+    });
+
+    it('laisse la main à l’appareil qui prend le bail au même moment, sans attendre moins de quinze secondes', async () => {
+        const s = await vault();
+        s.leave(READER);
+        const owner = tab(s, OWNER);
+        await owner.source.look('password', 'workspace');
+        await until(() => owner.changed.length > 0);
+        assert.equal(s.sealed?.kid, 3);
+
+        // Un nouveau départ, et l'autre détenteur est déjà au travail quand cet onglet demande le bail.
+        s.leave(WRITER);
+        s.lease = { userId: WRITER, until: 1_700_000_201 };
+        const busy = await renewSealedFeature(provider, s.conn(OWNER), s.ring(OWNER), s, async () => null);
+        assert.deepEqual(busy, { renewed: false, changed: false, done: false, stale: null, busyUntil: 1_700_000_201 });
+
+        owner.source.workspaceChanged();
+        await until(() => owner.timers.length > 0);
+        assert.deepEqual(
+            owner.timers.map((t) => t.ms),
+            [15_000]
+        );
+        assert.equal(s.sealed?.kid, 3);
+    });
+
+    it('laisse faire l’autre onglet du même navigateur, et s’y met quand il a lâché', async () => {
+        const s = await vault();
+        s.leave(READER);
+        const owner = tab(s, OWNER);
+        owner.elsewhere = true;
+        owner.source.workspaceChanged();
+        await until(() => count(s, OWNER, 'memberKeys.pending') > 0);
+        await settled();
+        assert.equal(count(s, OWNER, 'memberKeys.rotateBegin'), 0);
+
+        owner.elsewhere = false;
+        owner.source.workspaceChanged();
+        await until(() => owner.changed.length > 0);
+        assert.equal(s.sealed?.kid, 3);
+    });
+
+    it('dit ce qu’il reste quand l’appareil n’ouvre pas tout, sans y revenir tant que rien ne change', async () => {
+        const s = await vault();
+        // Une cellule scellée sous une clé que personne ici ne détient plus.
+        const stranger = cellCipher(provider, 'password', {
+            current: 7,
+            keys: new Map([[7, await provider.importAesKey(provider.randomBytes(32))]])
+        });
+        s.cells.push({ ref: 'z', label: 'entry', legacy: null, sealed: await stranger.seal('illisible', 'entry') });
+
+        const owner = tab(s, OWNER);
+        const cipher = await owner.source.cipher('password', 'workspace');
+        assert.equal(cipher.protection, 'endToEnd');
+        assert.deepEqual((await owner.source.look('password', 'workspace')).status, {
+            state: 'ready',
+            protection: 'endToEnd',
+            kid: 2,
+            rotating: true
+        });
+        await owner.source.cipher('password', 'workspace');
+        assert.equal(count(s, OWNER, 'memberKeys.rotateBegin'), 1);
+        assert.equal(s.lease, null);
+        assert.match(s.cells[1].sealed ?? '', /^S1\.7\./);
     });
 });
 
@@ -309,15 +534,19 @@ describe('les clés que les membres se transmettent', () => {
     it('ne se transmettent pas depuis un compte sans paire de clés, ni par une session reverrouillée', async () => {
         const s = await space();
         await enable(s);
-        assert.equal(await distributeMemberKeys(provider, s.conn(OWNER), { ...s.ring(OWNER), identity: null }), 0);
+        const none = await distributeMemberKeys(provider, s.conn(OWNER), { ...s.ring(OWNER), identity: null });
+        assert.deepEqual(none, { granted: 0, renewals: [] });
         assert.equal(count(s, OWNER, 'memberKeys.pending'), 0);
 
         s.member(OWNER).locked = true;
-        assert.equal(await distributeMemberKeys(provider, s.conn(OWNER), s.ring(OWNER)), 0);
+        assert.equal((await distributeMemberKeys(provider, s.conn(OWNER), s.ring(OWNER))).granted, 0);
         assert.equal(s.sealed?.copies.size, 1);
 
         s.member(OWNER).locked = false;
-        assert.equal(await distributeMemberKeys(provider, s.conn(OWNER), s.ring(OWNER)), 2);
+        assert.deepEqual(await distributeMemberKeys(provider, s.conn(OWNER), s.ring(OWNER)), {
+            granted: 2,
+            renewals: []
+        });
     });
 
     it('ne s’activent pas sans paire de clés', async () => {

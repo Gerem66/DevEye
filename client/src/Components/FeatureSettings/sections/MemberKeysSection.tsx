@@ -13,6 +13,7 @@ import { cryptoProvider } from '@/crypto/provider';
 import { keyAgent } from '@/keys/agent';
 import { clientCiphers } from '@/keys/ciphers';
 import { enableMemberKeys } from '@/keys/memberKeys';
+import { moduleManifest } from '@/sdk/registry';
 import { useCurrentUser } from '@/stores/currentUser';
 import { invalidate, invalidateTopic } from '@/stores/invalidation';
 import { UnlockCancelledError, withSecrecy } from '@/stores/secrecy';
@@ -23,6 +24,15 @@ import styles from './MemberKeys.module.css';
 
 type Status = CommandOutput<'memberKeys.status'>;
 type Standing = Status['members'][number]['standing'];
+type Departure = NonNullable<Status['sealed']>['departed'][number];
+
+const listed = new Intl.ListFormat('fr', { style: 'long', type: 'conjunction' });
+
+/** Ceux qui ont perdu l'accès, nommés une fois chacun. */
+const goneNames = (departed: readonly Departure[]): string =>
+    listed.format([...new Set(departed.map((d) => d.username ?? 'un ancien membre'))]);
+
+const startsWithVowel = (text: string): boolean => /^[aeiouyhàâéèêëîïôöùûü]/i.test(text);
 
 const day = (seconds: number): string =>
     new Date(seconds * 1000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -55,6 +65,8 @@ async function activateHere(slot: Slot): Promise<void> {
 interface Props {
     scope: SettingsScope;
     activate?: (slot: Slot) => Promise<void>;
+    /** Ce que le module conseille après un renouvellement ; par défaut, ce que dit son manifest. */
+    renewalAdvice?: string;
 }
 
 /**
@@ -62,7 +74,7 @@ interface Props {
  * bout dans un espace partagé (`manifest.clientTier.memberKeys`) : où elle en
  * est, qui en détient la clé, et le geste qui l'active. Rendu par la coquille.
  */
-export default function MemberKeysSection({ scope, activate = activateHere }: Props) {
+export default function MemberKeysSection({ scope, activate = activateHere, renewalAdvice }: Props) {
     const feature = scope.feature;
     const label = featureDescriptor(feature).label;
     const workspace = useActiveWorkspace();
@@ -80,6 +92,21 @@ export default function MemberKeysSection({ scope, activate = activateHere }: Pr
     const userOf = (id: number): MinimalUser | undefined => workspace?.users.find((u) => u.id === id);
     const nameOf = (id: number | null): string =>
         id === null ? 'un compte supprimé' : id === me ? 'vous' : (userOf(id)?.username ?? 'un ancien membre');
+
+    /** Ce navigateur prend le bail : il tire la clé suivante, la scelle pour les membres et rescelle ce qui existe. */
+    const renew = async (): Promise<void> => {
+        setBusy(true);
+        setError(null);
+        try {
+            await clientCiphers.reread();
+            await clientCiphers.cipher(feature, 'workspace');
+        } catch (e) {
+            if (!(e instanceof UnlockCancelledError)) setError(errorNote(e, 'La clé n’a pas pu être renouvelée.'));
+        } finally {
+            invalidate('memberKeys.status');
+            setBusy(false);
+        }
+    };
 
     const enable = async (status: Status): Promise<void> => {
         if (!workspace) return;
@@ -134,6 +161,15 @@ export default function MemberKeysSection({ scope, activate = activateHere }: Pr
     const { sealed, members } = data;
     const holders = members.filter((m) => m.standing === 'holder');
     const mine = members.find((m) => m.userId === me)?.standing;
+    const due = sealed?.renewalDue != null;
+    const atWork = !sealed?.renewing
+        ? null
+        : busy
+          ? 'Ce navigateur s’en occupe.'
+          : sealed.renewing.userId === me
+            ? 'Un de vos navigateurs s’en occupe.'
+            : `Le navigateur de ${userOf(sealed.renewing.userId)?.username ?? 'un membre'} s’en occupe.`;
+    const advice = renewalAdvice ?? moduleManifest(feature)?.clientTier?.renewalAdvice;
 
     return (
         <div className={shell.section}>
@@ -147,8 +183,8 @@ export default function MemberKeysSection({ scope, activate = activateHere }: Pr
                 <div className={styles.stateText}>
                     <span className={styles.stateTitle}>
                         Chiffrement de bout en bout
-                        <StatusBadge tone={sealed ? (sealed.stale > 0 ? 'warning' : 'success') : 'neutral'}>
-                            {sealed ? (sealed.stale > 0 ? 'En cours' : 'Activé') : 'Désactivé'}
+                        <StatusBadge tone={sealed ? (due || sealed.stale > 0 ? 'warning' : 'success') : 'neutral'}>
+                            {sealed ? (due ? 'À renouveler' : sealed.stale > 0 ? 'En cours' : 'Activé') : 'Désactivé'}
                         </StatusBadge>
                     </span>
                     <span className={shell.fieldHint}>
@@ -171,19 +207,52 @@ export default function MemberKeysSection({ scope, activate = activateHere }: Pr
 
             {sealed && sealed.stale > 0 && (
                 <p className={shell.sectionHint} role='status'>
-                    {sealed.stale > 1
-                        ? `${sealed.stale} éléments attendent encore de passer sous la clé des membres`
-                        : 'Un élément attend encore de passer sous la clé des membres'}
+                    {sealed.stale > 1 ? `${sealed.stale} éléments attendent` : 'Un élément attend'} encore de passer
+                    sous {sealed.escrowed > 0 ? 'la clé des membres' : 'la nouvelle clé'}
                     {busy
                         ? ' : ce navigateur s’en occupe.'
-                        : ' : cela se fait dans le navigateur d’un membre qui détient la clé et peut écrire. D’ici là, le serveur garde de quoi les lire.'}
+                        : atWork && !due
+                          ? ` : ${atWork.charAt(0).toLowerCase()}${atWork.slice(1)}`
+                          : ' : cela se fait dans le navigateur d’un membre qui détient la clé et peut écrire.'}{' '}
+                    {sealed.escrowed > 0
+                        ? 'D’ici là, le serveur garde de quoi les lire.'
+                        : 'D’ici là, l’ancienne clé les ouvre encore.'}
                 </p>
             )}
 
-            {sealed?.renewalDue != null && (
-                <p className={shell.warning} role='status'>
-                    Depuis le {day(sealed.renewalDue)}, un membre qui détenait cette clé n’a plus accès à {label}. Il
-                    garde ce qu’il a déjà lu, et la clé reste à renouveler pour que la suite lui échappe.
+            {sealed && sealed.renewalDue != null && (
+                <div className={styles.state} role='status'>
+                    <div className={styles.stateText}>
+                        <span className={styles.stateTitle}>Clé à renouveler</span>
+                        <span className={shell.warning}>
+                            Depuis le {day(sealed.renewalDue)}, {goneNames(sealed.departed)}{' '}
+                            {sealed.departed.length > 1 ? 'n’ont' : 'n’a'} plus accès à {label} et{' '}
+                            {sealed.departed.length > 1 ? 'détenaient' : 'détenait'} cette clé. Ce qui a déjà été lu
+                            reste connu, et la clé reste à renouveler pour que la suite{' '}
+                            {sealed.departed.length > 1 ? 'leur' : 'lui'} échappe.
+                        </span>
+                        <span className={shell.fieldHint}>
+                            {atWork ??
+                                (data.canRenew
+                                    ? 'Votre navigateur la renouvelle dès qu’il a votre mot de passe.'
+                                    : `Cela se fait dans le navigateur d’un membre qui la détient et peut écrire dans ${label}.`)}
+                        </span>
+                    </div>
+                    {data.canRenew && !sealed.renewing && (
+                        <Button onClick={() => void renew()} disabled={busy}>
+                            Renouveler la clé
+                        </Button>
+                    )}
+                </div>
+            )}
+
+            {sealed?.renewed && (
+                <p className={shell.sectionHint} role='status'>
+                    Clé renouvelée le {day(sealed.renewed.at)}.{' '}
+                    {startsWithVowel(goneNames(sealed.renewed.departed)) ? 'Ce qu’' : 'Ce que '}
+                    {goneNames(sealed.renewed.departed)} {sealed.renewed.departed.length > 1 ? 'ont' : 'a'} déjà lu
+                    reste connu de {sealed.renewed.departed.length > 1 ? 'ces personnes' : 'cette personne'}
+                    {advice ? ` : ${advice}.` : '.'}
                 </p>
             )}
 

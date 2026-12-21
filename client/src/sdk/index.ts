@@ -7,7 +7,7 @@
 import { useEffect, useRef, type ChangeEvent } from 'react';
 
 import { ws, type SendOptions } from '@/api/ws';
-import { clientCiphers } from '@/keys/ciphers';
+import { clientCiphers, withClientKey as withClientKeyOf } from '@/keys/ciphers';
 import { useClientKey as useClientKeyOf } from '@/keys/useClientKey';
 import { useLiveSegment } from '@/live/useLiveSegment';
 import { startTeleport, type LiveSegmentKind } from '@/stores/live';
@@ -316,6 +316,20 @@ export function useClientKey(
     opts?: { scope?: 'workspace' | 'account' }
 ): { status: ClientKeyStatus | null; cipher: ClientCipher | null; ensure: () => Promise<ClientCipher> } {
     return useClientKeyOf(manifest.id, opts?.scope ?? 'workspace');
+}
+
+/**
+ * `run` reçoit le chiffre de l'étage navigateur du module, comme
+ * `clientCipher()` le rend : on y scelle et on y envoie. Quand le serveur
+ * refuse une cellule parce que sa clé a été renouvelée entre-temps, l'onglet
+ * relit ses clés et `run` est rappelé une fois avec le nouveau chiffre.
+ */
+export function withClientKey<T>(
+    manifest: Pick<FeatureManifest, 'id'>,
+    run: (cipher: ClientCipher) => Promise<T>,
+    opts?: { scope?: 'workspace' | 'account' }
+): Promise<T> {
+    return withClientKeyOf(manifest.id, opts?.scope ?? 'workspace', run);
 }
 
 export function featureApi<const M extends FeatureManifest>(manifest: M) {
