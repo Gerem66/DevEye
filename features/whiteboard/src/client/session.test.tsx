@@ -69,13 +69,26 @@ async function open(joined: {
     elements: SceneElement[];
     sealed: { key: string; title: string } | null;
     fileIds?: string[];
+    /** La place que le serveur donne à cette connexion dans le canal des curseurs. */
+    seat?: { channel: string; connId: string | null };
 }) {
-    boards.on('whiteboard.join', () => ({
+    boards.on('whiteboard.join', ({ clientId }) => ({
         seq: 3,
         elements: joined.elements,
-        peers: [],
+        peers: joined.seat
+            ? [
+                  {
+                      clientId,
+                      connId: joined.seat.connId,
+                      userId: 1,
+                      name: 'Camille',
+                      color: 'blue' as const,
+                      canWrite: true
+                  }
+              ]
+            : [],
         overQuota: false,
-        channel: null,
+        channel: joined.seat?.channel ?? null,
         title: '',
         sealed: joined.sealed,
         fileIds: joined.fileIds ?? [],
@@ -103,6 +116,45 @@ test('entre dans un tableau chiffré : l’éditeur reçoit les éléments et le
     assert.deepEqual(view.initial?.elements, [text('a')]);
     assert.equal(view.unreadable, 0);
     session.stop();
+});
+
+test('les curseurs d’un tableau chiffré se scellent sous sa clé, au nom de la connexion assise', async () => {
+    const { key, codec } = await sealedBoard();
+    const session = await open({
+        elements: [],
+        sealed: { key, title: await codec.sealTitle('') },
+        seat: { channel: 'whiteboard:7', connId: 'conn-moi' }
+    });
+    await waitFor(() => assert.equal(session.snapshot().status, 'synced'));
+    const view = session.snapshot();
+    assert.equal(view.channel, 'whiteboard:7');
+    const mine = view.cursorCodec;
+    assert.ok(mine);
+    const frame = '{"x":1,"y":2,"kind":"default"}';
+    const sealed = await mine.seal(frame);
+    assert.equal(sealed.includes('"'), false);
+    // Un autre onglet qui a la clé la lit, et ne la prend pas pour celle d'une autre connexion.
+    assert.equal(await codec.openLive(sealed, 'conn-moi'), frame);
+    assert.equal(await codec.openLive(sealed, 'conn-autre'), null);
+    assert.equal(await mine.open(await codec.sealLive(frame, 'conn-autre'), 'conn-autre'), frame);
+    session.stop();
+});
+
+test('un tableau chiffré sans connexion assise n’a pas de canal, un tableau ordinaire garde le sien en clair', async () => {
+    const { key, codec } = await sealedBoard();
+    const sealedOne = await open({
+        elements: [],
+        sealed: { key, title: await codec.sealTitle('') },
+        seat: { channel: 'whiteboard:7', connId: null }
+    });
+    await waitFor(() => assert.equal(sealedOne.snapshot().status, 'synced'));
+    assert.deepEqual([sealedOne.snapshot().channel, sealedOne.snapshot().cursorCodec], [null, null]);
+    sealedOne.stop();
+
+    const ordinary = await open({ elements: [], sealed: null, seat: { channel: 'whiteboard:7', connId: 'conn-moi' } });
+    await waitFor(() => assert.equal(ordinary.snapshot().status, 'synced'));
+    assert.deepEqual([ordinary.snapshot().channel, ordinary.snapshot().cursorCodec], ['whiteboard:7', null]);
+    ordinary.stop();
 });
 
 test('ce qui est dessiné part scellé, et ce qu’un autre onglet envoie se dessine en clair', async () => {

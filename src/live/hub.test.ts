@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
 
 import type { WebSocket } from '@fastify/websocket';
-import { LIVE_CURSORS_EVENT, LIVE_PEERS_EVENT, type LiveCursor } from '@deveye/types';
+import { LIVE_CURSORS_EVENT, LIVE_PEERS_EVENT, LIVE_SAYS_EVENT, type LiveCursor } from '@deveye/types';
 
 import { LiveHub, type CursorPass } from './hub';
 
 const AT: LiveCursor = { x: 120, y: -40, kind: 'default' };
+/** Ce que le serveur voit d'une position ou d'une bulle scellée : un bloc qu'il n'ouvre pas. */
+const SEALED = { sealed: 'I1.c2NlbGzDqQ' };
 const BOARD = ['view:whiteboard', 'l1:7'];
 const CHANNEL = 'whiteboard:7';
 
@@ -42,16 +44,19 @@ function harness(t: TestContext) {
         live.here(workspaceId, BOARD, 'blue');
         return { ...s, live };
     };
-    const pass = (workspaceId: number, name: string): CursorPass => ({
+    const pass = (workspaceId: number, name: string, sealed = false): CursorPass => ({
         channel: CHANNEL,
         feature: 'whiteboard',
         workspaceId,
-        name
+        name,
+        sealed
     });
     const tick = () => t.mock.timers.tick(100);
     const cursorsOf = (frames: { command: string; data: Record<string, unknown> }[]) =>
         frames.filter((f) => f.command === LIVE_CURSORS_EVENT).at(-1)?.data;
-    return { hub, join, pass, tick, cursorsOf };
+    const saysOf = (frames: { command: string; data: Record<string, unknown> }[]) =>
+        frames.filter((f) => f.command === LIVE_SAYS_EVENT).at(-1)?.data.says;
+    return { hub, join, pass, tick, cursorsOf, saysOf };
 }
 
 describe('LiveHub : curseurs dans un canal', () => {
@@ -150,6 +155,87 @@ describe('LiveHub : curseurs dans un canal', () => {
         h.tick();
 
         assert.equal(h.cursorsOf(alice.frames), undefined);
+    });
+});
+
+describe('LiveHub : canal scellé', () => {
+    it('n’y relaie que des positions scellées, sans les montrer à la salle', (t) => {
+        const h = harness(t);
+        const alice = h.join(1, 10);
+        const bob = h.join(2, 10);
+        const aliceConn = alice.live.grantCursors(h.pass(10, 'alice', true), 'red');
+        bob.live.grantCursors(h.pass(10, 'bob', true), 'green');
+        h.hub.cursor(bob.ws, { cursor: null, channel: CHANNEL });
+        h.tick();
+
+        h.hub.cursor(alice.ws, { cursor: AT, channel: CHANNEL });
+        h.tick();
+        assert.equal(h.cursorsOf(bob.frames), undefined);
+
+        h.hub.cursor(alice.ws, { cursor: SEALED, channel: CHANNEL });
+        h.tick();
+        assert.deepEqual(h.cursorsOf(bob.frames)?.cursors, [
+            { connId: aliceConn, userId: 1, color: 'blue', name: 'alice', cursor: SEALED }
+        ]);
+        const rosters = [...alice.frames, ...bob.frames].filter((f) => f.command === LIVE_PEERS_EVENT);
+        assert.ok(rosters.length > 0);
+        assert.ok(!JSON.stringify(rosters).includes(SEALED.sealed));
+
+        // Le pointeur qui quitte la surface se dit toujours.
+        h.hub.cursor(alice.ws, { cursor: null, channel: CHANNEL });
+        h.tick();
+        assert.deepEqual(h.cursorsOf(bob.frames)?.cursors, []);
+    });
+
+    it('ignore une position scellée hors d’un canal scellé', (t) => {
+        const h = harness(t);
+        const alice = h.join(1, 10);
+        const bob = h.join(2, 10);
+        const carol = h.join(3, 10);
+        const dave = h.join(4, 10);
+        alice.live.grantCursors(h.pass(10, 'alice'), 'red');
+        bob.live.grantCursors(h.pass(10, 'bob'), 'green');
+        h.hub.cursor(bob.ws, { cursor: null, channel: CHANNEL });
+        h.tick();
+
+        h.hub.cursor(alice.ws, { cursor: SEALED, channel: CHANNEL });
+        h.hub.cursor(carol.ws, { cursor: SEALED, channel: null });
+        h.tick();
+
+        assert.equal(h.cursorsOf(bob.frames), undefined);
+        assert.equal(h.cursorsOf(dave.frames), undefined);
+    });
+
+    it('applique la même règle à la bulle', (t) => {
+        const h = harness(t);
+        const alice = h.join(1, 10);
+        const bob = h.join(2, 10);
+        const carol = h.join(3, 10);
+        const dave = h.join(4, 10);
+        const aliceConn = alice.live.grantCursors(h.pass(10, 'alice', true), 'red');
+        bob.live.grantCursors(h.pass(10, 'bob', true), 'green');
+        h.hub.cursor(alice.ws, { cursor: null, channel: CHANNEL });
+        h.hub.cursor(bob.ws, { cursor: null, channel: CHANNEL });
+        h.tick();
+
+        h.hub.say(alice.ws, 'en clair');
+        h.tick();
+        assert.equal(h.saysOf(bob.frames), undefined);
+
+        h.hub.say(alice.ws, SEALED);
+        h.tick();
+        assert.deepEqual(h.saysOf(bob.frames), [{ connId: aliceConn, userId: 1, text: SEALED }]);
+
+        // Sur la popup, les pairs du même chemin n'ont pas de quoi ouvrir un bloc scellé.
+        h.hub.say(carol.ws, SEALED);
+        h.tick();
+        assert.equal(h.saysOf(dave.frames), undefined);
+        h.hub.say(carol.ws, 'bonjour');
+        h.tick();
+        assert.deepEqual(
+            (h.saysOf(dave.frames) as { text: unknown }[]).map((say) => say.text),
+            ['bonjour']
+        );
     });
 });
 

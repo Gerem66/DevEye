@@ -140,4 +140,20 @@ describe('codec d’un tableau scellé', () => {
         assert.equal(await codec.openPreview(await codec.sealPreview('javascript:alert(1)')), null);
         assert.equal(await (await boardCodec()).openTitle(title), null);
     });
+
+    it('scelle une trame des curseurs pour la connexion qui l’émet, et pour elle seule', async () => {
+        const cipher = await boardCipher();
+        const [mine, theirs] = [tab(cipher), tab(cipher, 'autre')];
+        const frame = '{"x":12,"y":-4,"kind":"text"}';
+        const sealed = await mine.sealLive(frame, 'conn-a');
+        assert.equal(sealed.includes('"'), false);
+        assert.equal(await theirs.openLive(sealed, 'conn-a'), frame);
+        // Prêtée à une autre connexion, ou lue sous la clé d'un autre tableau, elle ne s'ouvre pas.
+        assert.equal(await theirs.openLive(sealed, 'conn-b'), null);
+        assert.equal(await (await boardCodec()).openLive(sealed, 'conn-a'), null);
+        // Ni un titre ni du bruit ne passent pour une trame, ni une trame pour un titre.
+        assert.equal(await theirs.openLive(await mine.sealTitle('Plan'), 'conn-a'), null);
+        assert.equal(await theirs.openTitle(sealed), null);
+        assert.equal(await theirs.openLive('du bruit', 'conn-a'), null);
+    });
 });

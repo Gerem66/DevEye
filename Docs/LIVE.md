@@ -451,15 +451,6 @@ Le glissement se calcule dans les coordonnées de la surface, puis se projette
 bloc avec ce qu'il désigne, seul son propre mouvement glisse. La popup en
 profite aussi.
 
-### Une vue sans curseurs
-
-Une vue qui ne déclare rien garde les curseurs de la popup. Là où la trace du
-pointeur dit le contenu (un tableau chiffré de bout en bout : pendant un trait
-à main levée, le curseur est le trait), la vue les coupe par
-`useLiveCursorsOff(active)` (SDK client) : rien n'est émis, rien n'est montré,
-la bulle ne s'ouvre pas. La coupure tient à la vue ouverte, comme une surface
-déclarée, et tombe avec elle.
-
 Les pairs ne sont plus ceux du même chemin mais ceux d'un **canal**,
 `feature:clé`, d'où que vienne leur connexion : un élément projeté réunit des
 membres de plusieurs espaces. Seul le serveur du module y fait entrer une
@@ -480,6 +471,49 @@ sans cela, on ne recevrait ceux des autres qu'au premier mouvement de souris.
 
 Ce que la vue dessine d'autre avec les positions de ses pairs (la traînée laser
 du Tableau blanc) se lit par `onLiveCursors(canal, cb)`.
+
+### Un canal scellé
+
+Là où la trace du pointeur dit le contenu (un tableau chiffré de bout en bout :
+pendant un trait à main levée, le curseur est le trait), le module assied ses
+participants dans un canal **scellé** (`ctx.live.joinCursors(clé, { sealed:
+true })`) et la surface de la vue porte un `codec` : `seal(clair)` et
+`open(scellé, connId)`, sous une clé que le serveur n'a pas. La position et le
+texte de la bulle voyagent alors en `{ sealed }`, que le serveur relaie sans
+lire.
+
+- **Le hub** ignore, dans un canal scellé, une position ou une bulle en clair,
+  et partout ailleurs un bloc scellé : un navigateur qui se trompe de mode ne
+  livre rien. Le retrait (`null`) passe toujours. Les schémas bornent la
+  taille d'un bloc (`LIVE_SEALED_CURSOR_MAX`, `LIVE_SEALED_SAY_MAX`), et le
+  roster ne porte jamais de scellé.
+- **L'hôte** (`client/src/live/sealedFrames.ts`) donne au codec un clair de
+  taille fixe : la longueur d'une trame ne dit ni la position, ni l'état du
+  curseur, ni le nombre de lettres d'une bulle. Le sceau étant asynchrone, il
+  poste dans l'ordre des gestes, et jamais en clair tant que la surface a un
+  codec. À la réception il rouvre, valide par les schémas du clair, écarte ce
+  qui ne s'ouvre pas, et n'applique pas une ouverture finie après celle d'une
+  trame plus récente.
+- **Le module** lie son sceau à l'identifiant de connexion de l'émetteur, que
+  `open` reçoit : le serveur ne peut pas prêter la position d'un participant à
+  un autre.
+
+Le serveur voit toujours qu'un curseur bouge et quand, et le rythme auquel une
+bulle s'écrit. Rien ne numérote les trames : il peut resservir un ancien bloc
+d'un participant, sous son nom.
+
+### Une vue sans curseurs
+
+Une vue qui ne déclare rien garde les curseurs de la popup. Quand ils diraient
+ce que le serveur ne doit pas lire (un tableau chiffré), elle les coupe par
+`useLiveCursorsOff(active)` (SDK client) : sans surface déclarée, rien n'est
+émis, rien n'est montré, la bulle ne s'ouvre pas. La coupure ne retire que le
+repli sur la popup (`surfaceInForce`) : la surface que la vue déclare garde
+ses curseurs. Un tableau chiffré la tient donc tout le temps qu'il est ouvert,
+et n'a de curseurs que ceux de sa surface scellée, quand il en a une : aucune
+position ne part en clair dans l'intervalle, session verrouillée ou éditeur en
+cours de chargement. La coupure tient à la vue ouverte, comme une surface
+déclarée, et tombe avec elle.
 
 ### Les tranches du magasin, et pourquoi elles existent
 
@@ -717,7 +751,9 @@ serveur a de toute façon déjà effacé la bulle (`relocated`).
   une disposition venue d'ailleurs qui le contiendrait ne l'afficherait pas
   davantage. Une seule fonction pour les trois usages (liste vivante, éditeur,
   dialogue d'ajout) pour que la règle ne puisse pas diverger entre eux. Curseurs
-  et bordures s'y masquent aussi.
+  et bordures s'y masquent aussi. Le canal d'une vue fait exception : il
+  réunit des pairs venus d'autres espaces, donc curseurs et bulle y vivent,
+  sous une seule règle là encore (`aloneOn`, `live/cursorSurface.ts`).
 
 ---
 

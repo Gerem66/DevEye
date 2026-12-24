@@ -8,7 +8,9 @@ import { userColorVar } from '@/Features/Profile/userColors';
 import { useLivePresence } from '@/stores/live';
 import { useActiveWorkspace } from '@/stores/workspace';
 import { closeCursorChat, lastPointer, setCursorChatText, useCursorChat } from './cursorChat';
+import { aloneOn } from './cursorSurface';
 import { useHideLiveCursors } from './hideCursors';
+import { useLiveSurface } from './LiveProvider';
 import styles from './CursorChatInput.module.css';
 
 /**
@@ -39,6 +41,7 @@ export function CursorChatInput() {
     const { user } = useAuth();
     const workspace = useActiveWorkspace();
     const hidden = useHideLiveCursors();
+    const surface = useLiveSurface();
     const { path } = useLivePresence();
     /**
      * Où le pointeur est allé depuis l'ouverture, ou `null` tant qu'il n'a pas
@@ -92,7 +95,7 @@ export function CursorChatInput() {
         };
     }, [open, hidden]);
 
-    if (!open || hidden || !user || !workspace || workspace.kind === 'personal') return null;
+    if (!open || hidden || !user || !workspace || aloneOn(surface, workspace)) return null;
 
     return createPortal(
         <div className={styles.layer}>

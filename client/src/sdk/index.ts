@@ -220,7 +220,12 @@ export { useFeatureLifecycle } from '@/Features/useFeatureLifecycle';
  * appelant est monté (`null` = rien demander).
  */
 export { useRequestPopupWidth } from '@/stores/popupWidth';
-export { useLiveCursorsOff, useLiveCursorSurface, type LiveCursorSurface } from '@/live/cursorSurface';
+export {
+    useLiveCursorsOff,
+    useLiveCursorSurface,
+    type LiveCursorCodec,
+    type LiveCursorSurface
+} from '@/live/cursorSurface';
 export { onLiveCursors } from '@/stores/live';
 /** La pastille d'identité d'un membre, commune à toute feature qui nomme quelqu'un. */
 export { Avatar } from '@/Components/Avatar/Avatar';

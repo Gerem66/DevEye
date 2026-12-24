@@ -331,6 +331,11 @@ describe('un tableau scellé, une fois créé', () => {
 
         const other = await join(b.ctx, { boardId: b.ordinary, clientId: CLIENT });
         assert.deepEqual([other.title, other.sealed], ['Budget', null]);
+        // Ses curseurs passent par un canal que le serveur relaie sans le lire.
+        assert.deepEqual(b.ctx.recorded.cursorSeats, [
+            { key: String(b.sealed), sealed: true },
+            { key: String(b.ordinary), sealed: false }
+        ]);
     });
 
     it('n’accepte une image qu’en un seul habit : scellée, ou en clair', async () => {

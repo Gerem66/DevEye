@@ -35,7 +35,7 @@
     "clean": "rm -rf node_modules client/node_modules client/build package-lock.json",
     "test": "DOTENV_CONFIG_PATH=.env.test NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./scripts/property-setup.mjs' tsx --test \"src/**/*.test.ts\" \"scripts/lib/*.test.ts\" \"statuspage/*.test.ts\"",
     "test:features": "DOTENV_CONFIG_PATH=.env.test NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./scripts/property-setup.mjs' tsx --test \"features/*/src/**/*.test.ts\"",
-    "test:properties": "DOTENV_CONFIG_PATH=.env.test NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./scripts/property-setup.mjs' tsx --test \"src/**/*.property.test.ts\" \"scripts/lib/*.property.test.ts\" \"features/*/src/**/*.property.test.ts\"",
+    "test:properties": "DOTENV_CONFIG_PATH=.env.test NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./scripts/property-setup.mjs' tsx --test \"src/**/*.property.test.ts\" \"scripts/lib/*.property.test.ts\" \"features/*/src/**/*.property.test.ts\" \"client/src/**/*.property.test.ts\"",
     "gen:db-schema": "tsx scripts/gen-db-schema.ts",
     "gen:channel-vectors": "tsx scripts/gen-channel-vectors.ts && prettier --write agent/testdata/channel_vectors.json",
     "check:queries": "tsx scripts/check-queries.ts",

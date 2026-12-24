@@ -371,4 +371,27 @@ describe('createSdkContext : la voie de poussée', () => {
         ]);
         assert.throws(() => publishFrame(manifest(), 7, 'x-contexttest.frame', {}, [4]), forbidden);
     });
+
+    it('assoit la connexion dans le canal du module, scellé seulement quand le module le dit', async () => {
+        const granted: unknown[] = [];
+        const ctx = {
+            ...fakeCtx().ctx,
+            db: { users: { findById: async () => ({ username: 'camille', color: 'blue' }) } },
+            live: {
+                grantCursors: (pass: unknown) => {
+                    granted.push(pass);
+                    return 'conn-1';
+                }
+            }
+        } as unknown as FeatureContext;
+        const sdk = createSdkContext(ctx, manifest({ caps: ['live.publish'] }), null, NO_PROVIDERS, undefined);
+
+        assert.deepEqual(await sdk.live.joinCursors('7'), { channel: 'x-contexttest:7', connId: 'conn-1' });
+        await sdk.live.joinCursors('8', { sealed: true });
+        const pass = { feature: 'x-contexttest', workspaceId: 3, name: 'camille' };
+        assert.deepEqual(granted, [
+            { channel: 'x-contexttest:7', ...pass, sealed: false },
+            { channel: 'x-contexttest:8', ...pass, sealed: true }
+        ]);
+    });
 });

@@ -19,6 +19,7 @@ import {
     SEALED_ELEMENT,
     SEALED_ELEMENT_TYPE,
     SEALED_FILE,
+    SEALED_LIVE,
     SEALED_PREVIEW,
     SEALED_TITLE,
     sceneElementSchema,
@@ -127,6 +128,10 @@ export interface SealedBoardCodec {
     openFile(file: SealedFile): Promise<BoardFile | null>;
     /** Le pseudonyme d'une image d'Excalidraw, tiré au besoin. */
     aliasOf(fileId: string): string;
+    /** Une trame des curseurs, liée à la connexion qui la scelle : le serveur ne peut pas la prêter à un autre. */
+    sealLive(plain: string, connId: string): Promise<string>;
+    /** `null` : la trame ne s'ouvre pas sous cette clé, ou n'a pas été scellée par cette connexion. */
+    openLive(sealed: string, connId: string): Promise<string | null>;
 }
 
 export function sealedBoardCodec(cipher: ItemCipher, drawAlias: () => string): SealedBoardCodec {
@@ -222,6 +227,10 @@ export function sealedBoardCodec(cipher: ItemCipher, drawAlias: () => string): S
             const fileId = aliasOf(file.id);
             return { fileId, sealed: toBase64(await cipher.sealBytes(packed, SEALED_FILE, fileId)) };
         },
+
+        sealLive: (plain, connId) => cipher.seal(plain, SEALED_LIVE, connId),
+
+        openLive: (sealed, connId) => opened(cipher.open(sealed, SEALED_LIVE, connId)),
 
         async openFile(file) {
             const sealed = fromBase64(file.data);

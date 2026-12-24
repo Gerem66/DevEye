@@ -6,6 +6,7 @@ import {
     LIVE_PEERS_EVENT,
     LIVE_SAYS_EVENT,
     LIVE_TYPERS_EVENT,
+    isLiveSealed,
     livePathGate,
     ok,
     topicFeatureOf,
@@ -15,6 +16,7 @@ import {
     type LiveCursorFrame,
     type LivePath,
     type LivePeer,
+    type LiveSealed,
     type LiveTopic,
     type Seat,
     type ServerMessage,
@@ -88,6 +90,8 @@ export interface CursorPass {
     workspaceId: number;
     /** Son pseudo, pour les pairs d'un autre espace qui ne le connaissent pas. */
     name: string;
+    /** Le navigateur scelle ce qui passe par ce canal : rien n'y entre en clair. */
+    sealed: boolean;
 }
 
 interface Grants {
@@ -125,7 +129,7 @@ export interface LiveConn {
     /** A reçu des typers au dernier envoi : sert à lui livrer la liste vide. */
     hasTypingPeers: boolean;
 
-    cursor: LiveCursor | null;
+    cursor: LiveCursor | LiveSealed | null;
     /** La surface de ce curseur : le canal que nomme sa dernière trame, `null` pour la popup. */
     cursorChannel: string | null;
     cursorPass: CursorPass | null;
@@ -135,7 +139,7 @@ export interface LiveConn {
     hasCursorPeers: boolean;
 
     /** Le texte affiché au curseur ; `null` = pas de bulle. */
-    say: string | null;
+    say: string | LiveSealed | null;
     sayAt: number;
     /** A reçu des bulles au dernier envoi : sert à lui livrer la liste vide. */
     hasSayPeers: boolean;
@@ -725,6 +729,10 @@ export class LiveHub {
         const conn = this.bySocket.get(socket);
         if (!conn) return;
         if (frame.channel === null ? conn.workspaceId === null : conn.cursorPass?.channel !== frame.channel) return;
+        // Scellée dans un canal scellé, en clair ailleurs : une position lisible n'entre pas là où le
+        // navigateur chiffre, et un bloc illisible ne part pas à ceux qui n'ont pas de quoi l'ouvrir.
+        const sealedChannel = frame.channel !== null && conn.cursorPass?.sealed === true;
+        if (frame.cursor !== null && isLiveSealed(frame.cursor) !== sealedChannel) return;
 
         const now = Date.now();
         if (now - conn.cursorAt < CURSOR_FLOOR_MS) {
@@ -828,9 +836,12 @@ export class LiveHub {
      * {@link cursor}. Pas de péremption : la bulle n'est dessinée que là où un
      * curseur l'est, elle hérite donc de sa durée de vie.
      */
-    say(socket: WebSocket, message: string | null): void {
+    say(socket: WebSocket, message: string | LiveSealed | null): void {
         const conn = this.bySocket.get(socket);
         if (!conn || (conn.workspaceId === null && conn.cursorChannel === null)) return;
+        // Même règle que les positions, sur la surface où la bulle se dessine.
+        const sealedChannel = conn.cursorChannel !== null && conn.cursorPass?.sealed === true;
+        if (message !== null && isLiveSealed(message) !== sealedChannel) return;
 
         const now = Date.now();
         // Étouffement simple, comme la frappe : la cadence est celle d'un humain
@@ -978,7 +989,7 @@ export class LiveHub {
                 // Son propre chemin n'est jamais tronqué.
                 path: peer === recipient ? peer.path : this.visiblePath(recipient, wsId, peer.path),
                 // La position dans un canal ne regarde que ce canal, pas toute la salle.
-                cursor: peer.cursorChannel === null ? peer.cursor : null
+                cursor: peer.cursorChannel === null && !isLiveSealed(peer.cursor) ? peer.cursor : null
             });
         }
         return peers;

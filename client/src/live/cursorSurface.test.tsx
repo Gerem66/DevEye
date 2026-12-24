@@ -3,7 +3,14 @@ import { test } from 'node:test';
 import { render, screen } from '@testing-library/react';
 
 import { ViewScope } from '@/telemetry/ViewScope';
-import { useCursorsOff, useLiveCursorsOff } from './cursorSurface';
+import {
+    aloneOn,
+    surfaceInForce,
+    useCursorsOff,
+    useLiveCursorsOff,
+    type CursorSurface,
+    type LiveCursorSurface
+} from './cursorSurface';
 
 /**
  * La coupure des curseurs tient à la vue qui la demande : elle ne touche pas
@@ -73,4 +80,32 @@ test('hors de toute vue, rien n’est coupé', () => {
         </>
     );
     assert.equal(state('whiteboard'), 'émis');
+});
+
+test('un espace personnel est une salle d’une personne, sauf dans le canal d’une vue', () => {
+    const on = (channel: string | null): CursorSurface => ({
+        channel,
+        fromScreen: () => null,
+        toScreen: () => null,
+        subscribe: () => () => undefined
+    });
+    assert.equal(aloneOn(on(null), { kind: 'personal' }), true);
+    assert.equal(aloneOn(on('whiteboard:1'), { kind: 'personal' }), false);
+    assert.equal(aloneOn(on(null), { kind: 'shared' }), false);
+    assert.equal(aloneOn(null, { kind: 'personal' }), true);
+    assert.equal(aloneOn(on(null), null), true);
+});
+
+test('une vue qui coupe les curseurs ne retombe pas sur ceux de la popup, et garde sa propre surface', () => {
+    const popup: CursorSurface = {
+        channel: null,
+        fromScreen: () => null,
+        toScreen: () => null,
+        subscribe: () => () => undefined
+    };
+    const scene: LiveCursorSurface = { ...popup, channel: 'whiteboard:1' };
+    assert.equal(surfaceInForce(null, popup, false), popup);
+    assert.equal(surfaceInForce(null, popup, true), null);
+    assert.equal(surfaceInForce(scene, popup, true), scene);
+    assert.equal(surfaceInForce(scene, popup, false), scene);
 });

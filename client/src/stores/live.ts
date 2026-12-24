@@ -1,14 +1,18 @@
 import {
+    isLiveSealed,
     LIVE_CURSORS_EVENT,
     LIVE_PEERS_EVENT,
     livePeersPushSchema,
     liveCursorsPushSchema,
+    type LiveCursor,
     type LiveCursorsPush,
     type LivePeer
 } from '@deveye/types';
 import { useSyncExternalStore } from 'react';
 
 import { ws } from '@/api/ws';
+import { cursorCodecOf } from '@/live/cursorSurface';
+import { latestWins, openCursor, openEach } from '@/live/sealedFrames';
 import { getActiveWorkspaceId } from './workspace';
 
 /**
@@ -41,7 +45,8 @@ export type LiveSegmentKind = (typeof LIVE_SEGMENT_ORDER)[number];
  */
 export type LiveOutlineKind = LiveSegmentKind | 'settings';
 
-export type LiveCursorEntry = LiveCursorsPush['cursors'][number];
+/** Le curseur d'un pair, lisible : celui d'un canal scellé a été rouvert. */
+export type LiveCursorEntry = Omit<LiveCursorsPush['cursors'][number], 'cursor'> & { cursor: LiveCursor };
 
 interface LiveState {
     /** Les pairs de ma salle, moi compris. Vide hors espace partagé peuplé. */
@@ -352,9 +357,19 @@ export function segmentTarget(
  * valent plus, et celles d'une surface déjà visitée seraient périmées.
  */
 export function resetLiveCursors(channel: string | null): void {
+    cursorRanks.settle(cursorRanks.next());
     if (state.cursorChannel === channel && state.cursors.length === 0) return;
     state = { ...state, cursors: [], cursorChannel: channel };
     emit();
+}
+
+const cursorRanks = latestWins();
+
+function applyCursors(rank: number, channel: string | null, cursors: LiveCursorEntry[]): void {
+    if (!cursorRanks.settle(rank)) return;
+    state = { ...state, cursors, cursorChannel: channel };
+    emit();
+    for (const listener of cursorListeners) if (listener.channel === channel) listener.cb(cursors);
 }
 
 const cursorListeners = new Set<{ channel: string; cb: (cursors: readonly LiveCursorEntry[]) => void }>();
@@ -403,9 +418,20 @@ function ensureWired(): void {
             const push = liveCursorsPushSchema.safeParse(msg.payload.data);
             if (!push.success || push.data.workspaceId !== getActiveWorkspaceId()) return;
             const { channel, cursors } = push.data;
-            state = { ...state, cursors, cursorChannel: channel };
-            emit();
-            for (const listener of cursorListeners) if (listener.channel === channel) listener.cb(cursors);
+            const rank = cursorRanks.next();
+            const clear = cursors.filter((entry): entry is LiveCursorEntry => !isLiveSealed(entry.cursor));
+            // Rien de scellé : la trame s'applique dans le tic, comme partout hors d'un canal scellé.
+            if (clear.length === cursors.length) {
+                applyCursors(rank, channel, clear);
+                return;
+            }
+            void openEach(cursors, (entry) => entry.cursor, cursorCodecOf(channel), openCursor).then((opened) =>
+                applyCursors(
+                    rank,
+                    channel,
+                    opened.map(({ entry, value }) => ({ ...entry, cursor: value }))
+                )
+            );
         }
     });
 
@@ -414,6 +440,7 @@ function ensureWired(): void {
     ws.onStateChange((s) => {
         if (s === 'open') refreshLive();
         else {
+            cursorRanks.settle(cursorRanks.next());
             state = { ...state, peers: [], cursors: [] };
             emit();
         }

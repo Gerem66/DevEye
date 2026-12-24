@@ -1,8 +1,9 @@
-import { LIVE_SAY_COMMAND, LIVE_SAYS_EVENT, liveSaysPushSchema, SAY_MAX_LINES } from '@deveye/types';
+import { isLiveSealed, LIVE_SAY_COMMAND, LIVE_SAYS_EVENT, liveSaysPushSchema, SAY_MAX_LINES } from '@deveye/types';
 import { useSyncExternalStore } from 'react';
 
 import { ws } from '@/api/ws';
 import { getActiveWorkspaceId } from '@/stores/workspace';
+import { inOrder, latestWins, openEach, openSay, sealedPoster, sealSay, type LiveCursorCodec } from './sealedFrames';
 
 /**
  * La bulle : le texte libre qu'on écrit à son propre curseur, et celui que les
@@ -31,6 +32,25 @@ let says: Say[] = [];
 const listeners = new Set<() => void>();
 let wired = false;
 
+/** Le codec de la surface en vigueur, `null` hors d'un canal scellé : la bulle suit les curseurs. */
+let codec: LiveCursorCodec | null = null;
+const lane = inOrder();
+const ranks = latestWins();
+
+export function setSayCodec(next: LiveCursorCodec | null): void {
+    codec = next;
+}
+
+function post(message: string | null): void {
+    sealedPoster(codec, sealSay, (sealed) => ws.post(LIVE_SAY_COMMAND, { message: sealed }), lane)(message);
+}
+
+function applySays(rank: number, next: Say[]): void {
+    if (!ranks.settle(rank)) return;
+    says = next;
+    emit();
+}
+
 function emit(): void {
     for (const fn of listeners) fn();
 }
@@ -44,16 +64,25 @@ function ensureWired(): void {
         // Une trame de l'ancienne salle peut croiser une bascule d'espace :
         // l'appliquer afficherait la bulle de pairs qui ne sont plus les miens.
         if (!push.success || push.data.workspaceId !== getActiveWorkspaceId()) return;
-        says = push.data.says;
-        emit();
+        const rank = ranks.next();
+        const clear = push.data.says.filter((say): say is Say & { userId: number } => !isLiveSealed(say.text));
+        if (clear.length === push.data.says.length) {
+            applySays(rank, clear);
+            return;
+        }
+        void openEach(push.data.says, (say) => say.text, codec, openSay).then((opened) =>
+            applySays(
+                rank,
+                opened.map(({ entry, value }) => ({ connId: entry.connId, text: value }))
+            )
+        );
     });
 
     // Le serveur ne garde rien d'une connexion morte, et `ws.post` ne met rien
     // en file : une bulle laissée à l'écran survivrait à la coupure.
     ws.onStateChange((state) => {
         if (state === 'open') return;
-        says = [];
-        emit();
+        applySays(ranks.next(), []);
         closeCursorChat();
     });
 }
@@ -144,7 +173,7 @@ function schedule(): void {
         const message = composer.open && composer.text.length > 0 ? composer.text : null;
         if (message === lastPosted) return;
         lastPosted = message;
-        ws.post(LIVE_SAY_COMMAND, { message });
+        post(message);
     }, wait);
 }
 
@@ -182,5 +211,5 @@ export function closeCursorChat(): void {
     if (lastPosted === null) return;
     lastPosted = null;
     sentAt = Date.now();
-    ws.post(LIVE_SAY_COMMAND, { message: null });
+    post(null);
 }

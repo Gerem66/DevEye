@@ -9,7 +9,7 @@ import { useLive } from '@/stores/live';
 import { useActiveWorkspace } from '@/stores/workspace';
 import { CURSOR_GLYPHS } from './cursorGlyphs';
 import { useSays } from './cursorChat';
-import type { CursorSurface } from './cursorSurface';
+import { aloneOn, type CursorSurface } from './cursorSurface';
 import { useHideLiveCursors } from './hideCursors';
 import { useLiveSurface } from './LiveProvider';
 import styles from './LiveCursors.module.css';
@@ -121,9 +121,7 @@ export function LiveCursors() {
 
     // Les sorties sont ici, après les hooks, que React n'admet pas conditionnels.
     if (!surface || !workspace || hidden || cursors.length === 0 || cursorChannel !== surface.channel) return null;
-    // Un espace personnel est une salle d'une personne ; un canal, lui, réunit
-    // aussi des pairs venus d'autres espaces.
-    if (surface.channel === null && workspace.kind === 'personal') return null;
+    if (aloneOn(surface, workspace)) return null;
 
     const members = new Map((workspace.users ?? []).map((u) => [u.id, u]));
     // La bulle est jointe au curseur par la connexion : elle n'existe donc que là

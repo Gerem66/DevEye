@@ -8,7 +8,8 @@ import {
     openItemKey,
     randomUuid,
     withSecrecy,
-    type ErrorNoteInput
+    type ErrorNoteInput,
+    type LiveCursorCodec
 } from 'deveye-sdk-client';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
@@ -83,6 +84,8 @@ export interface SessionView {
     appearance: BoardAppearance;
     /** Le canal des curseurs, une fois la séance rejointe sur cette socket. */
     channel: string | null;
+    /** Sur un tableau scellé, ce qui scelle les curseurs de ce canal sous la clé du tableau. */
+    cursorCodec: LiveCursorCodec | null;
     /** Les autres participants. */
     peers: readonly WhiteboardPeer[];
     closed: 'removed' | 'moved' | 'revoked' | null;
@@ -128,6 +131,7 @@ export class BoardSession {
         canWrite: false,
         appearance: { background: null, theme: null },
         channel: null,
+        cursorCodec: null,
         peers: [],
         closed: null,
         error: null
@@ -155,6 +159,8 @@ export class BoardSession {
     private codec: SealedBoardCodec | null = null;
     /** La cellule dont `codec` vient : la même à l'entrée suivante, il resert sans rien redemander. */
     private keyCell: string | null = null;
+    /** Le codec des curseurs, refait seulement quand la connexion ou la clé change : un neuf redéclare la surface. */
+    private live: { connId: string; board: SealedBoardCodec; codec: LiveCursorCodec } | null = null;
     private readonly unopened = new Set<string>();
     /** Ce qui arrive s'ouvre dans l'ordre où le serveur l'a envoyé. */
     private inbox: Promise<void> = Promise.resolve();
@@ -493,13 +499,18 @@ export class BoardSession {
             title = (await this.codec.openTitle(res.sealed.title)) ?? '';
         }
 
+        const mine = res.peers.find((peer) => peer.clientId === this.clientId)?.connId ?? null;
+        const cursorCodec = res.sealed === null ? null : this.cursorCodecFor(mine);
+        // Un tableau scellé qui n'a pas de quoi sceller ses curseurs n'en montre pas.
+        const channel = res.sealed !== null && cursorCodec === null ? null : res.channel;
+
         await this.enqueue(async () => {
             this.unopened.clear();
             const elements = await this.opened(res.elements);
             if (this.bridge) this.bridge.merge(elements);
             else if (this.view.initial !== null) this.pendingRemote = elements;
             this.onPeers(res.peers);
-            this.watchCursors(res.channel);
+            this.watchCursors(channel);
             this.set({
                 status: res.overQuota ? 'quota' : 'synced',
                 initial: this.view.initial ?? { elements },
@@ -508,7 +519,8 @@ export class BoardSession {
                 unreadable: this.unopened.size,
                 canWrite: res.canWrite,
                 appearance: res.appearance,
-                channel: res.channel,
+                channel,
+                cursorCodec,
                 error: null
             });
             // Ce qui a été dessiné hors ligne, ou session verrouillée, part maintenant.
@@ -517,6 +529,22 @@ export class BoardSession {
                 this.pushes.schedule();
             }
         });
+    }
+
+    private cursorCodecFor(connId: string | null): LiveCursorCodec | null {
+        const board = this.codec;
+        if (board === null || connId === null) return null;
+        if (this.live?.connId !== connId || this.live.board !== board) {
+            this.live = {
+                connId,
+                board,
+                codec: {
+                    seal: (plain) => board.sealLive(plain, connId),
+                    open: (sealed, from) => board.openLive(sealed, from)
+                }
+            };
+        }
+        return this.live.codec;
     }
 
     private onElements(frame: { seq: number; from: string; elements: SceneElement[] }): void {

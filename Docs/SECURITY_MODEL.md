@@ -1369,10 +1369,16 @@ blobs `I1.<…>`).
 - **Les images** ne sont plus vérifiées ni soumises à la modération : le
   serveur n'en lit que la taille. Un exploitant qui ne l'accepte pas interdit
   ces tableaux (`WHITEBOARD_SEALED_BOARDS=false`).
-- **Les curseurs** ne circulent pas : `whiteboard.join` n'assied personne au
-  canal d'un tableau scellé, et l'éditeur coupe ceux que la popup émettrait à
-  sa place (`useLiveCursorsOff`). Leurs positions passeraient en clair, et
-  pendant un trait à main levée la trace du curseur est le trait.
+- **Les curseurs et la bulle** passent scellés sous la clé du tableau
+  (`sealLive`), en blocs de taille fixe que le serveur relaie sans lire :
+  pendant un trait à main levée, la trace du curseur est le trait. Le sceau
+  est lié à la connexion de l'émetteur, le serveur ne peut donc pas prêter la
+  position d'un participant à un autre. Il voit toujours qu'un curseur bouge
+  et quand, et peut resservir un ancien bloc : rien ne numérote ces trames.
+  L'éditeur d'un tableau scellé coupe les curseurs de la popup tout le temps
+  qu'il est ouvert (`useLiveCursorsOff`) : sans la clé (session verrouillée,
+  tableau illisible) il n'en part aucun, pas plus que pendant le chargement.
+  Détail : `LIVE.md`, « Un canal scellé ».
 - **La porte.** Entrer, créer, renommer, supprimer : tout exige une session
   déverrouillée (`locked`), et la liste ne rend alors pas même les enveloppes.
   Sans cette garde, une session verrouillée pourrait écraser ou détruire ce

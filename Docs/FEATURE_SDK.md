@@ -816,7 +816,9 @@ que le client lit par `onServerEvent` (Convertisseur, Mail, Jeu de la vie).
 nommés : les participants d'un élément que le rôle d'un autre membre lui
 masque (les séances du Tableau blanc). `ctx.live.joinCursors(clé)` assied
 l'appelant dans le canal de curseurs du module, celui d'une vue qui a sa propre
-surface, et `leaveCursors(clé)` l'en sort.
+surface, et `leaveCursors(clé)` l'en sort ; `{ sealed: true }` en fait un canal
+que le serveur relaie sans lire, pour un élément que le navigateur chiffre
+(`LIVE.md`, « Un canal scellé »).
 `accountChanged(userId)` fait relire l'offre d'un compte et réappliquer ses
 pauses ; `pendingChanged()` (commande ou service) fait recompter
 `adminPending` et rallume les badges des comptes qui modèrent.
@@ -938,10 +940,12 @@ cb)` le ramasse chez elle (le PDF assemblé dont le Convertisseur doit
 reconnaître le texte, le PDF déposé dans le Convertisseur qu'on veut signer :
 les deux modules ne s'importent jamais), `useDomains(feature)` lit
 les domaines, `useLiveCursorSurface(surface)` place les curseurs de DevEye sur
-la surface d'une vue (un canevas qu'on déplace et qu'on zoome),
+la surface d'une vue (un canevas qu'on déplace et qu'on zoome), dont le `codec`
+scelle les positions et la bulle d'un canal scellé,
 `onLiveCursors(canal, cb)` en livre les positions brutes et
-`useLiveCursorsOff(active)` les coupe pour la vue, là où la trace du pointeur
-dit un contenu que le serveur ne doit pas voir. Le reste du barrel (composants, dialogues,
+`useLiveCursorsOff(active)` coupe ceux de la popup pour la vue, là où la trace
+du pointeur dit un contenu que le serveur ne doit pas voir : il ne reste que
+ceux de sa surface scellée. Le reste du barrel (composants, dialogues,
 `FeatureSettingsButton`, `SaveButton`, `ReadOnlyNotice`, `useLiveSegment`,
 `DeviceRelayField`...) est décrit par le portrait `client-ambient.d.ts` et la
 REFERENCE du template.
@@ -968,6 +972,9 @@ l'accompagne de l'exemple réduit qui le déclenche. `npm run test:properties`
 les lance seuls, `FUZZ_RUNS=5000` allonge la passe, `FUZZ_SEED=random` tire une
 graine et l'affiche, `FUZZ_SEED=<graine>` la rejoue. Chaque semaine,
 `.github/workflows/fuzz.yml` fait cinq mille tirages sur une graine tirée.
+Celles du client (`client/src`) tournent avec `npm test` dans `client/` et,
+depuis la racine, avec `test:properties`, où l'alias `@/` n'est pas le sien :
+un tel fichier et ce qu'il éprouve s'importent en relatif.
 
 Quatre propriétés valent pour tout lecteur :
 
@@ -1037,6 +1044,9 @@ test('la commande affichée suit le code reçu', async () => {
   mémoire. Comparer un texte ou un booléen, ou passer par `assert.ok`.
 - Un fichier de test est un processus : les magasins du client repartent de
   zéro d'un fichier à l'autre, pas d'un test à l'autre.
+- Ce qui tient à la vue ouverte (une surface de curseurs, leur coupure) se
+  monte sous `<ViewScope id='x-mafeature'>` ; `liveCursorsOff(id)` dit si la
+  vue a coupé les curseurs.
 
 `npm run check:ui-tests` tient le cliquet (`client/ui-tests.json`) : tout
 `.tsx` a son test, ou figure dans `untested`, dont `ceiling` plafonne la taille
@@ -1126,7 +1136,7 @@ Par requête (`SdkFeatureContext`, construit dans `_sdk/context.ts`) :
   `accounts.me`, `usage` (`of`, `ofMany`), `telemetry` (`snapshot`,
   `pinInstant`), `agents` (la façade de la flotte, décrite plus haut) ;
 - `transport` (le socket appelant, `agents`) ;
-- `live.publish(event, payload)`, `live.joinCursors(key)` et
+- `live.publish(event, payload)`, `live.joinCursors(key, opts?)` et
   `live.leaveCursors(key)` (capacité `live.publish`),
   `live.accountChanged(userId)` et `live.pendingChanged()` ;
 - `progress({ done, total, step })` : l'avancement de la commande, vers son

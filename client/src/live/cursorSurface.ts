@@ -1,6 +1,9 @@
 import { useContext, useEffect, useSyncExternalStore } from 'react';
 
 import { ViewScopeContext } from '@/telemetry/ViewScope';
+import type { LiveCursorCodec } from './sealedFrames';
+
+export type { LiveCursorCodec };
 
 /**
  * Où les curseurs se placent : la popup (ou l'accueil), ou la surface qu'une
@@ -12,6 +15,8 @@ import { ViewScopeContext } from '@/telemetry/ViewScope';
 export interface LiveCursorSurface {
     /** Le canal où le serveur du module a assis la connexion. */
     channel: string;
+    /** Dans un canal scellé, et là seulement : ce qui scelle les positions et la bulle, et rouvre celles des pairs. */
+    codec?: LiveCursorCodec;
     fromScreen(clientX: number, clientY: number): { x: number; y: number } | null;
     toScreen(x: number, y: number): { x: number; y: number } | null;
     subscribe(onChange: () => void): () => void;
@@ -54,6 +59,15 @@ export function popupSurface(el: HTMLElement): CursorSurface {
 }
 
 /**
+ * Personne à qui montrer son curseur ni écrire : un espace personnel est une
+ * salle d'une personne. Un canal, lui, réunit aussi des pairs venus d'autres
+ * espaces.
+ */
+export function aloneOn(surface: CursorSurface | null, workspace: { kind: string } | null): boolean {
+    return !surface?.channel && (workspace === null || workspace.kind === 'personal');
+}
+
+/**
  * Les surfaces déclarées, une par vue. Rangées par vue et non empilées : une
  * vue gardée montée derrière une popup fermée (`FeatureKeepAlive`) ne doit pas
  * retenir les curseurs sur un canevas que personne ne voit.
@@ -85,13 +99,22 @@ export function useLiveCursorSurface(surface: LiveCursorSurface | null): void {
     }, [view, surface]);
 }
 
+/** Le codec de la surface déclarée sur ce canal, pour ce qui en arrive. */
+export function cursorCodecOf(channel: string | null): LiveCursorCodec | null {
+    if (channel === null) return null;
+    for (const surface of declared.values()) if (surface.channel === channel) return surface.codec ?? null;
+    return null;
+}
+
 /** Les vues qui coupent les curseurs, comptées par appelant. */
 const silenced = new Map<string, number>();
 
 /**
- * Coupe les curseurs de la vue ouverte tant que `active` : rien n'est émis,
- * rien n'est montré. Pour un écran où la trace du pointeur dit le contenu
- * (un dessin que le serveur ne lit pas).
+ * Coupe les curseurs de la popup pour la vue ouverte tant que `active` : sans
+ * surface déclarée par la vue, rien n'est émis, rien n'est montré. Pour un
+ * écran où la trace du pointeur dit le contenu (un dessin que le serveur ne
+ * lit pas) : seule sa surface scellée porte alors des curseurs, et la vue ne
+ * retombe jamais sur ceux de la popup, pas même le temps de la déclarer.
  */
 export function useLiveCursorsOff(active: boolean): void {
     const view = useContext(ViewScopeContext);
@@ -108,13 +131,25 @@ export function useLiveCursorsOff(active: boolean): void {
     }, [view, active]);
 }
 
+/** La vue `view` coupe-t-elle les curseurs, à l'instant. */
+export const liveCursorsOff = (view: string): boolean => silenced.has(view);
+
 /** La vue `view` a-t-elle coupé les curseurs. */
 export function useCursorsOff(view: string | null): boolean {
     return useSyncExternalStore(
         subscribe,
-        () => view !== null && silenced.has(view),
+        () => view !== null && liveCursorsOff(view),
         () => false
     );
+}
+
+/** La surface en vigueur : celle de la vue, sinon la popup, que la vue peut couper. */
+export function surfaceInForce(
+    declared: LiveCursorSurface | null,
+    popup: CursorSurface | null,
+    off: boolean
+): CursorSurface | null {
+    return declared ?? (off ? null : popup);
 }
 
 /** La surface qu'a déclarée la vue `view`, ou `null`. */

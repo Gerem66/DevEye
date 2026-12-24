@@ -14,7 +14,7 @@
     "check:changelog": "node scripts/check-changelog.mjs",
     "check:ui-tests": "node scripts/check-ui-tests.mjs",
     "ci": "npm run check:css && npm run check:changelog && npm run check:ui-tests && npm run lint && npm run typecheck && npm run check:sdk && npm test && npm run test:ui && npm run build",
-    "test": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx --test \"src/**/*.test.ts\"",
+    "test": "NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=../scripts/property-setup.mjs' tsx --test \"src/**/*.test.ts\"",
     "test:ui": "TSX_TSCONFIG_PATH=tsconfig.test.json NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./test/register.mjs' tsx --test --test-force-exit \"src/**/*.test.tsx\" \"../features/*/src/client/**/*.test.tsx\"",
     "gen:css-types": "tcm src --include '**/*.module.css'",
     "clean": "rm -rf ./build ./dist ./node_modules package-lock.json"

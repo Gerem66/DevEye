@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SecrecyStatus } from '@deveye/types';
 import { isItemSealed, newItemKey, openItemKey, webCryptoProvider } from '@deveye/types/crypto';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { fakeServer, paperCell, readPaperCell, Refusal } from 'deveye-sdk-client/testing';
+import { fakeServer, liveCursorsOff, paperCell, readPaperCell, Refusal, ViewScope } from 'deveye-sdk-client/testing';
 
 import { BOARD_KEY_CELL, type BoardSummary } from '../contracts/domain';
 import { sealedBoardCodec } from '../contracts/sealedBoard';
@@ -65,7 +65,11 @@ async function mount(listed: BoardSummary[], opts: { encrypted?: boolean; sealab
     }
     server.workspace('personal');
     await server.connect();
-    render(<Whiteboard closeFeature={() => undefined} />);
+    render(
+        <ViewScope id='whiteboard'>
+            <Whiteboard closeFeature={() => undefined} />
+        </ViewScope>
+    );
 }
 
 test('ouvre le titre d’un tableau chiffré avec les clés de l’onglet, et dit qui peut le lire', async () => {
@@ -200,6 +204,30 @@ test('duplique un tableau chiffré ici : le serveur ne reçoit qu’un double sc
     // Sous la clé de l'original, rien du double ne s'ouvre.
     assert.equal(await codec.openElement(input.elements![0]!), null);
     assert.equal(await codec.openPreview(carried?.sealed ?? ''), null);
+});
+
+test('un tableau chiffré ne laisse jamais partir les curseurs de la popup, un tableau ordinaire si', async () => {
+    boards.on('whiteboard.join', () => {
+        throw new Refusal('locked');
+    });
+    boards.on('whiteboard.leave', () => ({}));
+    await mount([board(1, { sealed: await sealOf('Plan de table') }), board(2, { title: 'Croquis' })], {
+        encrypted: true
+    });
+    assert.equal(liveCursorsOff('whiteboard'), false);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('Croquis'));
+    await waitFor(() => assert.equal(boards.calls('whiteboard.join').length > 0, true));
+    assert.equal(liveCursorsOff('whiteboard'), false);
+
+    await user.click(screen.getByRole('button', { name: 'Tableaux' }));
+    const before = boards.calls('whiteboard.join').length;
+    // Dès l'ouverture, avant même que la séance réponde : rien ne dépend de son état.
+    await user.click(await screen.findByText('Plan de table'));
+    assert.equal(liveCursorsOff('whiteboard'), true);
+    await waitFor(() => assert.equal(boards.calls('whiteboard.join').length > before, true));
+    assert.equal(liveCursorsOff('whiteboard'), true);
 });
 
 test('ne propose pas de dupliquer un tableau que ce navigateur n’ouvre pas', async () => {

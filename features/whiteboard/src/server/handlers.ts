@@ -445,9 +445,8 @@ export const whiteboardHandlers = [
             ]);
             const me = members.find((m) => m.userId === ctx.userId);
             const key = String(row.id);
-            // Sur un tableau scellé, personne ne s'assied au canal des curseurs :
-            // leurs positions y passeraient en clair, et la trace d'un curseur est le trait.
-            const seat = row.board_key === null ? await ctx.live.joinCursors(key) : null;
+            // Sur un tableau scellé, la trace d'un curseur est le trait : le canal n'y relaie que du scellé.
+            const seat = await ctx.live.joinCursors(key, { sealed: row.board_key !== null });
             const joined = await whiteboard()
                 .sessions.join({
                     boardId: row.id,

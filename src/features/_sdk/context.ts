@@ -155,7 +155,7 @@ export function createSdkContext(
         keys: serverKeysOf(ctx.crypt, manifest.id),
         live: {
             publish: (event, payload) => publishFrame(manifest, ctx.workspaceId, event, payload),
-            joinCursors: (key) => joinCursors(ctx, manifest, key),
+            joinCursors: (key, opts) => joinCursors(ctx, manifest, key, opts?.sealed === true),
             leaveCursors: (key) => ctx.live?.revokeCursors(cursorChannelOf(manifest, key)),
             accountChanged: (userId) => accountChanged(ctx.db, manifest, userId),
             pendingChanged: () => adminPending.changed()
@@ -284,14 +284,15 @@ function cursorChannelOf(manifest: FeatureManifest, key: string): string {
 async function joinCursors(
     ctx: FeatureContext,
     manifest: FeatureManifest,
-    key: string
+    key: string,
+    sealed: boolean
 ): Promise<{ channel: string; connId: string } | null> {
     const channel = cursorChannelOf(manifest, key);
     if (!ctx.live) return null;
     const account = await ctx.db.users.findById(ctx.userId);
     if (!account) return null;
     const connId = ctx.live.grantCursors(
-        { channel, feature: manifest.id, workspaceId: ctx.workspaceId, name: account.username },
+        { channel, feature: manifest.id, workspaceId: ctx.workspaceId, name: account.username, sealed },
         account.color
     );
     return connId === null ? null : { channel, connId };

@@ -97,7 +97,8 @@ export default function BoardEditor({
     useRequestPopupWidth(1600);
     // Échap sert à Excalidraw (désélectionner, quitter un outil) : il ne ferme pas la vue.
     useDismissLayer(true, null);
-    // Sans canal, la vue retomberait sur les curseurs de la popup : pendant un trait, leur trace est le trait.
+    // Les curseurs de la popup partiraient en clair, et pendant un trait leur trace est le trait :
+    // un tableau scellé n'a que ceux de sa scène, scellés, quand elle a son canal.
     useLiveCursorsOff(sealed);
     // Un tableau scellé ne s'écrit que session déverrouillée : la tenir ouverte évite l'invite au milieu d'un trait.
     useSecrecyHold(view.sealed && !paused);
@@ -282,6 +283,7 @@ export default function BoardEditor({
                             theme={theme}
                             appearance={view.appearance}
                             channel={view.channel}
+                            cursorCodec={view.cursorCodec}
                             onReady={onReady}
                             onSceneChange={() => {
                                 drawnSincePreview.current = true;

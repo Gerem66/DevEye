@@ -220,16 +220,24 @@ reste. Le navigateur tire une clé pour ce tableau, la garde en cellule de
 l'étage navigateur (`ft_whiteboard_boards.board_key`, `NULL` pour un tableau
 ordinaire) et scelle sous elle tout ce qui dit le dessin :
 
-| Partie       | Ce que le serveur garde                                                      |
-| ------------ | ---------------------------------------------------------------------------- |
-| Le titre     | Un blob scellé ; `title` est vide dans les réponses                          |
-| Un élément   | Une **enveloppe** : ce que la fusion lit, et l'élément entier scellé         |
-| L'aperçu     | Un blob scellé, rendu à part (`previews.sealed`)                             |
-| Une image    | Les octets scellés, liés au pseudonyme qui la range ; `mime` vaut `sealed`   |
-| Les curseurs | Rien : `whiteboard.join` n'ouvre pas le canal des curseurs (`channel: null`) |
+| Partie       | Ce que le serveur garde                                                    |
+| ------------ | -------------------------------------------------------------------------- |
+| Le titre     | Un blob scellé ; `title` est vide dans les réponses                        |
+| Un élément   | Une **enveloppe** : ce que la fusion lit, et l'élément entier scellé       |
+| L'aperçu     | Un blob scellé, rendu à part (`previews.sealed`)                           |
+| Une image    | Les octets scellés, liés au pseudonyme qui la range ; `mime` vaut `sealed` |
+| Les curseurs | Rien : positions et bulle traversent le canal scellées, sans y rester      |
 
-Sans canal, la vue retomberait sur les curseurs de la popup, qui diraient le
-trait pendant qu'on le dessine : l'éditeur les coupe (`useLiveCursorsOff`).
+`whiteboard.join` assied la connexion dans un canal **scellé**
+(`joinCursors(clé, { sealed: true })`), où le serveur n'admet ni position ni
+bulle en clair. La scène donne à DevEye, avec sa surface, de quoi les sceller
+et les rouvrir (`sealLive`, `openLive`) : sous la clé du tableau, liés à
+l'identifiant de connexion de l'émetteur, que la séance lit dans la réponse de
+`join`. Sans cet identifiant ou sans la clé (session verrouillée, tableau
+illisible), la séance n'a pas de canal. La vue retomberait alors sur les
+curseurs de la popup, en clair, qui diraient le trait pendant qu'on le
+dessine : l'éditeur d'un tableau scellé les coupe tout le temps qu'il est
+ouvert (`useLiveCursorsOff`), et seule la surface de sa scène en porte.
 
 L'enveloppe d'un élément ne porte en clair que `id`, `type: 'sealed'`,
 `version`, `versionNonce`, `isDeleted`, `index`, `updated` et, pour une image,
@@ -316,6 +324,9 @@ parcours d'essai du serveur passent par lui.
   autre ne s'ouvre pas.
 - **Le titre et l'aperçu** sont scellés tels quels. L'aperçu rouvert n'est
   accepté que s'il est une image PNG ou WebP.
+- **Une position de curseur ou une bulle** (`sealLive`) est liée à
+  l'identifiant de connexion de qui l'envoie : rouverte au nom d'un autre
+  participant, elle ne s'ouvre pas.
 
 La séance (`src/client/session.ts`) n'entre dans un tableau scellé qu'avec sa
 clé. Session verrouillée, elle rend son siège et n'envoie plus rien, et

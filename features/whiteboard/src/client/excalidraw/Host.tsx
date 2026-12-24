@@ -24,7 +24,7 @@ import type {
     SocketId
 } from '@excalidraw/excalidraw/types';
 import type { UserColor } from '@deveye/types';
-import { useLiveCursorSurface, userColorVar, type LiveCursorSurface } from 'deveye-sdk-client';
+import { useLiveCursorSurface, userColorVar, type LiveCursorCodec, type LiveCursorSurface } from 'deveye-sdk-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { PREVIEW_MAX_CHARS, type BoardAppearance, type SceneElement } from '../../contracts/domain';
@@ -61,6 +61,8 @@ export interface HostProps {
     appearance: BoardAppearance;
     /** Le canal des curseurs, une fois la séance rejointe. */
     channel: string | null;
+    /** Sur un tableau scellé : ce qui scelle les curseurs de ce canal. */
+    cursorCodec: LiveCursorCodec | null;
     onReady(bridge: SceneBridge, tools: HostTools): void;
     onSceneChange(): void;
     onAppearance(patch: Partial<BoardAppearance>): void;
@@ -77,7 +79,7 @@ const asOrdered = (elements: readonly SceneElement[]) => elements as unknown as 
  * sa guise, et un point de la scène désigne le même dessin chez tous. Le
  * canevas en est le cadre : hors de lui, le curseur n'est pas sur le tableau.
  */
-function sceneSurface(api: ExcalidrawImperativeAPI, channel: string): LiveCursorSurface {
+function sceneSurface(api: ExcalidrawImperativeAPI, channel: string, codec: LiveCursorCodec | null): LiveCursorSurface {
     const inside = (x: number, y: number, state: AppState): boolean =>
         x >= state.offsetLeft &&
         x <= state.offsetLeft + state.width &&
@@ -85,6 +87,7 @@ function sceneSurface(api: ExcalidrawImperativeAPI, channel: string): LiveCursor
         y <= state.offsetTop + state.height;
     return {
         channel,
+        ...(codec === null ? {} : { codec }),
         fromScreen(clientX, clientY) {
             const state = api.getAppState();
             return inside(clientX, clientY, state) ? viewportCoordsToSceneCoords({ clientX, clientY }, state) : null;
@@ -151,8 +154,8 @@ export default function Host(props: HostProps) {
     }, [background]);
 
     const surface = useMemo(
-        () => (api !== null && props.channel !== null ? sceneSurface(api, props.channel) : null),
-        [api, props.channel]
+        () => (api !== null && props.channel !== null ? sceneSurface(api, props.channel, props.cursorCodec) : null),
+        [api, props.channel, props.cursorCodec]
     );
     useLiveCursorSurface(surface);
 

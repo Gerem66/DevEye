@@ -44,6 +44,8 @@ export const SEALED_ELEMENT = 'element';
 export const SEALED_PREVIEW = 'preview';
 /** Lié à l'identifiant de l'image : une image mise à la place d'une autre ne s'ouvre pas. */
 export const SEALED_FILE = 'file';
+/** Une trame des curseurs : la position d'un participant, ou le texte de sa bulle. */
+export const SEALED_LIVE = 'live';
 
 export const sealedTitleSchema = itemSealed(sealedChars(WHITEBOARD_TITLE_MAX * 3));
 export const sealedPreviewSchema = itemSealed(sealedChars(PREVIEW_MAX_CHARS));

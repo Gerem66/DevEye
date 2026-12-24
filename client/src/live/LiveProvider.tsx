@@ -3,10 +3,18 @@ import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode }
 
 import { ws } from '@/api/ws';
 import { refreshLive, resetLiveCursors } from '@/stores/live';
-import { closeCursorChat, openCursorChat, rememberPointer } from './cursorChat';
+import { closeCursorChat, openCursorChat, rememberPointer, setSayCodec } from './cursorChat';
 import { cursorKindAt } from './cursorKind';
-import { popupSurface, useCursorsOff, useDeclaredSurface, type CursorSurface } from './cursorSurface';
+import {
+    aloneOn,
+    popupSurface,
+    surfaceInForce,
+    useCursorsOff,
+    useDeclaredSurface,
+    type CursorSurface
+} from './cursorSurface';
 import { useHideLiveCursors } from './hideCursors';
+import { sealCursor, sealedPoster } from './sealedFrames';
 import { useActiveWorkspace, useWorkspaceState } from '@/stores/workspace';
 
 /**
@@ -50,7 +58,8 @@ export function LiveProvider({
     const declared = useDeclaredSurface(view);
     const popup = useMemo(() => (container ? popupSurface(container) : null), [container]);
     const off = useCursorsOff(view);
-    const surface: CursorSurface | null = off ? null : (declared ?? popup);
+    const surface: CursorSurface | null = surfaceInForce(declared, popup, off);
+    const mute = surface === null;
 
     useEffect(() => {
         // Le store prend en charge la reconnexion ; ce qu'il ne peut pas voir sans
@@ -74,7 +83,17 @@ export function LiveProvider({
     useEffect(() => {
         if (!surface || hidden) return;
 
+        const { channel } = surface;
+        const post = sealedPoster(surface.codec ?? null, sealCursor, (cursor) =>
+            ws.post(LIVE_CURSOR_COMMAND, { cursor, channel })
+        );
+
+        // `clearTimeout` n'annule pas la vidange déjà passée à `requestAnimationFrame` :
+        // sans ce drapeau, elle posterait une position de cette surface après son retrait.
+        let stopped = false;
+
         const flush = (): void => {
+            if (stopped) return;
             frame.current = null;
             lastSentAt.current = Date.now();
 
@@ -90,7 +109,7 @@ export function LiveProvider({
                 if (liveCursorSchema.safeParse(candidate).success) cursor = candidate;
             }
             hadCursor.current = cursor !== null;
-            ws.post(LIVE_CURSOR_COMMAND, { cursor, channel: surface.channel });
+            post(cursor);
         };
 
         const schedule = (): void => {
@@ -116,7 +135,7 @@ export function LiveProvider({
 
         // Une surface s'annonce dès qu'elle prend effet : sans attendre un geste,
         // ses pairs nous comptent parmi eux, et nous recevons les leurs.
-        resetLiveCursors(surface.channel);
+        resetLiveCursors(channel);
         schedule();
 
         window.addEventListener('pointermove', onMove, { passive: true });
@@ -127,28 +146,33 @@ export function LiveProvider({
         document.addEventListener('visibilitychange', clear);
 
         return () => {
+            stopped = true;
             window.removeEventListener('pointermove', onMove);
             document.documentElement.removeEventListener('pointerleave', clear);
             document.removeEventListener('visibilitychange', clear);
             if (frame.current !== null) clearTimeout(frame.current);
             frame.current = null;
             if (hadCursor.current) {
-                ws.post(LIVE_CURSOR_COMMAND, { cursor: null, channel: surface.channel });
+                post(null);
                 lastSentAt.current = Date.now();
             }
             hadCursor.current = false;
         };
     }, [surface, hidden]);
 
-    // Un espace personnel est une salle d'une personne : personne à qui parler.
-    // Un canal, lui, réunit aussi des pairs venus d'autres espaces.
-    const alone = !surface?.channel && (!workspace || workspace.kind === 'personal');
+    const sayCodec = surface?.codec ?? null;
+    useEffect(() => {
+        setSayCodec(sayCodec);
+        return () => setSayCodec(null);
+    }, [sayCodec]);
+
+    const alone = aloneOn(surface, workspace);
 
     // La touche qui ouvre la bulle. Premier raccourci à une touche du client :
     // il vit ici, seul endroit qui a déjà les écouteurs de fenêtre, la surface et
     // le drapeau de coupure. Échap, lui, passe par la pile de `dismissLayer`.
     useEffect(() => {
-        if (hidden || alone || off) {
+        if (hidden || alone || mute) {
             closeCursorChat();
             return;
         }
@@ -165,7 +189,7 @@ export function LiveProvider({
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [hidden, alone, off]);
+    }, [hidden, alone, mute]);
 
     return <SurfaceContext.Provider value={surface}>{children}</SurfaceContext.Provider>;
 }

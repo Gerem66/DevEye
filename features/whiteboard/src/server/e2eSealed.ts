@@ -246,7 +246,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                     sealed: { key: string; title: string } | null;
                     elements: SceneElement[];
                 }>('whiteboard.join', { boardId, clientId: b });
-                if (joined.channel !== null) throw new Error('La séance ouvre un canal de curseurs en clair');
+                if (joined.channel === null) throw new Error('La séance n’ouvre pas le canal des curseurs');
                 if (joined.title !== '' || joined.sealed === null) throw new Error('La séance rend un titre en clair');
 
                 // Le second onglet repart de la cellule que le serveur lui rend.
