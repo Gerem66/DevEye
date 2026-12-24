@@ -7,7 +7,7 @@ import { maintenance } from '@/Services/maintenance';
 import type { Mailer } from '@/Services/mailer';
 import type { TestSession } from './accounts';
 import type { TestClient } from './client';
-import { deviceCellCipher } from './device';
+import { deviceCellCipher, deviceRenewClientKey } from './device';
 import type { TestIdentity } from './identity';
 import type { Ledger } from './ledger';
 import type { Mailbox } from './mailbox';
@@ -58,6 +58,8 @@ export interface E2eScenario {
     external?: string;
     /** Ses comptes jetables naissent modérateurs de l'instance. */
     moderator?: boolean;
+    /** Ses comptes jetables sont chiffrés par leur mot de passe avant la première étape. */
+    passwordEncrypted?: boolean;
     steps: readonly E2eStep[];
 }
 
@@ -127,6 +129,9 @@ function sdkContextOf(ctx: E2eContext, featureId: string, repo: unknown): SdkE2e
                 featureId,
                 opts?.workspaceId
             ),
+        renewClientKey: async () => {
+            await deviceRenewClientKey((command, input, o) => account.client.send(command, input, o), account.password);
+        },
         repo,
         origins: ctx.deps.origins,
         signal: ctx.signal
@@ -148,6 +153,7 @@ export function fromModule(featureId: string, label: string, scenario: SdkE2eSce
                 : ((await scenario.skip?.({ origins: deps.origins })) ?? null),
         external: scenario.external,
         moderator: scenario.moderator,
+        passwordEncrypted: scenario.passwordEncrypted,
         steps: scenario.steps.map((step) => ({
             label: step.label,
             timeoutMs: step.timeoutMs,

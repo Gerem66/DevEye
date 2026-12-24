@@ -172,6 +172,8 @@ export async function writeBoard(
     hooks.signal?.throwIfAborted();
     const { board } = await port.unlocked(() => port.add(input));
     if (draft.fileCount === 0 && draft.preview === null) return board;
+    // Le rang sous lequel la clé du tableau vient de naître : ce qui s'écrit scellé le porte.
+    const kid = board.sealed !== null && 'kid' in board.sealed ? board.sealed.kid : undefined;
     // Un siège dans la séance : un compte qui valide chaque action ne redonne pas son mot de passe à chaque image.
     const seat = sealed === null ? null : { boardId: board.id, clientId: port.seat() };
     try {
@@ -183,7 +185,7 @@ export async function writeBoard(
                 sealed === null
                     ? { fileId: file.id, mimeType: file.mimeType, dataURL: file.dataURL }
                     : await sealed.codec.sealFile(file);
-            if (image !== null) await port.fileAdd({ boardId: board.id, ...image });
+            if (image !== null) await port.fileAdd({ boardId: board.id, ...image, kid });
             sent += 1;
             hooks.report?.(sent / draft.fileCount);
         }
@@ -193,7 +195,7 @@ export async function writeBoard(
                     ? { dataURL: draft.preview }
                     : { sealed: await sealed.codec.sealPreview(draft.preview) };
             // Une vignette refusée n'arrête rien : le premier trait la refait.
-            await port.setPreview({ boardId: board.id, ...preview }).catch(() => undefined);
+            await port.setPreview({ boardId: board.id, ...preview, kid }).catch(() => undefined);
         }
     } catch (e) {
         await port.unlocked(() => port.remove({ boardId: board.id })).catch(() => undefined);

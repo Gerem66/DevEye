@@ -512,7 +512,9 @@ clé de l'espace, que le serveur garde. Un membre peut la passer **de bout en
 bout** : sa clé est alors tirée par un navigateur, et le serveur n'en range que
 des exemplaires scellés, un par membre, qu'il ne sait pas ouvrir. Un module
 l'accepte par son manifeste (`clientTier.memberKeys`) ; le coffre de mots de
-passe le fait.
+passe le fait, et le tableau blanc pour ses seuls tableaux chiffrés
+(`clientTier.covers` dit alors la partie que ce chiffrement protège, et
+l'écran la nomme à la place de la fonctionnalité).
 
 ```
 clé           = 32 octets tirés dans le navigateur, par espace, fonctionnalité et génération (`kid`)
@@ -642,7 +644,9 @@ lié à         = espace, fonctionnalité, génération, destinataire, et les tr
   de passe qui comptent » pour le coffre). Il porte aussi le retrait du
   chiffrement, sa reprise quand il s'est interrompu, et l'abandon d'une clé
   que plus personne ne détient, avec le nom de ceux qui la tenaient avant de
-  perdre le droit.
+  perdre le droit. Pour un module qui déclare `clientTier.covers`, chaque
+  phrase parle de cette partie (« les tableaux chiffrés ») : le reste de la
+  fonctionnalité ne change pas, et le module ne ferme sa porte que sur elle.
 
 Limites à connaître, en plus de celles de l'étage navigateur :
 
@@ -1390,16 +1394,19 @@ blobs `I1.<…>`).
   couvre l'éditeur et n'envoie plus rien, et la clé du tableau quitte sa
   mémoire avec celle de l'étage. Le dessin déjà ouvert, lui, reste dans la
   mémoire de l'onglet, sous le voile. Tant qu'un tableau scellé est ouvert, la
-  session ne se verrouille pas par inactivité.
+  session ne se verrouille pas par inactivité. Dans un espace partagé, aucune
+  session n'y est jamais dite verrouillée : la porte du serveur ne s'y
+  applique pas, et c'est la clé des membres, que le navigateur n'ouvre que
+  session déverrouillée, qui tient lieu de garde.
 - **Ce que le serveur ne fait plus.** Il ne projette pas le tableau dans un
   autre espace, et personne d'autre non plus : sa clé ne quitte pas l'espace.
   Il ne le copie, ne le déplace ni ne le duplique : le navigateur s'en charge
   (`features/whiteboard/src/client/carry.ts`). Il rouvre éléments et images
   sous la clé du tableau et les réécrit sous une clé neuve, tirée pour
   l'arrivée, si bien que tenir l'original n'ouvre pas la copie. Vers un espace
-  sans clés de navigateur (un espace partagé), le tableau arrive ordinaire,
-  lisible par ses membres et par le serveur, après une confirmation qui le
-  dit. Là où ces tableaux sont interdits, ou vers un compte sans chiffrement
+  partagé, le tableau arrive ordinaire, lisible par ses membres et par le
+  serveur, après une confirmation qui le dit, même quand les tableaux de cet
+  espace sont chiffrés de bout en bout : on l'y recrée chiffré. Là où ces tableaux sont interdits, ou vers un compte sans chiffrement
   par mot de passe depuis un compte qui l'a, le navigateur refuse au lieu
   d'affaiblir en silence. Un élément ou une image qui ne s'ouvre pas arrête
   tout : rien n'est copié à moitié. Le titre d'un tableau dupliqué ne passe
@@ -1410,14 +1417,46 @@ blobs `I1.<…>`).
 - **Ce qui sort du chiffrement.** Un `.excalidraw` enregistré depuis l'éditeur
   est un fichier en clair sur le poste. Le titre, lui, ne sort pas : ce que le
   module donne aux autres (la liste des Projets) dit « Tableau chiffré ».
-- **Qui lit.** Un tableau scellé ne naît que dans un espace personnel. Sous un
-  compte chiffré par mot de passe, le navigateur seul. Sous un compte sans
-  chiffrement par mot de passe, le serveur garde une copie de la clé de
-  l'étage et saurait donc ouvrir celle du tableau. Un compte qui désactive
-  puis réactive son chiffrement par mot de passe garde ses tableaux, mais la
-  clé de chacun a été à la portée du serveur entre-temps.
+- **Qui lit.** Un tableau scellé ne naît que là où le serveur ne garde pas la
+  clé de l'étage (`ctx.clientTier.current()`, `held`) : il serait sinon
+  lisible par lui, et trompeur pour son auteur. Dans l'espace personnel d'un
+  compte chiffré par mot de passe, le navigateur seul le lit. Dans un espace
+  partagé dont les tableaux chiffrés sont passés de bout en bout
+  ([Les clés des membres](#les-clés-des-membres)), ce sont les membres qui
+  détiennent la clé : celui qui l'attend voit la liste, ses tableaux
+  ordinaires, et à la place d'un tableau chiffré ce qui lui manque
+  (`ClientKeyGate`) ; il y entre seul dès qu'un détenteur la lui a transmise.
+  Un compte qui désactive son chiffrement par mot de passe, ou un espace qui
+  retire le sien, garde ses tableaux : ils restent des enveloppes, mais le
+  serveur garde alors la clé de l'étage et saurait ouvrir celle de chacun.
+- **Quand la clé de l'étage change** (un membre a perdu le droit et la clé des
+  membres a été renouvelée, un compte a tiré une clé neuve, un chiffrement
+  retiré est réactivé). L'hôte rescelle la cellule de la clé du tableau, mais
+  cette clé-là reste celle qu'un ancien membre, ou le serveur tant qu'il
+  gardait l'étage, a pu tenir. La ligne garde donc le rang de la clé de
+  l'étage sous laquelle celle du tableau a été **tirée**
+  (`ft_whiteboard_boards.key_kid`). Dès que ce rang n'est plus le courant et
+  que le serveur ne garde pas l'étage, le tableau est « à renouveler » : toute
+  écriture scellée est refusée (`conflict`, détail `staleBoardKey`), chacune
+  disant le rang sous lequel elle scelle. Le serveur ne peut pas tirer la clé
+  suivante : le navigateur d'un participant assis qui peut écrire s'en charge
+  (`whiteboard.rekeyBegin`, `rekeyFile`, `rekey`,
+  `features/whiteboard/src/contracts/rekey.ts`). Il prend le tour de la séance
+  (une minute, prolongée à chaque image), tire une clé neuve, rescelle chaque
+  élément, le titre, l'aperçu et les images que le dessin montre sous des
+  pseudonymes neufs, puis pose le tout d'un seul geste, que la base refuse si
+  le tableau a changé entre-temps. Les images scellées sous l'ancienne clé
+  sont supprimées aussitôt, et les autres participants relisent le tableau
+  (`whiteboard.rekeyed`). Une enveloppe que l'ancienne clé n'ouvrait pas reste
+  telle quelle : personne ne la lisait déjà. Un tableau ouvert l'apprend en
+  cinq secondes au plus pendant qu'on y dessine ; un tableau fermé garde son
+  ancienne clé jusqu'à la première entrée de qui peut écrire, et un lecteur
+  continue de le lire d'ici là. Comme pour toute clé des membres, ce que
+  l'ancien membre a déjà lu lui reste connu, et une sauvegarde d'avant garde
+  le tableau sous la clé qu'il tenait.
 - **Ce que le serveur voit encore** : que le tableau existe, son fond et son
-  thème, le nombre de ses éléments, leurs identifiants, versions, ordre et
+  thème, sous quelle clé de l'étage sa clé a été tirée, le nombre de ses
+  éléments, leurs identifiants, versions, ordre et
   tailles, lesquels montrent une image, la sélection et le laser de chacun,
   qui dessine et quand. Il peut supprimer un élément, en retenir ou en rejouer
   une version ; il ne peut ni le lire ni en forger un.

@@ -33,6 +33,8 @@ async function drawSeal(tier: CellCipher): Promise<{ key: string; codec: SealedB
 const PNG =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const SECRET = 'Ce que le serveur ne lit pas';
+/** Le rang de la clé d'étage sous laquelle l'espace d'essai range la clé d'un tableau. */
+const KID = 4;
 
 const element = (id: string, over: Partial<SceneElement> = {}): SceneElement => ({
     id,
@@ -59,6 +61,8 @@ function space(opts: { failFileAdd?: boolean; failPreview?: boolean; filesPerAns
     const boards = new Map<number, StoredBoard>();
     const seats = new Set<string>();
     const calls: string[] = [];
+    /** Le rang que chaque image et chaque aperçu ont porté. */
+    const kids: (number | undefined)[] = [];
     let nextId = 1;
     const board = (id: number): StoredBoard => {
         const found = boards.get(id);
@@ -77,7 +81,8 @@ function space(opts: { failFileAdd?: boolean; failPreview?: boolean; filesPerAns
                 files: new Map(),
                 preview: null
             });
-            return { board: { id, title: input.title } as BoardSummary };
+            const sealed = input.sealed ? { ...input.sealed, kid: KID } : null;
+            return { board: { id, title: input.title, sealed } as BoardSummary };
         },
         async join(input) {
             calls.push('join');
@@ -93,7 +98,7 @@ function space(opts: { failFileAdd?: boolean; failPreview?: boolean; filesPerAns
                 appearance: { background: '#fff', theme: null },
                 overQuota: false,
                 channel: null,
-                sealed: stored.sealed
+                sealed: stored.sealed === null ? null : { ...stored.sealed, kid: KID, stale: false }
             };
         },
         async leave(input) {
@@ -115,6 +120,7 @@ function space(opts: { failFileAdd?: boolean; failPreview?: boolean; filesPerAns
         async fileAdd(input) {
             calls.push('fileAdd');
             if (opts.failFileAdd) throw Object.assign(new Error('Stockage plein.'), { code: 'quota_exceeded' });
+            kids.push(input.kid);
             board(input.boardId).files.set(input.fileId, {
                 mimeType: input.mimeType,
                 dataURL: input.dataURL,
@@ -131,6 +137,7 @@ function space(opts: { failFileAdd?: boolean; failPreview?: boolean; filesPerAns
         async setPreview(input) {
             calls.push('setPreview');
             if (opts.failPreview) throw Object.assign(new Error('Aperçu trop lourd.'), { code: 'validation' });
+            kids.push(input.kid);
             board(input.boardId).preview = { dataURL: input.dataURL, sealed: input.sealed };
         },
         async remove(input) {
@@ -140,7 +147,7 @@ function space(opts: { failFileAdd?: boolean; failPreview?: boolean; filesPerAns
         unlocked: (run) => run(),
         seat: () => `seat-${seats.size + calls.length}`
     };
-    return { port, boards, seats, calls };
+    return { port, boards, seats, calls, kids };
 }
 
 /** Un tableau scellé dans `home` : un texte, une image montrée, un élément supprimé, une image qu'aucun élément ne montre. */
@@ -194,6 +201,8 @@ describe('porter un tableau scellé', () => {
         );
         assert.equal(written.files.size, 1);
         assert.deepEqual(progress, [1]);
+        // L'image et l'aperçu disent sous quel rang la clé du tableau vient de naître.
+        assert.deepEqual(arrival.kids, [KID, KID]);
         assert.equal(home.seats.size, 0);
         assert.equal(arrival.seats.size, 0);
 

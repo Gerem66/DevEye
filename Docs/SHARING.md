@@ -466,7 +466,10 @@ module le dit (`byClient`), et la copie change de chemin :
   de là-bas ;
 - le module ouvre l'élément ici et l'écrit là-bas par ses propres commandes,
   scellé sous une clé neuve quand l'arrivée a des clés de navigateur, ordinaire
-  sinon, ce que la confirmation a dit avant.
+  sinon, ce que la confirmation a dit avant. Un espace partagé reçoit toujours
+  l'élément ordinaire, même quand la fonctionnalité y est chiffrée de bout en
+  bout : le navigateur ne tient les clés des membres que de l'espace où il est
+  assis.
 
 Le déplacement, que `share.move` refuse à un élément gardé, prend le même
 chemin : `share.get` l'annonce (`carried`), l'écran propose « Changer d'espace »
@@ -546,8 +549,8 @@ instance il s'enrôle en plus, par une instance nommée de son agent
 Hébergement** (§9). Le Tableau blanc copie ses images objet par objet, bornées
 à 256 Mo : vers une autre instance, où ses objets n'existent pas, la copie d'un
 tableau illustré est refusée et renvoie vers l'export `.excalidraw`. Un tableau
-chiffré de bout en bout ne se copie ni ne se déplace : le serveur ne peut pas
-le relire.
+chiffré de bout en bout, que le serveur ne peut pas relire, est porté par le
+navigateur ([Un élément scellé sous sa propre clé](#un-élément-scellé-sous-sa-propre-clé)).
 
 Ce que la copie n'emporte jamais : projections, permissions par rôle, route
 d'alertes, liaisons de projets. Une copie arrive nue, comme un élément déplacé,

@@ -10,6 +10,7 @@ import {
     type SdkQuota,
     type SdkServerKeys
 } from '@deveye/types/sdk/server';
+import { sealedKid } from '@deveye/types/crypto';
 import { z } from 'zod';
 
 import {
@@ -55,6 +56,10 @@ export function appearanceOf(row: { background: unknown; theme: unknown }): Boar
     return { background: background.success ? background.data : null, theme: theme.success ? theme.data : null };
 }
 
+/** Le rang de la clé d'étage sous laquelle la clé d'un tableau scellé a été tirée. */
+export const keyKidOf = (row: Pick<BoardRow, 'board_key' | 'key_kid'>): number =>
+    row.key_kid ?? sealedKid(row.board_key ?? '') ?? 0;
+
 /** Ce que le titre d'un tableau scellé laisse dire au serveur : il n'en garde que l'enveloppe. */
 export const SEALED_LABEL = 'Tableau chiffré';
 
@@ -64,7 +69,7 @@ export const SEALED_LABEL = 'Tableau chiffré';
  * recevoir les enveloppes d'un tableau scellé ?
  */
 export function summaryOf(row: BoardRow, title: string, foreign: boolean, unlocked: boolean): BoardSummary {
-    const sealed = unlocked ? { key: row.board_key ?? '', title } : { locked: true as const };
+    const sealed = unlocked ? { key: row.board_key ?? '', title, kid: keyKidOf(row) } : { locked: true as const };
     return {
         id: row.id,
         title: row.board_key === null ? title : '',

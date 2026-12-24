@@ -1,3 +1,4 @@
+import { sealedCellSchema } from '@deveye/types';
 import { z } from 'zod';
 
 import {
@@ -9,6 +10,7 @@ import {
     clientIdSchema,
     fileIdSchema,
     fileMimeSchema,
+    joinedBoardSealSchema,
     peerSchema,
     presenceSchema,
     PREVIEW_MAX_CHARS,
@@ -19,12 +21,15 @@ import {
     sealedFileSchema,
     sealedPreviewSchema,
     sealedTitleSchema,
-    storedBoardSealSchema,
     whiteboardUsageSchema,
     WHITEBOARD_TITLE_MAX
 } from './domain';
 
 const title = z.string().trim().max(WHITEBOARD_TITLE_MAX);
+/** Le rang sous lequel le navigateur tient la clé du tableau : absent pour un tableau ordinaire. */
+const kid = z.number().int().nonnegative().optional();
+/** Les octets qu'un navigateur a scellés, en base64. */
+const sealedFile = z.string().max(Math.ceil(SEALED_FILE_MAX_BYTES / 3) * 4);
 
 /** Les tableaux de l'espace et ceux qui y sont projetés, sans leur scène. */
 export const whiteboardList = {
@@ -33,7 +38,12 @@ export const whiteboardList = {
     output: z.object({
         boards: z.array(boardSummarySchema),
         usage: whiteboardUsageSchema,
-        /** Un tableau scellé peut naître ici : un espace personnel, sur un serveur qui ne les interdit pas. */
+        /**
+         * Un tableau scellé peut naître ici : le serveur ne garde pas la clé
+         * de l'étage (un compte chiffré par mot de passe dans son espace, un
+         * espace partagé dont les tableaux sont de bout en bout), et ne les
+         * interdit pas.
+         */
         sealable: z.boolean()
     })
 };
@@ -62,10 +72,10 @@ export const whiteboardAdd = {
     output: z.object({ board: boardSummarySchema })
 };
 
-/** Sur un tableau scellé, `title` est vide et `sealedTitle` porte le titre. */
+/** Sur un tableau scellé, `title` est vide, `sealedTitle` porte le titre et `kid` dit sous quelle clé. */
 export const whiteboardRename = {
     command: 'whiteboard.rename' as const,
-    input: z.object({ boardId: boardIdSchema, title, sealedTitle: sealedTitleSchema.optional() }),
+    input: z.object({ boardId: boardIdSchema, title, sealedTitle: sealedTitleSchema.optional(), kid }),
     output: z.object({ board: boardSummarySchema })
 };
 
@@ -92,7 +102,7 @@ export const whiteboardPreviews = {
     })
 };
 
-/** `dataURL` pour un tableau ordinaire, `sealed` pour un tableau scellé : l'un ou l'autre. */
+/** `dataURL` pour un tableau ordinaire, `sealed` et `kid` pour un tableau scellé : l'un ou l'autre. */
 export const whiteboardSetPreview = {
     command: 'whiteboard.setPreview' as const,
     input: z.object({
@@ -102,7 +112,8 @@ export const whiteboardSetPreview = {
             .max(PREVIEW_MAX_CHARS)
             .regex(/^data:image\/(png|webp);base64,[A-Za-z0-9+/]+=*$/)
             .optional(),
-        sealed: sealedPreviewSchema.optional()
+        sealed: sealedPreviewSchema.optional(),
+        kid
     }),
     output: z.object({ boardId: boardIdSchema })
 };
@@ -116,8 +127,8 @@ export const whiteboardSetAppearance = {
 
 /**
  * Idempotent : une image déjà là répond `created: false`. `mimeType` et
- * `dataURL` pour un tableau ordinaire ; `sealed` pour un tableau scellé, les
- * octets scellés par le navigateur, en base64.
+ * `dataURL` pour un tableau ordinaire ; `sealed` et `kid` pour un tableau
+ * scellé, les octets scellés par le navigateur, en base64.
  */
 export const whiteboardFileAdd = {
     command: 'whiteboard.fileAdd' as const,
@@ -126,10 +137,8 @@ export const whiteboardFileAdd = {
         fileId: fileIdSchema,
         mimeType: fileMimeSchema.optional(),
         dataURL: z.string().optional(),
-        sealed: z
-            .string()
-            .max(Math.ceil(SEALED_FILE_MAX_BYTES / 3) * 4)
-            .optional()
+        sealed: sealedFile.optional(),
+        kid
     }),
     output: z.object({ fileId: fileIdSchema, created: z.boolean() })
 };
@@ -173,7 +182,7 @@ export const whiteboardJoin = {
          */
         channel: z.string().nullable(),
         /** Un tableau scellé : `title` est vide, et les éléments sont des enveloppes. */
-        sealed: storedBoardSealSchema.nullable()
+        sealed: joinedBoardSealSchema.nullable()
     })
 };
 
@@ -189,7 +198,8 @@ export const whiteboardPush = {
     input: z.object({
         boardId: boardIdSchema,
         clientId: clientIdSchema,
-        elements: z.array(sceneElementSchema).min(1).max(PUSH_MAX_ELEMENTS)
+        elements: z.array(sceneElementSchema).min(1).max(PUSH_MAX_ELEMENTS),
+        kid
     }),
     output: z.object({
         seq: z.number().int(),
@@ -204,6 +214,62 @@ export const whiteboardPresence = {
     command: 'whiteboard.presence' as const,
     input: presenceSchema.extend({ boardId: boardIdSchema, clientId: clientIdSchema }),
     output: z.object({})
+};
+
+// ── Le renouvellement de la clé d'un tableau scellé ────────────────────────
+// Le navigateur d'un participant qui peut écrire tire une clé neuve et rescelle
+// tout sous elle. Il prend le tour, envoie les images une à une, puis pose le
+// reste d'un seul geste. La séance ne reçoit rien entre-temps.
+
+/**
+ * Prend le tour, et rend ce qu'il y a à resceller, tel que la séance le tient.
+ * `fresh` : la clé du tableau vaut encore, ou un autre vient de la renouveler.
+ * `busy` : un autre navigateur s'en occupe, jusqu'à `until` au plus (ms).
+ */
+export const whiteboardRekeyBegin = {
+    command: 'whiteboard.rekeyBegin' as const,
+    input: z.object({ boardId: boardIdSchema, clientId: clientIdSchema }),
+    output: z.discriminatedUnion('state', [
+        z.object({ state: z.literal('fresh') }),
+        z.object({ state: z.literal('busy'), until: z.number().int() }),
+        z.object({
+            state: z.literal('open'),
+            key: z.string(),
+            title: z.string(),
+            preview: z.string().nullable(),
+            elements: z.array(sceneElementSchema),
+            fileIds: z.array(fileIdSchema)
+        })
+    ])
+};
+
+/** Une image rescellée sous la clé neuve, sous un pseudonyme neuf. Elle ne compte qu'une fois posée. */
+export const whiteboardRekeyFile = {
+    command: 'whiteboard.rekeyFile' as const,
+    input: z.object({
+        boardId: boardIdSchema,
+        clientId: clientIdSchema,
+        fileId: fileIdSchema,
+        sealed: sealedFile
+    }),
+    output: z.object({})
+};
+
+/**
+ * Pose la clé neuve et tout ce qu'elle scelle. `elements` : les mêmes éléments
+ * que `rekeyBegin` a rendus, un pour un, dans leur enveloppe neuve.
+ */
+export const whiteboardRekey = {
+    command: 'whiteboard.rekey' as const,
+    input: z.object({
+        boardId: boardIdSchema,
+        clientId: clientIdSchema,
+        key: sealedCellSchema,
+        title: sealedTitleSchema,
+        preview: sealedPreviewSchema.optional(),
+        elements: z.array(sceneElementSchema).max(SCENE_MAX_ELEMENTS)
+    }),
+    output: z.object({ kid: z.number().int().nonnegative() })
 };
 
 export const whiteboardCommands = [
@@ -221,5 +287,8 @@ export const whiteboardCommands = [
     whiteboardJoin,
     whiteboardLeave,
     whiteboardPush,
-    whiteboardPresence
+    whiteboardPresence,
+    whiteboardRekeyBegin,
+    whiteboardRekeyFile,
+    whiteboardRekey
 ] as const;

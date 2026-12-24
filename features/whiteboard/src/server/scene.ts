@@ -1,7 +1,7 @@
 import type { SdkCipher, SdkQuota } from '@deveye/types/sdk/server';
 
 import { SCENE_MAX_BYTES } from '../contracts/domain';
-import { fileIdsOf, now, openScene, sceneJson, sealScene } from './_shared';
+import { fileIdsOf, keyKidOf, now, openScene, sceneJson, sealScene, sealTitle } from './_shared';
 import type { WhiteboardRepo } from './repo';
 import type { SceneStore } from './session/sessions';
 
@@ -25,6 +25,7 @@ export function createSceneStore(deps: {
                 workspaceId: row.workspace_id,
                 version: Number(row.version),
                 sealed: Number(row.sealed) === 1,
+                kid: row.board_key === null ? null : keyKidOf(row),
                 elements
             };
         },
@@ -40,6 +41,35 @@ export function createSceneStore(deps: {
                 baseVersion,
                 scene: encoded.sealed,
                 sceneBytes: encoded.bytes,
+                userId,
+                at
+            });
+            if (!written) {
+                const row = await repo.boards.loadScene(boardId);
+                if (row === null) return { ok: false, reason: 'gone' };
+                return { ok: false, reason: row.workspace_id === workspaceId ? 'stale' : 'moved' };
+            }
+            await repo.files.reconcileOrphans(boardId, fileIdsOf(elements), at);
+            return { ok: true, version: baseVersion + 1 };
+        },
+
+        async rekey({ boardId, workspaceId, baseVersion, elements, userId, seal }) {
+            const json = sceneJson(elements);
+            if (Buffer.byteLength(json, 'utf8') > SCENE_MAX_BYTES) return { ok: false, reason: 'tooLarge' };
+            const cipher = deps.cipherFor(workspaceId);
+            const encoded = await sealScene(cipher, json);
+            const at = now();
+            const written = await repo.boards.rekey({
+                id: boardId,
+                workspaceId,
+                baseVersion,
+                boardKey: seal.key,
+                keyKid: seal.kid,
+                content: await sealTitle(cipher, seal.title),
+                scene: encoded.sealed,
+                sceneBytes: encoded.bytes,
+                preview: seal.preview === null ? null : await cipher.encrypt(seal.preview),
+                previewBytes: seal.preview?.length ?? 0,
                 userId,
                 at
             });

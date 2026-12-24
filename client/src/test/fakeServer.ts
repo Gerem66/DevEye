@@ -13,10 +13,12 @@ import {
     type WorkspaceKind
 } from '@deveye/types';
 import type { FeatureManifest } from '@deveye/types/sdk';
+import type { FeatureClient } from '@deveye/types/sdk/client';
 import type { z, ZodType } from 'zod';
 
 import { ws } from '@/api/ws';
 import { replaceCipherSource } from '@/keys/ciphers';
+import { moduleManifest, registerClientModules } from '@/sdk/registry';
 import { resetWorkspace, syncWorkspacesFromServer } from '@/stores/workspace';
 import { paperCipherSource, type PaperCiphers } from './paperCipher';
 
@@ -57,8 +59,13 @@ export interface FakeServer {
     on<N extends FeatureCommandName>(command: N, answer: Answer<CommandInput<N>, CommandOutput<N>>): void;
     /** Les entrées reçues pour une commande, dans l'ordre. */
     calls<N extends FeatureCommandName>(command: N): CommandInput<N>[];
-    /** Les mêmes, pour un module : ses contrats entrent au registre comme à son installation. */
-    feature<const M extends FeatureManifest>(manifest: M): FakeFeature<M>;
+    /**
+     * Les mêmes, pour un module : ses contrats entrent au registre comme à son
+     * installation. Avec `client`, son entrée client, le module est installé
+     * pour l'app entière : la coquille de réglages et les portes de clé lisent
+     * son manifest, sans quoi elles le tiennent pour absent.
+     */
+    feature<const M extends FeatureManifest>(manifest: M, client?: FeatureClient): FakeFeature<M>;
     /** Ouvre la socket du client, session acceptée. Après les `on` dont l'ouverture a besoin. */
     connect(): Promise<void>;
     /** Un événement que personne n'a demandé. */
@@ -230,9 +237,10 @@ export function fakeServer(): FakeServer {
         on,
         calls,
         ciphers,
-        feature: (manifest) => {
+        feature: (manifest, client) => {
             features.add(manifest.id);
             registerFeatureCommands(manifest.commands);
+            if (client && !moduleManifest(manifest.id)) registerClientModules([{ manifest, client }]);
             return { on, calls };
         },
         connect: () => ws.connect(),

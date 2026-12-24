@@ -54,9 +54,41 @@ export const SEALED_FILE_MAX_BYTES = FILE_MAX_BYTES + 256;
 
 /** La clé du tableau, scellée par le navigateur, et son titre scellé sous elle, tels qu'il les envoie. */
 export const boardSealSchema = z.object({ key: sealedCellSchema, title: sealedTitleSchema });
-/** Les mêmes, tels que le serveur les garde. Un titre vide : son enveloppe ne s'ouvre plus. */
-export const storedBoardSealSchema = z.object({ key: z.string(), title: z.string() });
+/**
+ * Les mêmes, tels que le serveur les garde. Un titre vide : son enveloppe ne
+ * s'ouvre plus. `kid` : le rang de la clé d'étage sous laquelle celle du
+ * tableau a été tirée, que chaque écriture scellée redit.
+ */
+export const storedBoardSealSchema = z.object({
+    key: z.string(),
+    title: z.string(),
+    kid: z.number().int().nonnegative()
+});
 export type BoardSeal = z.infer<typeof storedBoardSealSchema>;
+/**
+ * Ce qu'une entrée en séance en rend. `stale` : la clé d'étage a changé depuis
+ * que celle du tableau a été tirée (un membre est parti, ou le serveur l'a
+ * gardée un temps). Le tableau se lit encore, et ne reçoit plus rien avant
+ * qu'un navigateur lui ait tiré une clé neuve.
+ */
+export const joinedBoardSealSchema = storedBoardSealSchema.extend({ stale: z.boolean() });
+
+/**
+ * Ce qu'un refus `conflict` porte quand une écriture arrive sous une clé de
+ * tableau qui ne vaut plus : elle a changé, ou doit changer d'abord. Le
+ * navigateur renouvelle la clé s'il le peut, relit le tableau et rescelle.
+ */
+export const STALE_BOARD_KEY = { staleBoardKey: true } as const;
+
+export function isStaleBoardKey(error: unknown): boolean {
+    const refusal = error as { code?: unknown; details?: unknown } | null;
+    return (
+        typeof refusal === 'object' &&
+        refusal !== null &&
+        refusal.code === 'conflict' &&
+        (refusal.details as { staleBoardKey?: unknown } | null | undefined)?.staleBoardKey === true
+    );
+}
 /** Ce qu'une liste en rend. Sous une session verrouillée, pas même les enveloppes : l'écran propose de déverrouiller. */
 export const listedBoardSealSchema = z.union([storedBoardSealSchema, z.object({ locked: z.literal(true) })]);
 
@@ -177,6 +209,8 @@ export const WHITEBOARD_SAVED_EVENT = 'whiteboard.saved';
 export const WHITEBOARD_FILE_EVENT = 'whiteboard.fileAdded';
 export const WHITEBOARD_CLOSED_EVENT = 'whiteboard.closed';
 export const WHITEBOARD_APPEARANCE_EVENT = 'whiteboard.appearance';
+/** La clé du tableau vient de changer : chaque participant reprend sa place, et rouvre la clé neuve. */
+export const WHITEBOARD_REKEYED_EVENT = 'whiteboard.rekeyed';
 
 /** L'émetteur d'éléments venus de la base (un autre serveur) plutôt que d'un participant. */
 export const SERVER_ORIGIN = '00000000-0000-4000-8000-000000000000';
@@ -203,6 +237,9 @@ export const savedFrameSchema = z.object({
 export const fileFrameSchema = z.object({ boardId: boardIdSchema, fileId: fileIdSchema });
 
 export const appearanceFrameSchema = appearanceSchema.extend({ boardId: boardIdSchema });
+
+/** `by` : le siège qui a posé la clé neuve, qui la tient déjà. */
+export const rekeyedFrameSchema = z.object({ boardId: boardIdSchema, by: clientIdSchema });
 
 export const closedFrameSchema = z.object({
     boardId: boardIdSchema,

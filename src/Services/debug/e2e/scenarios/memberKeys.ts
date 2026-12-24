@@ -4,7 +4,6 @@ import {
     type AccountIdentity,
     type AccountKeyPins,
     type CommandOutput,
-    type SecrecyStatus,
     type WorkspaceClientKey
 } from '@deveye/types';
 import {
@@ -13,7 +12,6 @@ import {
     grantPendingKeys,
     importHeldKey,
     keyStanding,
-    newClientKey,
     newIdentity,
     newMemberKey,
     openIdentity,
@@ -36,10 +34,9 @@ import { maintenance } from '@/Services/maintenance';
 import { releaseRenewalLease } from '@/Services/memberKeys';
 
 import type { TestSession } from '../accounts';
-import { deviceAuthKey, deviceCellCipher, deviceCrypto, deviceKeys, freshKdf } from '../device';
+import { deviceCellCipher, deviceCrypto, deviceEncryptAccount } from '../device';
 import { check, expectRefusal, type E2eContext, type E2eScenario } from '../scenario';
 
-type Status = { status: SecrecyStatus };
 type Mine = CommandOutput<'memberKeys.mine'>;
 type Standing = CommandOutput<'memberKeys.status'>;
 type Pending = CommandOutput<'memberKeys.pending'>;
@@ -73,26 +70,14 @@ const memberKid = (ctx: E2eContext): number => ctx.state.get('kid') as number;
 
 /** Chiffre le compte par son mot de passe, sa paire de clés tirée avec : ce que son appareil en garde. */
 async function encrypt(ctx: E2eContext, account: TestSession): Promise<Device> {
-    const held = await account.client.send<{ keys: { kid: number }[] }>('clientKeys.mine', {});
-    const kdf = freshKdf();
-    const keys = await deviceKeys(account.password, kdf);
-    const kid = held.keys.reduce((max, k) => Math.max(max, k.kid), 0) + 1;
-    const clientKey = await newClientKey(deviceCrypto, { userId: account.userId, kid }, keys.kek);
-    const { status } = await account.client.send<Status>('secrecy.enable', {
-        proof: { authKey: await deviceAuthKey(account.client, account.password) },
-        kdfSalt: kdf.salt,
-        sessionKey: keys.sessionKey,
-        clientKey: { kid, wrapped: clientKey.wrapped },
-        identity: await newIdentity(deviceCrypto, account.userId, keys.kek)
-    });
-    check(status.enabled, 'Le chiffrement par mot de passe n’est pas actif');
+    const { kek, sessionKey } = await deviceEncryptAccount(account.client, account.password);
     ctx.ledger.defer('Oublier la paire de clés', async () => {
         await ctx.deps.db.userIdentityKeys.remove(account.userId);
     });
     const { identity } = await account.client.send<{ identity: AccountIdentity | null }>('identity.mine', {});
     check(identity, 'Le compte chiffré n’a pas de paire de clés');
-    const pair = await openIdentity(deviceCrypto, account.userId, { kek: keys.kek, copy: 'password' }, identity);
-    const device: Device = { sessionKey: keys.sessionKey, kek: keys.kek, self: { userId: account.userId, ...pair } };
+    const pair = await openIdentity(deviceCrypto, account.userId, { kek, copy: 'password' }, identity);
+    const device: Device = { sessionKey, kek, self: { userId: account.userId, ...pair } };
     ctx.state.set(`device:${account.userId}`, device);
     return device;
 }

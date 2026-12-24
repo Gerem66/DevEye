@@ -386,8 +386,15 @@ export function featureApi<const M extends FeatureManifest>(manifest: M) {
         /**
          * Le même, sans jamais rien demander : `null` quand il faudrait le mot
          * de passe. Pour ce qui se relit sur le geste de quelqu'un d'autre.
+         * `reread` : l'onglet relit d'abord ses clés, pour une cellule que le
+         * chiffre qu'il tenait n'a pas ouverte et qu'un autre membre a pu
+         * sceller sous une clé renouvelée depuis.
          */
-        peekClientCipher(opts?: { scope?: 'workspace' | 'account' }): Promise<ClientCipher | null> {
+        async peekClientCipher(opts?: {
+            scope?: 'workspace' | 'account';
+            reread?: boolean;
+        }): Promise<ClientCipher | null> {
+            if (opts?.reread) await clientCiphers.reread();
             return clientCiphers.peek(manifest.id, opts?.scope ?? 'workspace');
         },
         /**

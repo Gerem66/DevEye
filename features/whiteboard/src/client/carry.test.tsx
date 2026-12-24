@@ -75,7 +75,7 @@ async function setup(opts: { sealable?: boolean; removeFails?: boolean } = {}) {
             appearance: { background: null, theme: null },
             overQuota: false,
             channel: null,
-            sealed
+            sealed: { ...sealed, kid: 1, stale: false }
         };
     });
     boards.on('whiteboard.previews', () => ({ previews: [], sealed: [] }));

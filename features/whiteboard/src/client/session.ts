@@ -20,9 +20,11 @@ import {
     elementsFrameSchema,
     ELEMENT_MAX_CHARS,
     fileFrameSchema,
+    isStaleBoardKey,
     peersFrameSchema,
     presenceFrameSchema,
     PUSH_MAX_ELEMENTS,
+    rekeyedFrameSchema,
     savedFrameSchema,
     SEALED_ELEMENT_TYPE,
     WHITEBOARD_APPEARANCE_EVENT,
@@ -31,6 +33,7 @@ import {
     WHITEBOARD_FILE_EVENT,
     WHITEBOARD_PEERS_EVENT,
     WHITEBOARD_PRESENCE_EVENT,
+    WHITEBOARD_REKEYED_EVENT,
     WHITEBOARD_SAVED_EVENT,
     type BoardAppearance,
     type BoardFile,
@@ -41,6 +44,7 @@ import {
 } from '../contracts/domain';
 import { sealedBoardCodec, type SealedBoardCodec } from '../contracts/sealedBoard';
 import { api } from './api';
+import { renewFromSeat } from './rekey';
 import { aliasId } from './sealed';
 import { DeltaTracker, isBlankText } from './sync/delta';
 import { gate } from './sync/seqGate';
@@ -63,12 +67,22 @@ export interface RemotePeer extends WhiteboardPeer, WhiteboardPresence {
 }
 
 /**
- * `locked` et `unreadable` ne valent que pour un tableau scellé : la session
- * s'est verrouillée (le siège est rendu, la clé du tableau lâchée), ou les
- * clés de ce navigateur n'ouvrent pas celle du tableau.
+ * `locked`, `unreadable` et `renewing` ne valent que pour un tableau scellé :
+ * la session s'est verrouillée (le siège est rendu, la clé du tableau lâchée),
+ * les clés de ce navigateur n'ouvrent pas celle du tableau, ou sa clé est à
+ * renouveler et ce qui se dessine attend la neuve.
  */
 export type SessionStatus =
-    'joining' | 'synced' | 'sending' | 'offline' | 'quota' | 'tooLarge' | 'saveFailed' | 'locked' | 'unreadable';
+    | 'joining'
+    | 'synced'
+    | 'sending'
+    | 'offline'
+    | 'quota'
+    | 'tooLarge'
+    | 'saveFailed'
+    | 'locked'
+    | 'unreadable'
+    | 'renewing';
 
 export interface SessionView {
     status: SessionStatus;
@@ -99,19 +113,26 @@ const HEARTBEAT_MS = 8_000;
 const REJOIN_FLOOR_MS = 2_000;
 /** Temps sans envoi avant d'afficher « Enregistré » : l'état ne clignote pas au fil d'un geste. */
 const QUIET_MS = 1_000;
+/** Un renouvellement manqué reprend après ce délai, doublé à chaque échec, une minute au plus. */
+const RENEW_RETRY_MS = 3_000;
+const RENEW_RETRY_MAX_MS = 60_000;
 
 /**
- * La clé d'un tableau, ouverte par les clés de l'onglet. Celles prises avant
- * l'invite du mot de passe peuvent dater d'un autre mode du compte : celles
- * que l'onglet tient après elle ont le dernier mot.
+ * La clé d'un tableau, ouverte par les clés de l'onglet, et celles qui l'ont
+ * ouverte. Les clés qu'il tenait peuvent dater : d'un autre mode du compte, ou
+ * d'avant qu'un autre membre renouvelle celle de l'espace. Relues, elles ont
+ * le dernier mot.
  */
-async function openBoardKey(tier: ClientCipher, cell: string): Promise<SealedBoardCodec> {
+async function openBoardKey(
+    tier: ClientCipher,
+    cell: string
+): Promise<{ codec: SealedBoardCodec; tier: ClientCipher }> {
     try {
-        return sealedBoardCodec(await openItemKey(tier, BOARD_KEY_CELL, cell), aliasId);
+        return { codec: sealedBoardCodec(await openItemKey(tier, BOARD_KEY_CELL, cell), aliasId), tier };
     } catch (e) {
-        const held = await api.peekClientCipher();
+        const held = await api.peekClientCipher({ reread: true });
         if (held === null) throw e;
-        return sealedBoardCodec(await openItemKey(held, BOARD_KEY_CELL, cell), aliasId);
+        return { codec: sealedBoardCodec(await openItemKey(held, BOARD_KEY_CELL, cell), aliasId), tier: held };
     }
 }
 
@@ -159,6 +180,12 @@ export class BoardSession {
     private codec: SealedBoardCodec | null = null;
     /** La cellule dont `codec` vient : la même à l'entrée suivante, il resert sans rien redemander. */
     private keyCell: string | null = null;
+    /** Le rang sous lequel la clé du tableau a été tirée : ce qui part scellé le porte. */
+    private kid: number | undefined = undefined;
+    /** La clé du tableau est à renouveler : il se lit, et rien ne s'y écrit avant la neuve. */
+    private stale = false;
+    private renewTimer: ReturnType<typeof setTimeout> | null = null;
+    private renewFailures = 0;
     /** Le codec des curseurs, refait seulement quand la connexion ou la clé change : un neuf redéclare la surface. */
     private live: { connId: string; board: SealedBoardCodec; codec: LiveCursorCodec } | null = null;
     private readonly unopened = new Set<string>();
@@ -233,6 +260,13 @@ export class BoardSession {
                 closedFrameSchema,
                 mine((f) => this.set({ closed: f.reason }))
             ),
+            onServerEvent(
+                WHITEBOARD_REKEYED_EVENT,
+                rekeyedFrameSchema,
+                mine((f) => {
+                    if (f.by !== this.clientId) void this.rejoin();
+                })
+            ),
             onSocketOpen(() => {
                 // Le laissez-passer du canal tenait à l'ancienne socket : la surface attend la nouvelle entrée.
                 this.set({ channel: null });
@@ -254,7 +288,11 @@ export class BoardSession {
         this.pushes.cancel();
         if (this.collaboratorsFrame !== null) cancelAnimationFrame(this.collaboratorsFrame);
         if (this.settleTimer !== null) clearTimeout(this.settleTimer);
-        void this.pump()
+        this.cancelRenewal();
+        // Ce qui a été dessiné pendant que la clé se renouvelait part sous la neuve.
+        const renewed = this.stale && this.joining !== null ? this.joining : Promise.resolve();
+        void renewed
+            .then(() => this.pump())
             .then(() => Promise.allSettled([...this.previews]))
             .finally(() => {
                 this.codec = null;
@@ -270,8 +308,20 @@ export class BoardSession {
         if (!this.view.sealed || this.view.status === 'locked' || this.view.status === 'unreadable') return;
         this.codec = null;
         this.pushes.cancel();
+        this.cancelRenewal();
         this.leave();
         this.set({ status: 'locked', channel: null });
+    }
+
+    /**
+     * Les clés de l'onglet ont changé : celle de l'espace vient d'être
+     * renouvelée par un membre. La séance reprend sa place, et tire une clé
+     * neuve au tableau si elle peut y écrire.
+     */
+    keysChanged(): void {
+        if (!this.view.sealed) return;
+        if (this.view.status === 'unreadable') this.set({ status: 'joining' });
+        void this.rejoin();
     }
 
     /** Le geste de déverrouiller : la séance est reprise, et ce qui attendait part. */
@@ -284,16 +334,17 @@ export class BoardSession {
 
     /** Scellé sous la clé du tableau s'il est scellé. */
     async rename(title: string): Promise<void> {
-        const codec = this.sealing();
-        const sealedTitle = codec === null ? undefined : await codec.sealTitle(title);
-        await withSecrecy(() =>
-            api.send(
-                'whiteboard.rename',
-                sealedTitle === undefined
-                    ? { boardId: this.boardId, title }
-                    : { boardId: this.boardId, title: '', sealedTitle }
-            )
-        );
+        await this.written(async (codec, kid) => {
+            const sealedTitle = codec === null ? undefined : await codec.sealTitle(title);
+            await withSecrecy(() =>
+                api.send(
+                    'whiteboard.rename',
+                    sealedTitle === undefined
+                        ? { boardId: this.boardId, title }
+                        : { boardId: this.boardId, title: '', sealedTitle, kid }
+                )
+            );
+        });
         this.set({ title });
     }
 
@@ -306,12 +357,13 @@ export class BoardSession {
         const sending = (async () => {
             const dataURL = await making;
             if (dataURL === null) return false;
-            const codec = this.sealing();
-            await api.send(
-                'whiteboard.setPreview',
-                codec === null
-                    ? { boardId: this.boardId, dataURL }
-                    : { boardId: this.boardId, sealed: await codec.sealPreview(dataURL) }
+            await this.written(async (codec, kid) =>
+                api.send(
+                    'whiteboard.setPreview',
+                    codec === null
+                        ? { boardId: this.boardId, dataURL }
+                        : { boardId: this.boardId, sealed: await codec.sealPreview(dataURL), kid }
+                )
             );
             return true;
         })();
@@ -398,6 +450,79 @@ export class BoardSession {
         return this.view.sealed && this.codec === null;
     }
 
+    /** Rien ne s'écrit : la clé manque, ou elle est à renouveler. Lire continue dans le second cas. */
+    private held(): boolean {
+        return this.paused() || this.stale;
+    }
+
+    /**
+     * Ce qui s'écrit scellé hors de la scène, le titre et l'aperçu : après le
+     * renouvellement en cours, et une seconde fois sous la clé neuve quand le
+     * serveur répond que celle du tableau vient de changer.
+     */
+    private async written<T>(run: (codec: SealedBoardCodec | null, kid: number | undefined) => Promise<T>): Promise<T> {
+        if (this.stale) await this.joining;
+        try {
+            return await run(this.sealing(), this.kid);
+        } catch (e) {
+            if (!isStaleBoardKey(e)) throw e;
+            await this.rejoin();
+            return run(this.sealing(), this.kid);
+        }
+    }
+
+    /** Reprend sa place sans attendre, après l'entrée en cours : elle a pu lire le tableau juste avant qu'il change. */
+    private rejoin(): Promise<void> {
+        return (this.joining ?? Promise.resolve()).then(() => {
+            this.lastJoinAt = 0;
+            return this.join();
+        });
+    }
+
+    private cancelRenewal(): void {
+        if (this.renewTimer !== null) clearTimeout(this.renewTimer);
+        this.renewTimer = null;
+    }
+
+    private renewLater(ms: number): void {
+        this.cancelRenewal();
+        this.renewTimer = setTimeout(() => {
+            this.renewTimer = null;
+            void this.rejoin();
+        }, ms);
+    }
+
+    /**
+     * La clé du tableau est à renouveler, et ce siège peut y écrire : il lui en
+     * tire une neuve, ou attend le navigateur qui s'en occupe déjà.
+     */
+    private async renew(tier: ClientCipher): Promise<void> {
+        let outcome;
+        try {
+            outcome = await renewFromSeat(this.boardId, this.clientId, tier);
+        } catch (e) {
+            // Tour repris, dessin changé entre-temps, clé de l'espace renouvelée de nouveau : la séance reprend.
+            this.renewFailures += 1;
+            this.renewLater(Math.min(RENEW_RETRY_MS * 2 ** (this.renewFailures - 1), RENEW_RETRY_MAX_MS));
+            if (this.renewFailures > 1) {
+                this.set({ error: errorNote(e, 'La clé de ce tableau n’a pas pu être renouvelée : nouvel essai.') });
+            }
+            return;
+        }
+        if (this.view.status === 'locked') return;
+        if (outcome.state === 'busy') {
+            // L'annonce de la clé neuve arrive d'ordinaire avant : ceci couvre un navigateur parti en chemin.
+            this.renewLater(Math.min(Math.max(outcome.until - Date.now(), RENEW_RETRY_MS), RENEW_RETRY_MAX_MS));
+            return;
+        }
+        if (outcome.state === 'done') {
+            this.codec = outcome.codec;
+            this.keyCell = outcome.key;
+        }
+        this.renewFailures = 0;
+        if ((await this.enter(false)) !== null) this.renewLater(RENEW_RETRY_MS);
+    }
+
     private leave(): void {
         api.send('whiteboard.leave', { boardId: this.boardId, clientId: this.clientId }).catch(() => undefined);
     }
@@ -450,7 +575,8 @@ export class BoardSession {
             const prompt = this.mayPrompt;
             this.mayPrompt = false;
             try {
-                await this.enter(prompt);
+                const tier = await this.enter(prompt);
+                if (tier !== null) await this.renew(tier);
             } catch (e) {
                 const code = (e as { code?: string }).code;
                 if (code === 'not_found' || code === 'forbidden') this.set({ closed: this.view.closed ?? 'removed' });
@@ -466,7 +592,8 @@ export class BoardSession {
         return this.joining;
     }
 
-    private async enter(prompt: boolean): Promise<void> {
+    /** Rend les clés de l'onglet quand celle du tableau est à renouveler par ce siège, `null` sinon. */
+    private async enter(prompt: boolean): Promise<ClientCipher | null> {
         const seat = () =>
             api.send('whiteboard.join', { boardId: this.boardId, clientId: this.clientId }, { timeoutMs: 30_000 });
         let tier: ClientCipher | null = null;
@@ -481,23 +608,31 @@ export class BoardSession {
         this.tracker.reset(res.elements);
 
         let title = res.title;
+        const renewing = res.sealed !== null && res.sealed.stale && res.canWrite;
         if (res.sealed !== null) {
             try {
-                if (this.codec === null || this.keyCell !== res.sealed.key) {
+                const unopened = this.codec === null || this.keyCell !== res.sealed.key;
+                if (unopened || renewing) {
                     tier ??= prompt ? await api.clientCipher() : await api.peekClientCipher();
                     if (tier === null) throw Object.assign(new Error('locked'), { code: 'locked' });
-                    this.codec = await openBoardKey(tier, res.sealed.key);
+                }
+                if (unopened && tier !== null) {
+                    const opened = await openBoardKey(tier, res.sealed.key);
+                    this.codec = opened.codec;
                     this.keyCell = res.sealed.key;
+                    tier = opened.tier;
                 }
             } catch (e) {
                 this.codec = null;
                 this.leave();
                 if ((e as { code?: string }).code === 'locked') throw e;
                 this.set({ status: 'unreadable', sealed: true, channel: null, error: null });
-                return;
+                return null;
             }
-            title = (await this.codec.openTitle(res.sealed.title)) ?? '';
+            title = (await this.codec?.openTitle(res.sealed.title)) ?? '';
         }
+        this.kid = res.sealed?.kid;
+        this.stale = res.sealed?.stale ?? false;
 
         const mine = res.peers.find((peer) => peer.clientId === this.clientId)?.connId ?? null;
         const cursorCodec = res.sealed === null ? null : this.cursorCodecFor(mine);
@@ -512,7 +647,7 @@ export class BoardSession {
             this.onPeers(res.peers);
             this.watchCursors(channel);
             this.set({
-                status: res.overQuota ? 'quota' : 'synced',
+                status: renewing ? 'renewing' : res.overQuota ? 'quota' : 'synced',
                 initial: this.view.initial ?? { elements },
                 title,
                 sealed: res.sealed !== null,
@@ -529,6 +664,7 @@ export class BoardSession {
                 this.pushes.schedule();
             }
         });
+        return renewing ? tier : null;
     }
 
     private cursorCodecFor(connId: string | null): LiveCursorCodec | null {
@@ -650,8 +786,10 @@ export class BoardSession {
     private async pump(): Promise<void> {
         const bridge = this.bridge;
         if (this.pushing || bridge === null || !this.view.canWrite || this.view.closed !== null) return;
-        if (this.paused()) return;
+        if (this.held()) return;
         this.pushing = true;
+        // Le rang se lit avec la clé qui scelle : une clé renouvelée pendant l'envoi le fait refuser, et il repart.
+        const kid = this.kid;
         let batch: SceneElement[] = [];
         try {
             batch = await this.wired(this.outgoing(bridge, PUSH_MAX_ELEMENTS));
@@ -668,7 +806,7 @@ export class BoardSession {
         try {
             const res = await api.send(
                 'whiteboard.push',
-                { boardId: this.boardId, clientId: this.clientId, elements: batch },
+                { boardId: this.boardId, clientId: this.clientId, elements: batch, kid },
                 { timeoutMs: 30_000 }
             );
             this.tracker.sent(batch);
@@ -699,8 +837,9 @@ export class BoardSession {
     /** Les images de la scène que le serveur n'a pas encore, une à la fois. */
     private async uploadFiles(): Promise<void> {
         const bridge = this.bridge;
-        if (bridge === null || !this.view.canWrite || this.paused()) return;
+        if (bridge === null || !this.view.canWrite || this.held()) return;
         const codec = this.codec;
+        const kid = this.kid;
         for (const fileId of fileIdsOf(bridge.elements())) {
             const stored = codec === null ? fileId : codec.aliasOf(fileId);
             if (this.serverFiles.has(stored) || this.uploading.has(fileId) || this.unsent.has(fileId)) continue;
@@ -719,11 +858,16 @@ export class BoardSession {
                               mimeType: file.mimeType as WhiteboardFileMime,
                               dataURL: file.dataURL
                           }
-                        : { boardId: this.boardId, fileId: sealed.fileId, sealed: sealed.sealed },
+                        : { boardId: this.boardId, fileId: sealed.fileId, sealed: sealed.sealed, kid },
                     { timeoutMs: 120_000 }
                 );
                 this.serverFiles.add(stored);
             } catch (e) {
+                if (isStaleBoardKey(e)) {
+                    // La clé du tableau vient de changer : l'image repartira sous la neuve.
+                    void this.join();
+                    return;
+                }
                 // Refusée (offre pleine, format) : elle reste ici sans repartir à chaque trait.
                 this.unsent.add(fileId);
                 this.set({ error: errorNote(e, 'Une image n’a pas pu être enregistrée.') });

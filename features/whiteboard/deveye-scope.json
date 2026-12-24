@@ -24,7 +24,7 @@
     },
     "src/server/repo.ts#files.deleteRow": {
       "kind": "row",
-      "reason": "La ligne vient d'être insérée par addFile, ou relevée par le ménage du service (orphanedBefore)."
+      "reason": "La ligne vient d'être insérée par addFile, relevée par le ménage du service (orphanedBefore), ou lue parmi les images du tableau dont l'appelant renouvelle la clé, relu visible de son espace (loadBoard)."
     },
     "src/server/repo.ts#files.orphanedBefore": {
       "kind": "service",

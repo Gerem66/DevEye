@@ -2,6 +2,7 @@ import type { DebugE2eScenarioReport, DebugE2eStep } from '@deveye/types';
 
 import { openTestAccount, removeTestAccount, signIn, type Remover, type TestSession } from './accounts';
 import { createTestClient } from './client';
+import { deviceEncryptAccount } from './device';
 import type { TestIdentity } from './identity';
 import { createLedger } from './ledger';
 import type { E2eContext, E2eDeps, E2eScenario, E2eStep } from './scenario';
@@ -78,6 +79,7 @@ async function openAccounts(ctx: E2eContext, env: RunnerEnv, scenario: E2eScenar
         ctx.ledger.defer(`Supprimer ${identity.username}`, () => ctx.removeAccount({ userId, email: identity.email }));
         const client = ctx.newClient();
         await signIn(client, identity);
+        if (scenario.passwordEncrypted) await deviceEncryptAccount(client, identity.password);
         ctx.accounts.push({ ...identity, userId, workspaceId, client } satisfies TestSession);
     }
     return ctx.accounts.map((a) => a.username).join(', ');

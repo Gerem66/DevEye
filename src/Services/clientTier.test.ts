@@ -6,7 +6,7 @@ import type { Database } from '@/db';
 import { memoryClientKeys } from '@/db/repos/clientKeys.fake';
 import { memoryMemberKeys } from '@/db/repos/memberKeys.fake';
 import { FeatureError } from '@/features/_define';
-import { assertFresh, featureTierKeysOf, heldCipher, tierKeysOf, type TierScope } from './clientTier';
+import { assertFresh, currentOf, featureTierKeysOf, heldCipher, tierKeysOf, type TierScope } from './clientTier';
 import Encryption from './Encryption';
 
 const crypt = new Encryption('a'.repeat(32), 'b'.repeat(32));
@@ -31,6 +31,7 @@ describe('featureTierKeysOf', () => {
         assert.deepEqual(keys, await tierKeysOf(db, crypt, SHARED));
         assert.equal(keys.current, 1);
         assert.ok(heldCipher(keys, 'notes'));
+        assert.deepEqual(currentOf(keys), { kid: 1, held: true });
     });
 
     it('fait sceller sous la clé des membres, que le serveur ne garde pas, et relire sous celles de l’espace', async () => {
@@ -45,6 +46,7 @@ describe('featureTierKeysOf', () => {
         assert.deepEqual([...keys.held.keys()], [1]);
         // Ni conversion ni export par le serveur : il n'a pas la clé.
         assert.equal(heldCipher(keys, 'password'), null);
+        assert.deepEqual(currentOf(keys), { kid: 2, held: false });
 
         assert.doesNotThrow(() => assertFresh(keys, 'S1.2.AAAA'));
         assert.throws(() => assertFresh(keys, 'S1.1.AAAA'), refused('conflict'));
@@ -72,6 +74,7 @@ describe('featureTierKeysOf', () => {
         assert.equal(keys.current, 1);
         assert.deepEqual([...keys.kids].sort(), [1, 2]);
         assert.ok(heldCipher(keys, 'password'));
+        assert.deepEqual(currentOf(keys), { kid: 1, held: true });
         assert.doesNotThrow(() => assertFresh(keys, 'S1.1.AAAA'));
         assert.throws(() => assertFresh(keys, 'S1.2.AAAA'), isStaleKeyRefusal);
     });
@@ -132,8 +135,10 @@ describe('tierKeysOf, dans un espace personnel', () => {
         const tier = await tierKeysOf(bare.db, crypt, PERSONAL);
         assert.equal(tier.uncovered, false);
         assert.doesNotThrow(() => assertFresh(tier, 'S1.1.AAAA'));
+        assert.deepEqual(currentOf(tier), { kid: 1, held: false });
 
         const held = await tierKeysOf(account('server', false).db, crypt, PERSONAL);
         assert.deepEqual([held.current, held.uncovered, held.held.size], [1, false, 1]);
+        assert.deepEqual(currentOf(held), { kid: 1, held: true });
     });
 });

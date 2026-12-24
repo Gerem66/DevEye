@@ -6,6 +6,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { setCurrentUser } from '@/stores/currentUser';
+import { invalidate } from '@/stores/invalidation';
 import { syncWorkspacesFromServer } from '@/stores/workspace';
 import { fakeServer, Refusal } from '@/test/fakeServer';
 import MemberKeysSection from './MemberKeysSection';
@@ -420,4 +421,78 @@ test('ne laisse pas abandonner la clé à qui ne gère pas l’espace', async ()
     await mount({ ...ORPHANED, canForget: false });
     await screen.findByText(/Abandonner la clé demande de gérer l’espace et de pouvoir écrire dans Mots de passe/);
     assert.ok(!screen.queryByRole('button', { name: 'Abandonner la clé' }));
+});
+
+/** Un module dont la clé ne protège qu'une partie de ce qu'il range : ses phrases ne parlent que d'elle. */
+const PART = { covers: 'les tableaux chiffrés' };
+
+test('une clé qui ne protège qu’une partie : dit laquelle, et que le reste ne change pas', async () => {
+    const user = userEvent.setup();
+    await mount(PLAIN, PART);
+    await screen.findByText(/ne protège ici que les tableaux chiffrés/);
+    assert.ok(screen.getByText(/Tant qu’il est désactivé, on ne peut pas en\s+créer dans cet espace/));
+    assert.ok(!screen.queryByRole('button', { name: 'Chiffrer de bout en bout' }));
+
+    await user.click(screen.getByRole('button', { name: 'Activer le chiffrement' }));
+    const dialog = await screen.findByRole('dialog');
+    assert.ok(dialog.textContent?.includes('pourront ouvrir les tableaux chiffrés dans cet espace'));
+    assert.ok(dialog.textContent?.includes('Le reste de Mots de passe ne change pas'));
+    assert.ok(dialog.textContent?.includes('plus personne ne pourra ouvrir les tableaux chiffrés'));
+    assert.ok(dialog.textContent?.includes('le serveur pourra alors lire les tableaux chiffrés'));
+    // Personne n'est écarté de la fonctionnalité : ce serait faux.
+    assert.ok(!dialog.textContent?.includes('tenus à l’écart'));
+    assert.ok(!dialog.textContent?.includes('son contenu'));
+});
+
+test('une clé qui ne protège qu’une partie : le seul détenteur et le retrait ne parlent que d’elle', async () => {
+    const user = userEvent.setup();
+    await mount(SEALED, PART);
+    await screen.findByText(
+        /Vous êtes le seul membre à détenir la clé.*plus personne ne pourra ouvrir les tableaux chiffrés/
+    );
+    assert.ok(
+        screen.getByText(
+            /Les tableaux chiffrés repassent sous la clé que le serveur garde pour l’espace : tous les membres qui y ont accès les ouvrent/
+        )
+    );
+    // Activé, l'en-tête ne dit plus ce qui manque tant qu'il ne l'est pas.
+    assert.ok(screen.getByText(/ne protège ici que les tableaux chiffrés/));
+    assert.ok(!screen.queryByText(/Tant qu’il est désactivé/));
+    await user.click(screen.getByRole('button', { name: 'Retirer le chiffrement' }));
+    const dialog = await screen.findByRole('dialog');
+    assert.ok(dialog.textContent?.includes('Les tableaux chiffrés repasseront sous la clé que le serveur garde'));
+    assert.ok(dialog.textContent?.includes('le serveur pourra les lire'));
+    assert.ok(!dialog.textContent?.includes('Le contenu de Mots de passe'));
+});
+
+test('une clé qui ne protège qu’une partie : le retrait en cours et la clé perdue ne parlent que d’elle', async () => {
+    const user = userEvent.setup();
+    let current: Status = {
+        ...SEALED,
+        sealed: { ...KEY, unsealing: 1_764_086_400, stale: 1 },
+        members: BOTH_HOLD,
+        canDisable: false
+    };
+    await mount(() => current, PART);
+    await screen.findByText(/seuls les membres qui détiennent la clé ouvrent les tableaux chiffrés/);
+
+    current = { ...ORPHANED, sealed: { ...KEY, stranded: [{ userId: 3, username: 'Noa' }] } };
+    invalidate('memberKeys.status');
+    await screen.findByText(/Rendez-lui cet accès pour rouvrir les tableaux chiffrés\./);
+
+    current = ORPHANED;
+    invalidate('memberKeys.status');
+    await screen.findByText(/Les tableaux chiffrés de cet espace ne peuvent plus s’ouvrir\./);
+    assert.ok(
+        screen.getByText(
+            /Abandonner la clé ramène Mots de passe sous la clé que le serveur garde\. Les tableaux chiffrés que cet espace contient aujourd’hui ne s’ouvriront plus\./
+        )
+    );
+    await user.click(screen.getByRole('button', { name: 'Abandonner la clé' }));
+    const dialog = await screen.findByRole('dialog');
+    assert.ok(
+        dialog.textContent?.includes(
+            'Les tableaux chiffrés que cet espace contient aujourd’hui ne pourront plus jamais s’ouvrir.'
+        )
+    );
 });

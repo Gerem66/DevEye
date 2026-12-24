@@ -120,6 +120,12 @@ export interface FileAddInput {
     fileId: string;
     /** `title` : le contexte que la modération reçoit. `sealed` : ce que le navigateur a scellé, en base64. */
     image: ClearImage | { sealed: string };
+    /**
+     * L'image en remplacera une autre du même tableau, rescellée sous une clé
+     * neuve : elle n'est pas comptée une seconde fois, et reste orpheline tant
+     * que la scène rescellée ne la montre pas.
+     */
+    staged?: boolean;
 }
 
 /** Lève quand la modération, si elle est installée, refuse l'image. */
@@ -162,7 +168,9 @@ export async function addFile(input: FileAddInput): Promise<{ created: boolean }
     }
     const existing = await repo.files.find(board.id, input.fileId);
     if (existing !== null) {
-        if (existing.orphaned_at !== null) await repo.files.reconcileOrphans(board.id, [input.fileId], now());
+        if (existing.orphaned_at !== null && !input.staged) {
+            await repo.files.reconcileOrphans(board.id, [input.fileId], now());
+        }
         return { created: false };
     }
 
@@ -174,9 +182,11 @@ export async function addFile(input: FileAddInput): Promise<{ created: boolean }
         throw new FeatureError('validation', 'Ce fichier n’est pas l’image annoncée.');
     }
 
-    await runtime
-        .quotaFor(board.workspace_id)
-        .assert('storage', async (owned) => (await repo.boards.storedBytesIn(owned)) + bytes.length);
+    if (!input.staged) {
+        await runtime
+            .quotaFor(board.workspace_id)
+            .assert('storage', async (owned) => (await repo.boards.storedBytesIn(owned)) + bytes.length);
+    }
 
     if (!('sealed' in image)) await moderate(input, image, bytes);
 
@@ -189,7 +199,8 @@ export async function addFile(input: FileAddInput): Promise<{ created: boolean }
             mime: 'sealed' in image ? SEALED_MIME : image.mime,
             bytes: bytes.length,
             objectKey,
-            at: now()
+            at: now(),
+            orphaned: input.staged
         });
     } catch (error) {
         // Deux onglets envoient la même image au même instant : l'autre a gagné.

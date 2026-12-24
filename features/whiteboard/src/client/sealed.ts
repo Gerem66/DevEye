@@ -1,4 +1,4 @@
-import type { ClientCipher, ClientKeyProtection } from '@deveye/types/sdk/client';
+import type { ClientCipher, ClientKeyProtection, ClientKeyStatus } from '@deveye/types/sdk/client';
 import { newItemKey, openItemKey, randomUuid, useClientKey } from 'deveye-sdk-client';
 import { useEffect, useState } from 'react';
 
@@ -53,6 +53,19 @@ export function sealLabel(protection: ClientKeyProtection | null): string {
     return protection === 'escrowed' ? 'Chiffré, clé gardée par le serveur' : 'Chiffré de bout en bout';
 }
 
+/** La clé de l'espace n'est pas à ce compte : un membre doit la lui confier, ou il ne peut pas la recevoir. */
+export const keyOutOfReach = (key: ClientKeyStatus | null): boolean =>
+    key?.state === 'waiting' || key?.state === 'blocked';
+
+/** Ce que la carte d'un tableau scellé dit de lui dans la liste. */
+export function sealChip(seal: BoardSeal | undefined, key: ClientKeyStatus | null): string {
+    if (seal?.state === 'unreadable') return 'Ne s’ouvre pas dans ce navigateur';
+    if (seal?.state === 'open') return sealLabel(key?.state === 'ready' ? key.protection : null);
+    if (key?.state === 'waiting') return 'Chiffré, en attente de la clé';
+    if (key?.state === 'blocked') return 'Chiffré, clé indisponible';
+    return 'Chiffré, session verrouillée';
+}
+
 const sealKey = (board: BoardSummary): string => {
     const seal = board.sealed;
     if (seal === null) return '';
@@ -66,7 +79,8 @@ const sealKey = (board: BoardSummary): string => {
  */
 export function useBoardSeals(boards: readonly BoardSummary[]): {
     seals: ReadonlyMap<number, BoardSeal>;
-    protection: ClientKeyProtection | null;
+    /** Où en est la clé de l'espace pour ce compte, une fois lue. */
+    keyStatus: ClientKeyStatus | null;
     unlock(): Promise<unknown>;
 } {
     const { cipher, status, ensure } = useClientKey(manifest);
@@ -91,5 +105,5 @@ export function useBoardSeals(boards: readonly BoardSummary[]): {
         // `key` résume ce que `boards` porte de scellé : la liste change d'identité à chaque relecture.
     }, [key, cipher]);
 
-    return { seals, protection: status?.state === 'ready' ? status.protection : null, unlock: ensure };
+    return { seals, keyStatus: status, unlock: ensure };
 }

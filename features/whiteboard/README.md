@@ -255,24 +255,87 @@ enveloppes (`sealed: { locked: true }`). Ce que l'éditeur ouvert envoie ensuite
 (ses éléments, une image, l'aperçu, le fond, le retour à son siège après une
 trame perdue) passe pour qui est assis, sans rien redemander : un compte qui
 valide chaque action ne pourrait pas dessiner autrement. Le navigateur rend son
-siège quand la session se verrouille.
+siège quand la session se verrouille. Dans un espace partagé, aucune session
+n'est dite verrouillée : cette porte ne s'y applique pas, et c'est la clé des
+membres, que le navigateur n'ouvre que session déverrouillée, qui garde le
+tableau.
 
 Ce que le serveur range reste sous ses propres couches, comme pour un tableau
 ordinaire (l'étage ouvert pour la ligne, la clé du module pour les images) :
 le sceau du navigateur est dessous.
 
-Un tableau scellé ne naît que dans un espace personnel, où la clé de l'étage
-navigateur est celle du compte. Sous un compte sans chiffrement par mot de
-passe, le serveur garde une copie de cette clé et saurait donc ouvrir celle du
-tableau : il n'est hors de sa portée que sous un compte chiffré par mot de
-passe. `WHITEBOARD_SEALED_BOARDS=false` interdit d'en créer sur une instance
-(`whiteboard.list` le dit par `sealable`), sans toucher à ceux qui existent.
+Un tableau scellé ne naît que là où le serveur ne garde pas la clé de l'étage
+navigateur (`ctx.clientTier.current()`, `held`) : sous une clé qu'il garde, il
+saurait ouvrir celle du tableau. Deux endroits donc : l'espace personnel d'un
+compte chiffré par mot de passe, et un espace partagé dont les tableaux
+chiffrés sont passés de bout en bout (voir plus bas).
+`WHITEBOARD_SEALED_BOARDS=false` interdit d'en créer sur une instance.
+`whiteboard.list` dit le tout par `sealable`, et rien de cela ne touche aux
+tableaux qui existent.
 
 Ce que le serveur voit encore d'un tableau scellé : qu'il existe, son fond et
 son thème, le nombre de ses éléments, leurs identifiants, versions, ordre et
 tailles, lesquels montrent une image, la sélection et le laser de chacun, qui
 dessine et quand. Il peut supprimer, retenir ou rejouer une version d'un
 élément ; il ne peut ni la lire ni en forger une.
+
+### Dans un espace partagé
+
+Le manifeste déclare `clientTier: { memberKeys: true, covers: 'les tableaux
+chiffrés' }` : qui gère l'espace passe ses tableaux chiffrés de bout en bout
+depuis l'onglet « Chiffrement » des réglages, que le bouton « Réglages » de la
+liste des tableaux ouvre dans un espace partagé, et la clé de l'étage devient
+une clé des membres que le serveur ne garde pas (`Docs/SECURITY_MODEL.md`,
+« Les clés des membres »). `covers` fait dire à cet onglet que seuls ces tableaux
+sont concernés : les tableaux ordinaires restent lisibles par tous les membres
+et par le serveur, et la vue ne se ferme pas devant qui n'a pas la clé.
+
+- Tant que le chiffrement n'est pas activé, aucun tableau chiffré ne se crée
+  dans l'espace.
+- Un membre qui attend la clé voit la liste et ses tableaux ordinaires. Chaque
+  tableau chiffré porte la pastille « Chiffré, en attente de la clé », et
+  l'ouvrir montre ce qui manque et qui détient la clé (`ClientKeyGate`). Dès
+  qu'un détenteur la lui a transmise, l'éditeur s'ouvre seul.
+- Lire et écrire restent les droits du rôle : un lecteur tient la même clé
+  qu'un rédacteur, et le serveur lui refuse d'écrire.
+
+### Renouveler la clé d'un tableau
+
+La clé de l'étage change quand un membre perd le droit et que la clé des
+membres est renouvelée, quand un compte tire une clé neuve, ou quand un
+chiffrement retiré est réactivé. L'hôte rescelle alors la cellule `board_key`,
+mais la clé du tableau reste celle que l'ancien membre a pu tenir. La ligne
+garde donc à part le rang de la clé de l'étage sous laquelle celle du tableau a
+été tirée (`key_kid`) : tant qu'il n'est plus le courant et que le serveur ne
+garde pas l'étage, le tableau est **à renouveler** (`stale` dans la réponse de
+`join`).
+
+- Toute écriture scellée (`push`, `rename`, `setPreview`, `fileAdd`) dit le
+  rang sous lequel elle scelle (`kid`). Sous un autre rang que celui du
+  tableau, ou sur un tableau à renouveler, elle est refusée : `conflict`, avec
+  le détail `staleBoardKey`. Lire reste possible.
+- Le serveur ne peut pas tirer la clé suivante. Le navigateur d'un participant
+  assis qui peut écrire le fait (`src/contracts/rekey.ts`, `rekeyBoard`) :
+  `whiteboard.rekeyBegin` lui donne le tour de la séance (une minute, prolongée
+  à chaque image) avec la scène telle qu'elle est ; il rescelle chaque élément,
+  le titre, l'aperçu et les images que le dessin montre, celles-ci sous des
+  pseudonymes neufs (`whiteboard.rekeyFile`, posées orphelines et hors quota) ;
+  `whiteboard.rekey` pose le tout d'un seul geste, que la base refuse si le
+  tableau a changé entre-temps. Les images de l'ancienne clé partent aussitôt.
+- Les autres participants reçoivent `whiteboard.rekeyed` et relisent le
+  tableau. Un second navigateur qui demande le tour pendant ce temps reçoit
+  `busy` et réessaie ; une clé qui vaut répond `fresh`.
+- Une enveloppe que l'ancienne clé n'ouvrait pas reste telle quelle : personne
+  ne la lisait déjà.
+- Une séance où l'on dessine relit la clé de l'étage toutes les cinq secondes
+  au plus (`KEY_RECHECK_MS`). Un tableau fermé garde son ancienne clé jusqu'à
+  la première entrée de qui peut écrire.
+- La séance suit le rang sous lequel la scène est écrite en base : si un autre
+  serveur branché sur la même base l'a rescellée, elle remplace sa scène par
+  celle de la base au lieu d'y récrire d'anciennes enveloppes.
+
+Ce que l'ancien membre a déjà lu lui reste connu. Hors de l'éditeur, renommer
+un tableau à renouveler lui tire d'abord une clé neuve (`src/client/rekey.ts`).
 
 ### Copier, déplacer, dupliquer
 
@@ -285,8 +348,9 @@ l'écrit dans l'espace d'arrivée par `whiteboard.add` et `whiteboard.fileAdd` :
 - sous une clé neuve quand l'arrivée a des clés de navigateur (un espace
   personnel), si bien que rien de la copie ne s'ouvre sous la clé de
   l'original ;
-- en tableau ordinaire quand elle n'en a pas (un espace partagé), ce que la
-  confirmation dit avant.
+- en tableau ordinaire quand elle n'en a pas (un espace partagé, même quand
+  ses tableaux chiffrés sont de bout en bout : on l'y recrée chiffré), ce que
+  la confirmation dit avant.
 
 Il refuse plutôt que d'affaiblir en silence : là où les tableaux scellés sont
 interdits (`sealable`), et vers un compte sans chiffrement par mot de passe
@@ -336,11 +400,15 @@ la session ne se verrouille pas d'elle-même (`useSecrecyHold`). Une clé que ce
 navigateur n'ouvre pas donne l'état `unreadable` : rien ne s'affiche, rien ne
 part. Les clés que l'onglet tenait avant l'invite du mot de passe peuvent dater
 d'un autre mode du compte : celles qu'il tient après elle ont le dernier mot.
+Quand `join` dit la clé à renouveler à qui peut écrire, la séance passe par
+l'état `renewing` : elle garde ses traits, tire la clé neuve, puis rentre et
+les envoie sous elle. Un échec se reprend seul, de plus en plus espacé, et
+l'éditeur le dit à partir du deuxième.
 
 L'écran propose « Nouveau tableau chiffré » et l'import chiffré d'un
-`.excalidraw` aux seuls comptes chiffrés par mot de passe, dans un espace
-personnel d'une instance qui les permet. Une pastille dit, sur chaque tableau
-scellé, qui en garde la clé. Le titre ne se lit qu'ici : ce que le module donne
+`.excalidraw` là où `sealable` le permet, à un compte chiffré par mot de passe
+dont l'onglet tient ou peut ouvrir la clé de l'étage. Une pastille dit, sur
+chaque tableau scellé, qui en garde la clé, ou qu'elle est attendue. Le titre ne se lit qu'ici : ce que le module donne
 aux autres (la liste et le résumé des Projets) dit « Tableau chiffré ». Un
 `.excalidraw` enregistré depuis l'éditeur sort du chiffrement : c'est un
 fichier en clair sur le poste.
@@ -420,18 +488,21 @@ effacer à la main.
 | `whiteboard.leave`         | La quitter                                          |
 | `whiteboard.push`          | Envoyer les éléments changés                        |
 | `whiteboard.presence`      | La sélection et le laser (posté, sans réponse)      |
+| `whiteboard.rekeyBegin`    | Prendre le tour pour renouveler la clé d'un tableau |
+| `whiteboard.rekeyFile`     | Poser une image rescellée sous la clé neuve         |
+| `whiteboard.rekey`         | Poser la clé neuve et tout ce qu'elle scelle        |
 
 Trames : `whiteboard.elements`, `whiteboard.presence`, `whiteboard.peers`,
 `whiteboard.saved`, `whiteboard.fileAdded`, `whiteboard.appearance`,
-`whiteboard.closed`.
+`whiteboard.rekeyed`, `whiteboard.closed`.
 
 ## Tables
 
-| Table                  | Contenu                                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `ft_whiteboard_boards` | Le tableau : titre, scène et aperçu scellés, tailles, fond et thème, clé d'un tableau chiffré de bout en bout |
-| `ft_whiteboard_files`  | Ses images : clé d'objet tirée au sort, taille, orphelinat                                                    |
-| `ft_whiteboard_key`    | La racine des clés du module, scellée par le serveur                                                          |
+| Table                  | Contenu                                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ft_whiteboard_boards` | Le tableau : titre, scène et aperçu scellés, tailles, fond et thème, clé d'un tableau chiffré de bout en bout et rang de la clé de l'étage qui l'a vue naître |
+| `ft_whiteboard_files`  | Ses images : clé d'objet tirée au sort, taille, orphelinat                                                                                                    |
+| `ft_whiteboard_key`    | La racine des clés du module, scellée par le serveur                                                                                                          |
 
 ## Tests
 
@@ -449,4 +520,12 @@ et débogage joue cinq scénarios : créer, coller une image et supprimer ;
 dessiner à deux, fond et thème compris ; partager, copier et déplacer ; relier
 à un projet, depuis le projet puis depuis les réglages du tableau, et voir la
 liaison tomber avec le tableau ; un tableau chiffré de bout en bout, dont
-l'appareil tire la clé et dont la base ne garde que des enveloppes.
+l'appareil tire la clé et dont la base ne garde que des enveloppes, puis dont
+la clé est renouvelée quand celle du compte change (le compte du parcours est
+chiffré par mot de passe, `passwordEncrypted`).
+
+Le renouvellement a ses tests à chaque étage : la routine du navigateur
+(`src/contracts/rekey.test.ts` et ses propriétés), le tour de la séance et la
+scène rescellée par un autre serveur (`session/sessions.test.ts`), les
+handlers, et côté client la séance (`session.test.tsx`), le renommage hors de
+l'éditeur (`rekey.test.tsx`) et l'attente d'une clé (`Whiteboard.test.tsx`).

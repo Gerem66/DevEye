@@ -82,8 +82,8 @@ async function setup(opts: { images?: boolean; lockedOnce?: boolean; strangerKey
                 ? [summary(20, { title: 'Rétro' })]
                 : [
                       summary(3, { title: 'Ordinaire' }),
-                      summary(SEALED, { sealed: { key: cell, title: seal.title } }),
-                      summary(9, { sealed: { key: cell, title: seal.title }, foreign: true })
+                      summary(SEALED, { sealed: { key: cell, title: seal.title, kid: 1 } }),
+                      summary(9, { sealed: { key: cell, title: seal.title, kid: 1 }, foreign: true })
                   ],
         usage: null,
         sealable: frame.workspaceId !== TEAM
@@ -104,7 +104,7 @@ async function setup(opts: { images?: boolean; lockedOnce?: boolean; strangerKey
             appearance: { background: '#fff', theme: 'dark' as const },
             overQuota: false,
             channel: null,
-            sealed: opts.strangerKey ? { ...seal, key: stranger } : seal
+            sealed: { ...seal, kid: 1, stale: false, ...(opts.strangerKey ? { key: stranger } : {}) }
         };
     });
     boards.on('whiteboard.previews', () => {

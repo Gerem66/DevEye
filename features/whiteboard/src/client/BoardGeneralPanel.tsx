@@ -24,6 +24,7 @@ import { WHITEBOARD_TITLE_MAX, type BoardAppearance, type BoardSummary } from '.
 import { manifest } from '../manifest';
 import { api } from './api';
 import { THEME_CHOICES } from './format';
+import { renameSealed } from './rekey';
 import { boardTitle, useBoardSeals } from './sealed';
 import styles from './style.module.css';
 import { duplicationOf } from './Whiteboard';
@@ -97,15 +98,9 @@ export default function BoardGeneralPanel({ scope, canWrite, close, gone }: Sett
         try {
             if (title.trim() !== savedTitle.trim()) {
                 const next = title.trim();
-                const sealedTitle = seal?.state === 'open' ? await seal.codec.sealTitle(next) : undefined;
-                await withSecrecy(() =>
-                    api.send(
-                        'whiteboard.rename',
-                        sealedTitle === undefined
-                            ? { boardId: board.id, title: next }
-                            : { boardId: board.id, title: '', sealedTitle }
-                    )
-                );
+                if (seal?.state === 'open' && board.sealed !== null && 'kid' in board.sealed) {
+                    await renameSealed(board.id, next, seal.codec, board.sealed.kid);
+                } else await withSecrecy(() => api.send('whiteboard.rename', { boardId: board.id, title: next }));
             }
             const appearance: Partial<BoardAppearance> = {};
             if (theme !== savedTheme) appearance.theme = themeOf(theme);

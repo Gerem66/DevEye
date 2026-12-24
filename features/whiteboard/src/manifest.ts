@@ -25,6 +25,11 @@ export const manifest = {
      * l'usage du tableau comme stockage, pas un argument d'offre.
      */
     quotas: [{ key: 'storage', label: 'de tableaux blancs', unit: 'bytes' }],
+    /**
+     * Dans un espace partagé, la clé des membres ne protège que les tableaux
+     * chiffrés, par leur clé : un tableau ordinaire y reste lisible du serveur.
+     */
+    clientTier: { memberKeys: true, covers: 'les tableaux chiffrés' },
     /** Général en tête des réglages d'un tableau : titre, thème, fond, copie, suppression. */
     settings: { item: ['general'] },
     commands: whiteboardCommands

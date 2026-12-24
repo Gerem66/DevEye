@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
 
-import { isItemSealed, newItemKey, openItemKey, webCryptoProvider, type ItemCipher } from '@deveye/types/crypto';
+import {
+    isItemSealed,
+    newItemKey,
+    openItemKey,
+    sealedKid,
+    webCryptoProvider,
+    type ItemCipher
+} from '@deveye/types/crypto';
 import type { SdkE2eContext, SdkE2eScenario } from '@deveye/types/sdk/server';
 
 import {
     BOARD_KEY_CELL,
+    isStaleBoardKey,
     type BoardFile,
     type BoardSeal,
     type BoardSummary,
@@ -12,6 +20,7 @@ import {
     type SealedFile
 } from '../contracts/domain';
 import { draftFile } from '../contracts/excalidrawFile';
+import { rekeyBoard } from '../contracts/rekey';
 import { sealedBoardCodec, type SealedBoardCodec } from '../contracts/sealedBoard';
 import { openSealedBoard, writeBoard, type BoardPort } from '../contracts/transfer';
 import { openScene, openTitle, whiteboard } from './_shared';
@@ -38,6 +47,8 @@ interface Sealed {
     boardId: number;
     /** Le codec du premier onglet, celui du navigateur. */
     codec: SealedBoardCodec;
+    /** Le rang de la clé du compte sous laquelle la clé du tableau a été tirée. */
+    kid: number;
     /** Deux onglets du même compte. */
     a: string;
     b: string;
@@ -87,6 +98,20 @@ function portOf(ctx: Ctx, opts?: { workspaceId: number }): BoardPort {
     };
 }
 
+/** Ce que la séance rend de la clé d'un tableau scellé. */
+type Joined = { sealed: { key: string; title: string; kid: number; stale: boolean } | null };
+
+/** Le refus d'une écriture scellée sous une clé de tableau qui ne vaut plus. */
+async function refusedStale(attempt: Promise<unknown>, what: string): Promise<void> {
+    try {
+        await attempt;
+    } catch (e) {
+        if (isStaleBoardKey(e)) return;
+        throw new Error(`${what} : refus pour clé à renouveler attendu, reçu « ${(e as Error).message} »`);
+    }
+    throw new Error(`${what} : accepté`);
+}
+
 async function refused(attempt: Promise<unknown>, code: string, what: string): Promise<void> {
     try {
         await attempt;
@@ -104,15 +129,19 @@ async function refused(attempt: Promise<unknown>, code: string, what: string): P
  * titre, ses éléments, son aperçu et son image scellés sous elle. Le serveur
  * fusionne et range des enveloppes, refuse tout clair, et ne partage, ne copie
  * ni ne déplace ce qu'il ne lit pas : le navigateur le porte lui-même ailleurs.
+ * Quand la clé du compte change, plus rien ne s'écrit sous celle du tableau
+ * avant qu'un navigateur lui en ait tiré une neuve.
  */
 export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
     id: 'sealed',
     label: 'Un tableau chiffré de bout en bout, que le serveur ne lit pas',
+    passwordEncrypted: true,
     steps: [
         {
             label: 'Créer un tableau dont l’appareil tire la clé',
             run: async (ctx) => {
-                const made = await newItemKey(provider, await ctx.clientCipher(), BOARD_KEY_CELL);
+                const tier = await ctx.clientCipher();
+                const made = await newItemKey(provider, tier, BOARD_KEY_CELL);
                 const codec = codecOf(made.cipher);
                 const { board } = await ctx.send<{ board: BoardSummary }>('whiteboard.add', {
                     title: '',
@@ -126,12 +155,14 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                         if ((e as { code?: string }).code !== 'not_found') throw e;
                     }
                 });
-                if (board.title !== '' || sealOf(board)?.key !== made.cell) {
-                    throw new Error('Le tableau ne revient pas scellé');
-                }
+                const seal = sealOf(board);
+                if (board.title !== '' || seal?.key !== made.cell) throw new Error('Le tableau ne revient pas scellé');
+                if (seal.kid !== tier.kid)
+                    throw new Error('Le tableau ne dit pas le rang de la clé qui scelle la sienne');
                 ctx.state.set('sealed', {
                     boardId: board.id,
                     codec,
+                    kid: seal.kid,
                     a: randomUUID(),
                     b: randomUUID()
                 } satisfies Sealed);
@@ -143,7 +174,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Refuser tout ce qui arrive en clair',
             run: async (ctx) => {
-                const { boardId, codec, a } = sealedOf(ctx);
+                const { boardId, codec, kid, a } = sealedOf(ctx);
                 const tier = await ctx.clientCipher();
                 const fresh = await newItemKey(provider, tier, BOARD_KEY_CELL);
                 const seal = { key: fresh.cell, title: await codecOf(fresh.cipher).sealTitle(TITLE) };
@@ -173,9 +204,12 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                     'Une clé de tableau scellée sous une clé qui n’est pas la courante'
                 );
 
-                await ctx.send('whiteboard.join', { boardId, clientId: a });
+                const joined = await ctx.send<Joined>('whiteboard.join', { boardId, clientId: a });
+                if (joined.sealed?.kid !== kid || joined.sealed.stale) {
+                    throw new Error('La séance ne rend pas la clé du tableau sous son rang, en état de servir');
+                }
                 await refused(
-                    ctx.send('whiteboard.push', { boardId, clientId: a, elements: [clear] }),
+                    ctx.send('whiteboard.push', { boardId, clientId: a, kid, elements: [clear] }),
                     'validation',
                     'Un élément en clair'
                 );
@@ -183,30 +217,45 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                     ctx.send('whiteboard.push', {
                         boardId,
                         clientId: a,
+                        kid,
                         elements: [{ ...(await envelope(codec, 'e2e-extra')), text: TEXT }]
                     }),
                     'validation',
                     'Une enveloppe qui porte un champ en clair'
                 );
                 await refused(
-                    ctx.send('whiteboard.rename', { boardId, title: TITLE }),
+                    ctx.send('whiteboard.rename', { boardId, kid, title: TITLE }),
                     'validation',
                     'Un titre en clair'
                 );
                 await refused(
-                    ctx.send('whiteboard.setPreview', { boardId, dataURL: PREVIEW }),
+                    ctx.send('whiteboard.setPreview', { boardId, kid, dataURL: PREVIEW }),
                     'validation',
                     'Un aperçu en clair'
                 );
                 await refused(
                     ctx.send('whiteboard.fileAdd', {
                         boardId,
+                        kid,
                         fileId: 'e2e-clear-file',
                         mimeType: 'image/png',
                         dataURL: IMAGE_URL
                     }),
                     'validation',
                     'Une image en clair'
+                );
+                await refusedStale(
+                    ctx.send('whiteboard.push', {
+                        boardId,
+                        clientId: a,
+                        kid: kid + 1,
+                        elements: [await envelope(codec, 'e2e-rank')]
+                    }),
+                    'Une enveloppe sous un autre rang que celui de la clé du tableau'
+                );
+                await refusedStale(
+                    ctx.send('whiteboard.rename', { boardId, title: '', sealedTitle: await codec.sealTitle(TITLE) }),
+                    'Un titre scellé qui ne dit pas sous quelle clé'
                 );
 
                 const { board: ordinary } = await ctx.send<{ board: BoardSummary }>('whiteboard.add', {
@@ -231,10 +280,11 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Dessiner à deux onglets : des enveloppes fusionnées sans être lues',
             run: async (ctx) => {
-                const { boardId, codec, a, b } = sealedOf(ctx);
+                const { boardId, codec, kid, a, b } = sealedOf(ctx);
                 await ctx.send('whiteboard.push', {
                     boardId,
                     clientId: a,
+                    kid,
                     elements: [
                         await envelope(codec, 'e2e-text', { version: 2, versionNonce: 500 }),
                         await envelope(codec, 'e2e-image', { fileId: FILE_ID })
@@ -275,6 +325,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 const loser = await ctx.send<{ accepted: number }>('whiteboard.push', {
                     boardId,
                     clientId: b,
+                    kid,
                     elements: [await envelope(mine, 'e2e-text', { version: 2, versionNonce: 900 })]
                 });
                 if (loser.accepted !== 0) throw new Error('La fusion ne suit pas la règle sur des enveloppes');
@@ -283,10 +334,10 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Une image scellée, que ni le serveur ni la modération ne voient',
             run: async (ctx) => {
-                const { boardId, codec } = sealedOf(ctx);
+                const { boardId, codec, kid } = sealedOf(ctx);
                 const packed = await codec.sealFile({ id: FILE_ID, mimeType: 'image/png', dataURL: IMAGE_URL });
                 if (packed === null) throw new Error('L’image ne se scelle pas');
-                const input = { boardId, ...packed };
+                const input = { boardId, kid, ...packed };
                 const first = await ctx.send<{ created: boolean }>('whiteboard.fileAdd', input);
                 const again = await ctx.send<{ created: boolean }>('whiteboard.fileAdd', input);
                 if (!first.created || again.created) throw new Error('Le second envoi aurait dû être reconnu');
@@ -314,13 +365,14 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
         {
             label: 'Renommer et poser un aperçu, scellés eux aussi',
             run: async (ctx) => {
-                const { boardId, codec } = sealedOf(ctx);
+                const { boardId, codec, kid } = sealedOf(ctx);
                 await ctx.send('whiteboard.rename', {
                     boardId,
+                    kid,
                     title: '',
                     sealedTitle: await codec.sealTitle(`${TITLE} (bis)`)
                 });
-                await ctx.send('whiteboard.setPreview', { boardId, sealed: await codec.sealPreview(PREVIEW) });
+                await ctx.send('whiteboard.setPreview', { boardId, kid, sealed: await codec.sealPreview(PREVIEW) });
                 const { boards } = await ctx.send<{ boards: BoardSummary[] }>('whiteboard.list', {});
                 const mine = boards.find((board) => board.id === boardId);
                 const listed = mine && sealOf(mine);
@@ -356,6 +408,9 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                     throw new Error('Tableau introuvable en base');
                 if (!row.board_key?.startsWith('S1.'))
                     throw new Error('La clé du tableau n’est pas une cellule scellée');
+                if (row.key_kid !== sealedKid(row.board_key)) {
+                    throw new Error('La ligne ne garde pas le rang de la clé qui a vu naître celle du tableau');
+                }
 
                 // Ce que le serveur lit en ouvrant ses propres couches : des enveloppes, rien d'autre.
                 const server = whiteboard().cipherFor(row.workspace_id);
@@ -380,6 +435,159 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 const parts: Buffer[] = [];
                 for await (const part of whiteboard().objects.get(file.object_key)) parts.push(part);
                 if (Buffer.concat(parts).includes(IMAGE)) throw new Error('L’image se lit dans le magasin');
+            }
+        },
+        {
+            label: 'La clé du compte change : celle du tableau ne scelle plus rien, un onglet lui en tire une neuve',
+            timeoutMs: 40_000,
+            run: async (ctx) => {
+                const { boardId, codec, kid, a, b } = sealedOf(ctx);
+                const seat = { boardId, clientId: a };
+                const rival = { boardId, clientId: b };
+                const former = await ctx.repo.files.find(boardId, codec.aliasOf(FILE_ID));
+                if (former === null) throw new Error('Ligne de l’image absente');
+                const replay = async () => ({
+                    ...seat,
+                    kid,
+                    elements: [await envelope(codec, 'e2e-text', { version: 2, versionNonce: 900 })]
+                });
+
+                await ctx.send('whiteboard.join', seat);
+                const idle = await ctx.send<{ state: string }>('whiteboard.rekeyBegin', seat);
+                if (idle.state !== 'fresh') throw new Error('Une clé qui vaut se dit à renouveler');
+
+                await ctx.renewClientKey();
+                const tier = await ctx.clientCipher();
+                if (tier.kid === kid) throw new Error('La clé du compte n’a pas changé');
+
+                // Assise avant le changement, la séance l'apprend d'elle-même en dessinant.
+                await ctx.waitFor(
+                    async () =>
+                        ctx.send('whiteboard.push', await replay()).then(
+                            () => false,
+                            (e: unknown) => {
+                                if (isStaleBoardKey(e)) return true;
+                                throw e;
+                            }
+                        ),
+                    { timeoutMs: 15_000, intervalMs: 500, what: 'le refus d’une poussée sous la clé à renouveler' }
+                );
+                const stale = await ctx.send<Joined>('whiteboard.join', seat);
+                if (stale.sealed?.kid !== kid || !stale.sealed.stale) {
+                    throw new Error('La séance ne dit pas la clé du tableau à renouveler');
+                }
+                await refusedStale(
+                    ctx.send('whiteboard.rename', {
+                        boardId,
+                        kid,
+                        title: '',
+                        sealedTitle: await codec.sealTitle(TITLE)
+                    }),
+                    'Un titre sous la clé à renouveler'
+                );
+                await refusedStale(
+                    ctx.send('whiteboard.setPreview', { boardId, kid, sealed: await codec.sealPreview(PREVIEW) }),
+                    'Un aperçu sous la clé à renouveler'
+                );
+                const late = await codec.sealFile({ id: 'e2e-late-file', mimeType: 'image/png', dataURL: IMAGE_URL });
+                if (late === null) throw new Error('L’image ne se scelle pas');
+                await refusedStale(
+                    ctx.send('whiteboard.fileAdd', { boardId, kid, ...late }),
+                    'Une image sous la clé à renouveler'
+                );
+
+                await ctx.send('whiteboard.join', rival);
+                const outcome = await rekeyBoard(
+                    {
+                        begin: () => ctx.send('whiteboard.rekeyBegin', seat),
+                        files: (fileIds) => ctx.send('whiteboard.files', { boardId, fileIds }),
+                        file: (image) => ctx.send('whiteboard.rekeyFile', { ...seat, ...image }),
+                        commit: (input) => ctx.send('whiteboard.rekey', { ...seat, ...input })
+                    },
+                    async (cell) => {
+                        // Le tour est pris : le second onglet attend son issue.
+                        const turn = await ctx.send<{ state: string }>('whiteboard.rekeyBegin', rival);
+                        if (turn.state !== 'busy') throw new Error('Deux onglets renouvellent la clé à la fois');
+                        return codecOf(await openItemKey(provider, tier, BOARD_KEY_CELL, cell));
+                    },
+                    async () => {
+                        const made = await newItemKey(provider, tier, BOARD_KEY_CELL);
+                        return { key: made.cell, codec: codecOf(made.cipher) };
+                    }
+                );
+                if (outcome.state !== 'done' || outcome.kid !== tier.kid) {
+                    throw new Error('La clé neuve du tableau n’est pas posée sous la clé courante du compte');
+                }
+                const next = outcome.codec;
+
+                await refusedStale(ctx.send('whiteboard.push', await replay()), 'Une poussée sous l’ancienne clé');
+                const again = await ctx.send<{ state: string }>('whiteboard.rekeyBegin', rival);
+                if (again.state !== 'fresh') throw new Error('La clé neuve se dit encore à renouveler');
+                const back = await ctx.send<Joined>('whiteboard.join', rival);
+                if (back.sealed?.key !== outcome.key || back.sealed.kid !== tier.kid || back.sealed.stale) {
+                    throw new Error('Le second onglet ne reçoit pas la clé neuve');
+                }
+                await ctx.send('whiteboard.push', {
+                    ...rival,
+                    kid: outcome.kid,
+                    elements: [await envelope(next, 'e2e-text', { version: 3 })]
+                });
+                await ctx.send('whiteboard.leave', seat);
+                await ctx.send('whiteboard.leave', rival);
+
+                // En base : tout ce que l'ancienne clé ouvrait est sous la neuve, et sous elle seule.
+                const row = await ctx.repo.boards.findById(boardId);
+                const scene = await ctx.repo.boards.loadScene(boardId);
+                const [preview] = await ctx.repo.boards.previews([boardId]);
+                if (row === null || scene === null || preview === undefined)
+                    throw new Error('Tableau introuvable en base');
+                if (row.board_key !== outcome.key || row.key_kid !== tier.kid) {
+                    throw new Error('La ligne ne garde pas la clé neuve et son rang');
+                }
+                const server = whiteboard().cipherFor(row.workspace_id);
+                const elements = await openScene(server, scene.scene);
+                if (elements === null || elements.length !== 2) throw new Error('La scène ne se relit pas en base');
+                for (const el of elements) {
+                    if ((await codec.openElement(el)) !== null) throw new Error('Un élément reste sous l’ancienne clé');
+                }
+                const text = elements.find((el) => el.id === 'e2e-text');
+                const image = elements.find((el) => el.id === 'e2e-image');
+                if (!text || (await next.openElement(text))?.text !== TEXT || text.version !== 3) {
+                    throw new Error('Le texte ne s’ouvre pas sous la clé neuve');
+                }
+                const alias = next.aliasOf(FILE_ID);
+                if (alias === former.file_id || image?.fileId !== alias) {
+                    throw new Error('L’image garde le pseudonyme que l’ancienne clé lui donnait');
+                }
+                if ((await next.openElement(image))?.fileId !== FILE_ID) {
+                    throw new Error('L’image ne retrouve pas son identifiant sous la clé neuve');
+                }
+                const title = await openTitle(server, row.content);
+                const shown = (await server.tryDecrypt(preview.preview)) ?? '';
+                if ((await next.openTitle(title)) !== `${TITLE} (bis)` || (await next.openPreview(shown)) !== PREVIEW) {
+                    throw new Error('Le titre ou l’aperçu ne s’ouvre pas sous la clé neuve');
+                }
+                if ((await codec.openTitle(title)) !== null || (await codec.openPreview(shown)) !== null) {
+                    throw new Error('Le titre ou l’aperçu reste sous l’ancienne clé');
+                }
+
+                const rows = await ctx.repo.files.listOf(boardId);
+                if (rows.length !== 1 || rows[0]?.file_id !== alias || rows[0].orphaned_at !== null) {
+                    throw new Error('Le tableau ne garde pas la seule image rescellée');
+                }
+                if ((await whiteboard().objects.head(former.object_key)) !== null) {
+                    throw new Error('L’image scellée sous l’ancienne clé est restée dans le magasin');
+                }
+                const read = await ctx.send<{ sealed: SealedFile[] }>('whiteboard.files', {
+                    boardId,
+                    fileIds: [alias]
+                });
+                const opened = read.sealed[0] && (await next.openFile(read.sealed[0]));
+                if (!opened || opened.id !== FILE_ID || opened.dataURL !== IMAGE_URL) {
+                    throw new Error('L’image rescellée ne s’ouvre pas sous la clé neuve');
+                }
+                ctx.state.set('sealed', { boardId, codec: next, kid: outcome.kid, a, b } satisfies Sealed);
+                return `Clé ${kid} du compte remplacée par la ${tier.kid}`;
             }
         },
         {
@@ -418,9 +626,11 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                 if (move.blockers.length === 0) throw new Error('Le déplacement s’offre');
                 await refused(ctx.send('whiteboard.duplicate', { boardId }), 'validation', 'La duplication');
 
-                // Dans un espace partagé, le serveur garde la clé de l'étage : aucun tableau scellé n'y naît.
+                // Un espace partagé dont le serveur garde la clé de l'étage : aucun tableau scellé n'y naît.
                 const list = await ctx.send<{ sealable: boolean }>('whiteboard.list', {}, there);
-                if (list.sealable) throw new Error('Un espace partagé se dit ouvert aux tableaux chiffrés');
+                if (list.sealable) {
+                    throw new Error('Un espace dont le serveur garde la clé se dit ouvert aux tableaux chiffrés');
+                }
                 const shared = await newItemKey(provider, await ctx.clientCipher(there), BOARD_KEY_CELL);
                 await refused(
                     ctx.send(
@@ -429,7 +639,7 @@ export const sealedScenario: SdkE2eScenario<WhiteboardRepo> = {
                         there
                     ),
                     'validation',
-                    'Un tableau chiffré dans un espace partagé'
+                    'Un tableau chiffré là où le serveur garde la clé'
                 );
                 ctx.state.set('elsewhere', workspace.id);
             }

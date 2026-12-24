@@ -7,7 +7,6 @@ import {
 } from '@deveye/types';
 import {
     newClientKey,
-    newIdentity,
     newRecoveryCode,
     normalizeRecoveryCode,
     recoveryCopyOf,
@@ -24,7 +23,7 @@ import { createUngatedSessionCipher } from '@/Services/SecureStore';
 import { env } from '@/Utils/Env';
 
 import type { TestSession } from '../accounts';
-import { deviceAuthKey, deviceCellCipher, deviceCrypto, deviceKeys, freshKdf } from '../device';
+import { deviceCellCipher, deviceCrypto, deviceEncryptAccount, deviceKeys, freshKdf } from '../device';
 import { check, expectRefusal, type E2eContext, type E2eScenario } from '../scenario';
 
 type Mine = { userId: number; keys: ClientKey[] };
@@ -98,22 +97,8 @@ async function plant(ctx: E2eContext, account: TestSession, workspaceId: number,
 }
 
 /** Active le chiffrement par mot de passe du compte, sans code de récupération : sa clé neuve, et sa clé de session. */
-async function enable(account: TestSession): Promise<{ kid: number; sessionKey: string }> {
-    const before = await account.client.send<Mine>('clientKeys.mine', {});
-    const kdf = freshKdf();
-    const keys = await deviceKeys(account.password, kdf);
-    const kid = before.keys.reduce((max, k) => Math.max(max, k.kid), 0) + 1;
-    const made = await newClientKey(deviceCrypto, { userId: before.userId, kid }, keys.kek);
-    const { status } = await account.client.send<Status>('secrecy.enable', {
-        proof: { authKey: await deviceAuthKey(account.client, account.password) },
-        kdfSalt: kdf.salt,
-        sessionKey: keys.sessionKey,
-        clientKey: { kid, wrapped: made.wrapped },
-        identity: await newIdentity(deviceCrypto, before.userId, keys.kek)
-    });
-    check(status.enabled, 'Le chiffrement par mot de passe n’est pas actif');
-    return { kid, sessionKey: keys.sessionKey };
-}
+const enable = (account: TestSession): Promise<{ kid: number; sessionKey: string }> =>
+    deviceEncryptAccount(account.client, account.password);
 
 /**
  * Pose un code de récupération neuf, avec la copie de chaque clé du navigateur

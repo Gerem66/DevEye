@@ -147,6 +147,12 @@ export async function openHeld(keys: TierKeys, cell: ClientCell, blob: string): 
     }
 }
 
+/** La clé sous laquelle l'étage scelle, et si le serveur en garde une copie : ce que `ctx.clientTier.current` rend. */
+export const currentOf = (keys: TierKeys): { kid: number | null; held: boolean } => ({
+    kid: keys.current,
+    held: keys.current !== null && keys.held.has(keys.current)
+});
+
 /** Le serveur garde-t-il de quoi ouvrir cette cellule ? */
 export function isHeld(keys: TierKeys, blob: string): boolean {
     const kid = sealedKid(blob);

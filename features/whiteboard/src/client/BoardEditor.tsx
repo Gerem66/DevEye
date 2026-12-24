@@ -48,7 +48,8 @@ const STATUS: Record<SessionStatus, { label: string; tone: 'ok' | 'busy' | 'warn
     saveFailed: { label: 'Échec d’enregistrement : nouvel essai en cours', tone: 'warn' },
     // Le voile et l'écran d'un tableau illisible disent déjà pourquoi rien ne se dessine.
     locked: { label: '', tone: 'warn' },
-    unreadable: { label: '', tone: 'warn' }
+    unreadable: { label: '', tone: 'warn' },
+    renewing: { label: 'Renouvellement de la clé du tableau…', tone: 'busy' }
 };
 
 const CLOSED = {
@@ -110,6 +111,17 @@ export default function BoardEditor({
         if (lockedOut) session.lock();
         else void session.unlock();
     }, [lockedOut, session]);
+
+    // Un membre vient de renouveler la clé de l'espace, ou de la confier à ce compte : la séance reprend sa
+    // place sous les clés relues. Verrouiller et déverrouiller ont leur propre geste.
+    const keyMark = keyStatus?.state === 'ready' ? `ready:${keyStatus.kid}` : (keyStatus?.state ?? null);
+    const knownKey = useRef(keyMark);
+    useEffect(() => {
+        const before = knownKey.current;
+        knownKey.current = keyMark;
+        if (before === null || before === 'locked' || before === keyMark) return;
+        if (keyMark?.startsWith('ready')) session.keysChanged();
+    }, [keyMark, session]);
 
     const listedTitle = board && board.sealed !== null && 'title' in board.sealed ? board.sealed.title : null;
     useEffect(() => {

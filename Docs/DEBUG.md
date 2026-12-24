@@ -61,16 +61,22 @@ serveur même : l'adresse TCP réelle, qu'aucun en-tête transmis ne change.
 ### Ajouter un scénario
 
 Dans un module : une entrée `e2e` de son `FeatureServer`, un scénario
-(`id`, `label`, `skip?`, `external?`, `moderator?`, `steps`), des étapes qui
+(`id`, `label`, `skip?`, `external?`, `moderator?`, `passwordEncrypted?`,
+`steps`), des étapes qui
 lèvent pour échouer. `external` nomme le tiers sans lequel il ne peut pas
 réussir (GitHub, Stripe) : la page l'affiche, la CI le laisse de côté.
 `moderator` ouvre le compte jetable en modérateur de l'instance, ce qu'il faut
-pour envoyer une commande déclarée `moderation: true`. Une étape est arrêtée
+pour envoyer une commande déclarée `moderation: true`. `passwordEncrypted`
+l'ouvre chiffré par son mot de passe, pour ce qui n'existe que sous une clé
+que le serveur ne garde pas. Une étape est arrêtée
 au bout de 20 s, ou de son `timeoutMs` ; un parcours au bout de deux minutes,
 allongées de ce que ses étapes demandent au-delà de ces 20 s. Le
 contexte (`SdkE2eContext`) donne un compte jetable connecté, `send` par sa
 socket, `fetch` vers une route publique, `waitFor`, et `defer`, à appeler
-juste après avoir créé quelque chose, avant ce qui peut échouer. `fetch` rend
+juste après avoir créé quelque chose, avant ce qui peut échouer.
+`clientCipher()` rend le chiffre de l'étage navigateur que l'appareil du
+compte tiendrait, et `renewClientKey()` tire une clé neuve à un compte
+`passwordEncrypted`. `fetch` rend
 `status`, `body` et `headers`, aux noms en minuscules et aux valeurs répétées
 jointes par `, ` ; il ne suit pas les redirections : un 302 revient tel quel,
 sa cible dans `headers.location`. Ce qui vit

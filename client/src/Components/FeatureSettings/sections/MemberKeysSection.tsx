@@ -92,6 +92,8 @@ interface Props {
     forget?: (place: Place) => Promise<number>;
     /** Ce que le module conseille après un renouvellement ; par défaut, ce que dit son manifest. */
     renewalAdvice?: string;
+    /** Ce que la clé protège quand ce n'est pas toute la fonctionnalité ; par défaut, ce que dit son manifest. */
+    covers?: string;
     /** Ce que le compte retient des clés des autres membres ; par défaut, celui de l'onglet. */
     book?: Pick<KeyBook, 'pins' | 'confirm' | 'subscribe'>;
 }
@@ -108,10 +110,14 @@ export default function MemberKeysSection({
     disable = disableHere,
     forget = forgetHere,
     renewalAdvice,
+    covers,
     book
 }: Props) {
     const feature = scope.feature;
     const label = featureDescriptor(feature).label;
+    // Une couverture partielle se nomme, avec son article : les phrases l'accordent au pluriel, jamais en genre.
+    const part = covers ?? moduleManifest(feature)?.clientTier?.covers ?? null;
+    const Part = part === null ? null : `${part.charAt(0).toUpperCase()}${part.slice(1)}`;
     const workspace = useActiveWorkspace();
     const me = useCurrentUser()?.id ?? null;
     const { data, error: loadError } = useResource(
@@ -213,24 +219,42 @@ export default function MemberKeysSection({
 
     const askEnable = (status: Status): void =>
         setConfirm({
-            title: `Chiffrer ${label} de bout en bout ?`,
-            description: (
-                <>
-                    <p>
-                        Seuls les membres dont le compte est chiffré par mot de passe pourront encore ouvrir {label}{' '}
-                        dans cet espace. Les autres en seront tenus à l’écart tant qu’ils n’activent pas ce chiffrement.
-                    </p>
-                    <p>
-                        Vous serez d’abord le seul à en détenir la clé. Si vous perdez votre mot de passe et votre code
-                        de récupération, son contenu sera perdu pour tout le monde.
-                    </p>
-                    <p>
-                        Vous pourrez le retirer plus tard : son contenu repassera alors sous la clé que le serveur
-                        garde.
-                    </p>
-                </>
-            ),
-            confirmLabel: 'Chiffrer de bout en bout',
+            title:
+                part === null
+                    ? `Chiffrer ${label} de bout en bout ?`
+                    : `Activer le chiffrement de bout en bout de ${label} ?`,
+            description:
+                part === null ? (
+                    <>
+                        <p>
+                            Seuls les membres dont le compte est chiffré par mot de passe pourront encore ouvrir {label}{' '}
+                            dans cet espace. Les autres en seront tenus à l’écart tant qu’ils n’activent pas ce
+                            chiffrement.
+                        </p>
+                        <p>
+                            Vous serez d’abord le seul à en détenir la clé. Si vous perdez votre mot de passe et votre
+                            code de récupération, son contenu sera perdu pour tout le monde.
+                        </p>
+                        <p>
+                            Vous pourrez le retirer plus tard : son contenu repassera alors sous la clé que le serveur
+                            garde.
+                        </p>
+                    </>
+                ) : (
+                    <>
+                        <p>
+                            Seuls les membres dont le compte est chiffré par mot de passe pourront ouvrir {part} dans
+                            cet espace. Le reste de {label} ne change pas : tous les membres y ont accès, et le serveur
+                            peut le lire.
+                        </p>
+                        <p>
+                            Vous serez d’abord le seul à en détenir la clé. Si vous perdez votre mot de passe et votre
+                            code de récupération, plus personne ne pourra ouvrir {part}.
+                        </p>
+                        <p>Vous pourrez le retirer plus tard : le serveur pourra alors lire {part}, comme le reste.</p>
+                    </>
+                ),
+            confirmLabel: part === null ? 'Chiffrer de bout en bout' : 'Activer le chiffrement',
             tone: 'primary',
             onConfirm: () => void enable(status)
         });
@@ -241,9 +265,9 @@ export default function MemberKeysSection({
             description: (
                 <>
                     <p>
-                        Le contenu de {label} repassera sous la clé que le serveur garde pour cet espace : le serveur
-                        pourra de nouveau le lire, et tous les membres qui y ont accès pourront l’ouvrir, y compris ceux
-                        dont le compte n’est pas chiffré par mot de passe.
+                        {Part === null
+                            ? `Le contenu de ${label} repassera sous la clé que le serveur garde pour cet espace : le serveur pourra de nouveau le lire, et tous les membres qui y ont accès pourront l’ouvrir, y compris ceux dont le compte n’est pas chiffré par mot de passe.`
+                            : `${Part} repasseront sous la clé que le serveur garde pour cet espace : le serveur pourra les lire, et tous les membres qui y ont accès pourront les ouvrir, y compris ceux dont le compte n’est pas chiffré par mot de passe.`}
                     </p>
                     <p>
                         Le déplacement se fait dans votre navigateur. S’il s’interrompt, celui d’un autre membre qui
@@ -261,7 +285,9 @@ export default function MemberKeysSection({
             description: (
                 <>
                     <p>
-                        Ce que {label} contient aujourd’hui dans cet espace ne pourra plus jamais être ouvert
+                        {Part === null
+                            ? `Ce que ${label} contient aujourd’hui dans cet espace ne pourra plus jamais être ouvert`
+                            : `${Part} que cet espace contient aujourd’hui ne pourront plus jamais s’ouvrir`}
                         {stranded.length > 0 ? `, même si l’accès est rendu à ${listed.format(stranded)}` : ''}.
                     </p>
                     <p>
@@ -297,14 +323,25 @@ export default function MemberKeysSection({
             ? 'Un de vos navigateurs s’en occupe.'
             : `Le navigateur de ${userOf(sealed.renewing.userId)?.username ?? 'un membre'} s’en occupe.`;
     const advice = renewalAdvice ?? moduleManifest(feature)?.clientTier?.renewalAdvice;
+    const lostWith = (whose: 'son' | 'le'): string =>
+        part === null ? `${whose} contenu sera perdu pour tout le monde` : `plus personne ne pourra ouvrir ${part}`;
 
     return (
         <div className={shell.section}>
-            <p className={shell.sectionHint}>
-                Dans un espace partagé, le serveur garde de quoi lire {label}, pour ses membres.{' '}
-                <Term id='endToEnd'>Chiffré de bout en bout</Term>, son contenu n’est plus lisible que par les membres
-                qui en détiennent la clé.
-            </p>
+            {part === null ? (
+                <p className={shell.sectionHint}>
+                    Dans un espace partagé, le serveur garde de quoi lire {label}, pour ses membres.{' '}
+                    <Term id='endToEnd'>Chiffré de bout en bout</Term>, son contenu n’est plus lisible que par les
+                    membres qui en détiennent la clé.
+                </p>
+            ) : (
+                <p className={shell.sectionHint}>
+                    Dans un espace partagé, le serveur garde de quoi lire {label}, pour ses membres. Le{' '}
+                    <Term id='endToEnd'>chiffrement de bout en bout</Term> ne protège ici que {part} : seuls les membres
+                    qui en détiennent la clé les lisent, pas le serveur.
+                    {!sealed && ' Tant qu’il est désactivé, on ne peut pas en créer dans cet espace.'}
+                </p>
+            )}
 
             <div className={styles.state}>
                 <div className={styles.stateText}>
@@ -346,7 +383,7 @@ export default function MemberKeysSection({
                 </div>
                 {!sealed && data.canEnable && (
                     <Button onClick={() => askEnable(data)} disabled={busy}>
-                        Chiffrer de bout en bout
+                        {part === null ? 'Chiffrer de bout en bout' : 'Activer le chiffrement'}
                     </Button>
                 )}
             </div>
@@ -358,13 +395,15 @@ export default function MemberKeysSection({
                         <span className={styles.stateTitle}>Plus aucun membre ne détient la clé</span>
                         <span className={shell.warning}>
                             {stranded.length > 0
-                                ? `${listed.format(stranded)} ${stranded.length > 1 ? 'la détiennent' : 'la détient'} encore, sans plus avoir accès à ${label}. Rendez-${stranded.length > 1 ? 'leur' : 'lui'} cet accès pour rouvrir son contenu.`
-                                : `Ceux qui la détenaient ont changé de clé de compte, ou n’ont plus de compte. Ce que ${label} contient dans cet espace ne peut plus être ouvert.`}
+                                ? `${listed.format(stranded)} ${stranded.length > 1 ? 'la détiennent' : 'la détient'} encore, sans plus avoir accès à ${label}. Rendez-${stranded.length > 1 ? 'leur' : 'lui'} cet accès pour rouvrir ${part ?? 'son contenu'}.`
+                                : `Ceux qui la détenaient ont changé de clé de compte, ou n’ont plus de compte. ${Part === null ? `Ce que ${label} contient dans cet espace ne peut plus être ouvert` : `${Part} de cet espace ne peuvent plus s’ouvrir`}.`}
                         </span>
                         <span className={shell.fieldHint}>
-                            {data.canForget
-                                ? `Abandonner la clé rend ${label} utilisable de nouveau, sous la clé que le serveur garde. Son contenu actuel est perdu.`
-                                : `Abandonner la clé demande de gérer l’espace et de pouvoir écrire dans ${label}.`}
+                            {!data.canForget
+                                ? `Abandonner la clé demande de gérer l’espace et de pouvoir écrire dans ${label}.`
+                                : Part === null
+                                  ? `Abandonner la clé rend ${label} utilisable de nouveau, sous la clé que le serveur garde. Son contenu actuel est perdu.`
+                                  : `Abandonner la clé ramène ${label} sous la clé que le serveur garde. ${Part} que cet espace contient aujourd’hui ne s’ouvriront plus.`}
                         </span>
                     </div>
                     {data.canForget && (
@@ -386,7 +425,7 @@ export default function MemberKeysSection({
                                 : sealed.stale === 1
                                   ? 'Un élément attend encore.'
                                   : 'Il ne reste qu’à retirer la clé des membres.'}{' '}
-                            D’ici là, seuls les membres qui détiennent la clé ouvrent {label}.
+                            D’ici là, seuls les membres qui détiennent la clé ouvrent {part ?? label}.
                         </span>
                         <span className={shell.fieldHint}>
                             {atWork ??
@@ -460,8 +499,8 @@ export default function MemberKeysSection({
             {sealed && holders.length === 1 && !unsealing && (
                 <p className={shell.warning} role='status'>
                     {holders[0].userId === me
-                        ? 'Vous êtes le seul membre à détenir la clé. Si vous perdez votre mot de passe et votre code de récupération, son contenu sera perdu pour tout le monde.'
-                        : `${userOf(holders[0].userId)?.username ?? 'Un seul membre'} est le seul à détenir la clé. S’il perd son mot de passe et son code de récupération, le contenu sera perdu pour tout le monde.`}
+                        ? `Vous êtes le seul membre à détenir la clé. Si vous perdez votre mot de passe et votre code de récupération, ${lostWith('son')}.`
+                        : `${userOf(holders[0].userId)?.username ?? 'Un seul membre'} est le seul à détenir la clé. S’il perd son mot de passe et son code de récupération, ${lostWith('le')}.`}
                 </p>
             )}
 
@@ -511,8 +550,9 @@ export default function MemberKeysSection({
                     <div className={styles.stateText}>
                         <span className={styles.stateTitle}>Retirer ce chiffrement</span>
                         <span className={shell.fieldHint}>
-                            {label} repasse sous la clé que le serveur garde pour l’espace : tous les membres qui y ont
-                            accès l’ouvrent de nouveau, et le serveur peut le lire.
+                            {Part === null
+                                ? `${label} repasse sous la clé que le serveur garde pour l’espace : tous les membres qui y ont accès l’ouvrent de nouveau, et le serveur peut le lire.`
+                                : `${Part} repassent sous la clé que le serveur garde pour l’espace : tous les membres qui y ont accès les ouvrent, et le serveur peut les lire.`}
                         </span>
                     </div>
                     <Button variant='secondary' onClick={askRemove} disabled={busy}>

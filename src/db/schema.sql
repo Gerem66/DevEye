@@ -1763,6 +1763,7 @@ CREATE TABLE `ft_whiteboard_boards` (
   `background` varchar(32) COLLATE utf8mb4_general_ci DEFAULT NULL,
   `theme` varchar(5) COLLATE utf8mb4_general_ci DEFAULT NULL,
   `board_key` varchar(255) COLLATE utf8mb4_general_ci DEFAULT NULL,
+  `key_kid` int unsigned DEFAULT NULL,
   `created` bigint NOT NULL DEFAULT (unix_timestamp()),
   `updated` bigint NOT NULL DEFAULT (unix_timestamp()),
   PRIMARY KEY (`id`),

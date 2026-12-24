@@ -1,8 +1,11 @@
 import {
+    Button,
+    ClientKeyGate,
     ConfirmDialog,
     ErrorNote,
     errorNote,
     invalidate,
+    StickyHeader,
     useActiveWorkspace,
     useLiveItemTarget,
     useResource,
@@ -24,7 +27,8 @@ import { api } from './api';
 import BoardEditor from './BoardEditor';
 import BoardGrid from './BoardGrid';
 import { duplicateSealed } from './carry';
-import { boardTitle, useBoardSeals } from './sealed';
+import { boardTitle, keyOutOfReach, useBoardSeals } from './sealed';
+import styles from './style.module.css';
 
 export interface BoardActions {
     duplicate(board: BoardSummary): void;
@@ -63,8 +67,9 @@ export default function Whiteboard(_props: FeatureViewProps) {
         [workspaceId]
     );
     const boards = list.data?.boards ?? [];
-    const { seals, protection } = useBoardSeals(boards);
+    const { seals, keyStatus } = useBoardSeals(boards);
     const secrecy = useSecrecy();
+    const keyState = keyStatus?.state;
 
     // Session verrouillée, la liste ne rend pas même le titre scellé d'un tableau : elle se relit au déverrouillage.
     const withheld = boards.some((board) => board.sealed !== null && 'locked' in board.sealed);
@@ -127,7 +132,21 @@ export default function Whiteboard(_props: FeatureViewProps) {
     const opened = openedId === null ? undefined : boards.find((board) => board.id === openedId);
     return (
         <>
-            {openedId !== null ? (
+            {opened !== undefined && opened.sealed !== null && keyOutOfReach(keyStatus) ? (
+                // Ce compte n'a pas la clé de l'espace : l'éditeur s'ouvre de lui-même quand un membre la lui confie.
+                <div className={styles.root}>
+                    <StickyHeader>
+                        <header className={styles.header}>
+                            <Button variant='ghost' icon='arrow-left' onClick={() => setOpenedId(null)}>
+                                Tableaux
+                            </Button>
+                        </header>
+                    </StickyHeader>
+                    <ClientKeyGate manifest={manifest} what='ce tableau'>
+                        {null}
+                    </ClientKeyGate>
+                </div>
+            ) : openedId !== null ? (
                 <BoardEditor
                     key={openedId}
                     boardId={openedId}
@@ -139,8 +158,12 @@ export default function Whiteboard(_props: FeatureViewProps) {
                 <BoardGrid
                     boards={boards}
                     seals={seals}
-                    protection={protection}
-                    canSeal={(list.data?.sealable ?? false) && secrecy.enabled}
+                    keyStatus={keyStatus}
+                    canSeal={
+                        (list.data?.sealable ?? false) &&
+                        secrecy.enabled &&
+                        (keyState === 'ready' || keyState === 'locked')
+                    }
                     loaded={list.data !== null}
                     usage={list.data?.usage ?? null}
                     canWrite={permissions.canFeature('whiteboard', 'write')}

@@ -19,6 +19,8 @@ export interface BoardRow {
     theme: string | null;
     /** La clé d'un tableau scellé, en cellule de l'étage navigateur ; `null` pour un tableau ordinaire. */
     board_key: string | null;
+    /** Le rang de la clé d'étage sous laquelle `board_key` a été tirée : la cellule suit l'étage, pas lui. */
+    key_kid: number | null;
     created: number;
     updated: number;
 }
@@ -29,6 +31,8 @@ export interface SceneRow {
     scene: string;
     version: number;
     sealed: number;
+    board_key: string | null;
+    key_kid: number | null;
 }
 
 export interface PreviewRow {
@@ -52,7 +56,7 @@ export interface FileRow {
 const OF_BOARD = `b.id, b.workspace_id, b.user_id, b.updated_by, b.content, b.scene_bytes, b.version,
     b.preview_bytes, b.preview_version, (b.preview IS NOT NULL) AS has_preview,
     (SELECT COALESCE(SUM(f.bytes), 0) FROM ft_whiteboard_files f WHERE f.board_id = b.id) AS files_bytes,
-    b.background, b.theme, b.board_key, b.created, b.updated`;
+    b.background, b.theme, b.board_key, b.key_kid, b.created, b.updated`;
 
 const FILE_COLUMNS = 'id, board_id, file_id, mime, bytes, object_key, created, orphaned_at';
 
@@ -80,6 +84,7 @@ export interface WhiteboardRepo {
             sceneBytes: number;
             appearance: BoardAppearance;
             boardKey: string | null;
+            keyKid: number | null;
             at: number;
         }): Promise<number>;
         rename(id: number, workspaceId: number, content: string, userId: number, at: number): Promise<boolean>;
@@ -92,6 +97,25 @@ export interface WhiteboardRepo {
             scene: string;
             sceneBytes: number;
             userId: number | null;
+            at: number;
+        }): Promise<boolean>;
+        /**
+         * Un tableau scellé sous une clé neuve : la cellule, son rang, et tout
+         * ce qu'elle scelle dans la ligne, d'une seule écriture. Compare-and-set
+         * sur `version`, comme `saveScene`.
+         */
+        rekey(input: {
+            id: number;
+            workspaceId: number;
+            baseVersion: number;
+            boardKey: string;
+            keyKid: number;
+            content: string;
+            scene: string;
+            sceneBytes: number;
+            preview: string | null;
+            previewBytes: number;
+            userId: number;
             at: number;
         }): Promise<boolean>;
         /** Un champ absent garde sa valeur. */
@@ -117,6 +141,8 @@ export interface WhiteboardRepo {
             bytes: number;
             objectKey: string;
             at: number;
+            /** Posée orpheline : une image qu'aucun élément ne montre encore, que le ménage retire si rien ne la réclame. */
+            orphaned?: boolean;
         }): Promise<number>;
         deleteRow(id: number): Promise<void>;
         /** Pose `orphaned_at` sur ce qu'aucun élément ne référence, le lève sur le reste. */
@@ -187,8 +213,8 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
                 const res = await q.execute(
                     `INSERT INTO ft_whiteboard_boards
                         (workspace_id, user_id, updated_by, content, scene, scene_bytes, version, background, theme,
-                         board_key, created, updated)
-                     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+                         board_key, key_kid, created, updated)
+                     VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
                     [
                         input.workspaceId,
                         input.userId,
@@ -199,6 +225,7 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
                         input.appearance.background,
                         input.appearance.theme,
                         input.boardKey,
+                        input.keyKid,
                         input.at,
                         input.at
                     ]
@@ -215,7 +242,7 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
             loadScene(id) {
                 return first(
                     q.query<SceneRow>(
-                        `SELECT id, workspace_id, scene, version, (board_key IS NOT NULL) AS sealed
+                        `SELECT id, workspace_id, scene, version, (board_key IS NOT NULL) AS sealed, board_key, key_kid
                            FROM ft_whiteboard_boards WHERE id = ?`,
                         [id]
                     )
@@ -229,6 +256,30 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
                     [
                         input.scene,
                         input.sceneBytes,
+                        input.userId,
+                        input.at,
+                        input.id,
+                        input.workspaceId,
+                        input.baseVersion
+                    ]
+                );
+                return res.affectedRows === 1;
+            },
+            async rekey(input) {
+                const res = await q.execute(
+                    `UPDATE ft_whiteboard_boards
+                        SET board_key = ?, key_kid = ?, content = ?, scene = ?, scene_bytes = ?, version = version + 1,
+                            preview = ?, preview_bytes = ?, preview_version = preview_version + 1,
+                            updated_by = ?, updated = ?
+                      WHERE id = ? AND workspace_id = ? AND version = ? AND board_key IS NOT NULL`,
+                    [
+                        input.boardKey,
+                        input.keyKid,
+                        input.content,
+                        input.scene,
+                        input.sceneBytes,
+                        input.preview,
+                        input.previewBytes,
                         input.userId,
                         input.at,
                         input.id,
@@ -305,9 +356,17 @@ export function createRepo(q: SdkQueryable): WhiteboardRepo {
             },
             async insert(input) {
                 const res = await q.execute(
-                    `INSERT INTO ft_whiteboard_files (board_id, file_id, mime, bytes, object_key, created)
-                     VALUES (?, ?, ?, ?, ?, ?)`,
-                    [input.boardId, input.fileId, input.mime, input.bytes, input.objectKey, input.at]
+                    `INSERT INTO ft_whiteboard_files (board_id, file_id, mime, bytes, object_key, created, orphaned_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                    [
+                        input.boardId,
+                        input.fileId,
+                        input.mime,
+                        input.bytes,
+                        input.objectKey,
+                        input.at,
+                        input.orphaned ? input.at : null
+                    ]
                 );
                 return res.insertId;
             },

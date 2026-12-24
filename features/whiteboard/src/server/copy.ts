@@ -35,8 +35,8 @@ export const whiteboardTree: ItemTree = [
         workspaceColumn: 'workspace_id',
         userColumn: 'user_id',
         sealed: ['content', 'scene', 'preview'],
-        // `board_key` : une copie arrive toujours en tableau ordinaire.
-        omit: ['updated_by', 'version', 'preview_version', 'board_key', 'created', 'updated']
+        // `board_key` et son rang : une copie arrive toujours en tableau ordinaire.
+        omit: ['updated_by', 'version', 'preview_version', 'board_key', 'key_kid', 'created', 'updated']
     },
     {
         table: 'ft_whiteboard_files',

@@ -4,6 +4,7 @@ import {
     Dialog,
     ErrorNote,
     errorNote,
+    FeatureSettingsButton,
     formatBytesFr,
     invalidate,
     pickFiles,
@@ -15,7 +16,7 @@ import {
     withSecrecy,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
-import type { ClientKeyProtection } from '@deveye/types/sdk/client';
+import type { ClientKeyStatus } from '@deveye/types/sdk/client';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import type { BoardSummary } from '../contracts/domain';
@@ -24,7 +25,7 @@ import { api } from './api';
 import { importBoard } from './carry';
 import { EXCALIDRAW_SOURCE, updatedLabel } from './format';
 import { parseExcalidraw, type ImportedBoard } from './importFile';
-import { boardTitle, newBoardSeal, sealLabel, type BoardSeal } from './sealed';
+import { boardTitle, keyOutOfReach, newBoardSeal, sealChip, type BoardSeal } from './sealed';
 import styles from './style.module.css';
 import type { BoardActions } from './Whiteboard';
 
@@ -82,7 +83,7 @@ const SEALED_HINT =
 export default function BoardGrid({
     boards,
     seals,
-    protection,
+    keyStatus,
     canSeal,
     loaded,
     usage,
@@ -93,9 +94,9 @@ export default function BoardGrid({
 }: {
     boards: readonly BoardSummary[];
     seals: ReadonlyMap<number, BoardSeal>;
-    /** Qui d'autre pourrait ouvrir un tableau scellé ici, quand l'onglet le sait. */
-    protection: ClientKeyProtection | null;
-    /** Un tableau chiffré de bout en bout peut naître ici : le serveur le permet, et le compte est chiffré par mot de passe. */
+    /** Où en est la clé de l'espace pour ce compte, quand l'onglet le sait. */
+    keyStatus: ClientKeyStatus | null;
+    /** Un tableau chiffré de bout en bout peut naître ici : le serveur le permet, et ce compte tient la clé de l'espace. */
     canSeal: boolean;
     loaded: boolean;
     usage: { used: number; limit: number } | null;
@@ -169,27 +170,35 @@ export default function BoardGrid({
                             Des schémas à main levée, dessinés à plusieurs en même temps.
                         </p>
                     </div>
-                    {canWrite && (
-                        <div className={styles.actions}>
-                            <Button variant='secondary' icon='upload' disabled={busy} onClick={() => void importFile()}>
-                                Importer
-                            </Button>
-                            {canSeal && (
+                    <div className={styles.actions}>
+                        <FeatureSettingsButton scope={{ kind: 'feature', feature: 'whiteboard' }} />
+                        {canWrite && (
+                            <>
                                 <Button
                                     variant='secondary'
-                                    icon='lock'
+                                    icon='upload'
                                     disabled={busy}
-                                    title={SEALED_HINT}
-                                    onClick={() => void create(true)}
+                                    onClick={() => void importFile()}
                                 >
-                                    Nouveau tableau chiffré
+                                    Importer
                                 </Button>
-                            )}
-                            <Button icon='add' disabled={busy} onClick={() => void create(false)}>
-                                Nouveau tableau
-                            </Button>
-                        </div>
-                    )}
+                                {canSeal && (
+                                    <Button
+                                        variant='secondary'
+                                        icon='lock'
+                                        disabled={busy}
+                                        title={SEALED_HINT}
+                                        onClick={() => void create(true)}
+                                    >
+                                        Nouveau tableau chiffré
+                                    </Button>
+                                )}
+                                <Button icon='add' disabled={busy} onClick={() => void create(false)}>
+                                    Nouveau tableau
+                                </Button>
+                            </>
+                        )}
+                    </div>
                 </header>
             </StickyHeader>
 
@@ -251,11 +260,7 @@ export default function BoardGrid({
                                     {board.sealed !== null && (
                                         <span className={styles.sealedChip}>
                                             <span className='icon icon-lock' aria-hidden='true' />
-                                            {seal?.state === 'unreadable'
-                                                ? 'Ne s’ouvre pas dans ce navigateur'
-                                                : seal?.state === 'open'
-                                                  ? sealLabel(protection)
-                                                  : 'Chiffré, session verrouillée'}
+                                            {sealChip(seal, keyStatus)}
                                         </span>
                                     )}
                                     <span className={styles.cardMeta}>
@@ -269,7 +274,8 @@ export default function BoardGrid({
                                             label={`Actions sur « ${title} »`}
                                             items={[
                                                 // Un tableau que ce navigateur n'ouvre pas ne se copie pas d'ici.
-                                                ...(seal?.state === 'unreadable'
+                                                ...(seal?.state === 'unreadable' ||
+                                                (board.sealed !== null && keyOutOfReach(keyStatus))
                                                     ? []
                                                     : [
                                                           {

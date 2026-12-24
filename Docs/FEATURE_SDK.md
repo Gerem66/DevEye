@@ -453,7 +453,9 @@ clientTier: {
   partirait avec un mot de passe oublié. Le module n'a rien à écrire pour
   cela ;
   `peekClientCipher()` ne demande jamais rien et rend `null` à la place : pour
-  ce qui se relit sur le geste de quelqu'un d'autre. `{ scope: 'account' }`
+  ce qui se relit sur le geste de quelqu'un d'autre. `{ reread: true }` fait
+  d'abord relire ses clés à l'onglet, pour une cellule que le chiffre en main
+  n'a pas ouverte et qu'une clé arrivée depuis ouvrirait. `{ scope: 'account' }`
   prend les clés du compte quel que soit l'espace affiché, pour une commande
   `access: { scope: 'account' }`.
 - **Le nom** (`label`) lie la cellule à ce qu'elle porte dans le module : une
@@ -465,6 +467,13 @@ clientTier: {
   `staleKey`, que `isStaleKeyRefusal` de `@deveye/types` reconnaît). Le
   module borne lui-même la taille (`sealedCellSchema.max(...)`), et garde le
   verrou s'il en veut un (`ctx.secrecy.isUnlocked()`).
+- **`ctx.clientTier.current()`** rend `{ kid, held }` : le rang de la clé sous
+  laquelle l'étage scelle dans cet espace (`null` tant qu'aucune n'existe), et
+  si le serveur en garde une copie. Pour un module qui tient sous l'étage
+  autre chose que des cellules : il refuse de créer ce qui se dirait « de bout
+  en bout » là où `held` est vrai, et sait par `kid` qu'une clé à lui, tirée
+  sous un rang antérieur, est à tirer de nouveau (le tableau blanc et la clé de
+  ses tableaux).
 - **`withClientKey(manifest, run, { scope? })`** donne à `run` le chiffre que
   `clientCipher()` rendrait. Une clé peut être renouvelée pendant qu'une page
   est ouverte : quand le serveur refuse la cellule pour cela, l'onglet relit
@@ -543,6 +552,13 @@ clientTier: {
   des cellules que `isLost` reconnaît. Une suppression qui doit rester
   possible sur ces cellules ne demande donc ni déverrouillage ni chiffre : le
   coffre retire ainsi ses entrées perdues.
+  Un module dont seule une partie passe par l'étage le dit par
+  `clientTier.covers` (« les tableaux chiffrés » : un groupe nominal au
+  pluriel avec son article, sans majuscule ni point final, 60 caractères au
+  plus). L'onglet « Chiffrement » parle alors de cette partie et dit que le
+  reste ne change pas. Ce module ne met pas toute sa vue sous `ClientKeyGate` :
+  il la pose là où l'élément chiffré s'ouvrirait, et laisse le reste utilisable
+  à qui attend la clé (`useClientKey` lui donne l'état).
 - **Ce que le navigateur calcule** se partage par les contrats : une fonction
   pure du module (`digestNote` des Notes) sert au serveur pour ce qu'il lit et
   au client pour ce qu'il ouvre, et les deux listes se ressemblent.
@@ -560,7 +576,10 @@ clientTier: {
   compte est propriétaire et a tous les droits sur les modules déclarés par
   `fakeServer().feature(manifest)`. Un
   parcours E2E reçoit `ctx.clientCipher()`, le chiffre que l'appareil du compte
-  d'essai tiendrait.
+  d'essai tiendrait. Un scénario déclaré `passwordEncrypted` ouvre ce compte
+  chiffré par son mot de passe : le serveur ne garde alors pas la clé de
+  l'étage de son espace personnel, et `ctx.renewClientKey()` lui en tire une
+  neuve, la précédente passant en retrait.
 
 - **À l'écran** : `<Term id='browserEncryption'>` explique « chiffré dans
   votre navigateur » et sa limite, et `<PlainHttpNotice className=… />` se pose
@@ -1029,6 +1048,11 @@ test('la commande affichée suit le code reçu', async () => {
   que le client envoie de lui-même (son état à chaque ouverture, sa présence
   dans un espace), qui reçoivent la réponse d'un compte ordinaire, seul dans
   son espace. `server.calls(commande)` rend ce qui a été reçu.
+- `server.feature(manifest, clientEntry)`, avec l'entrée client du module,
+  l'installe pour l'app entière : la coquille de réglages
+  (`FeatureSettingsButton`) et les portes de clé lisent alors son manifest.
+  Sans l'entrée, seuls ses contrats sont connus, et la coquille ne lui montre
+  aucun onglet.
 - `server.workspace('personal' | 'shared')` assoit le test dans un espace dont
   l'appelant est propriétaire ; sans cet appel, aucun espace n'est actif et
   `useActiveWorkspace()` rend `null`.

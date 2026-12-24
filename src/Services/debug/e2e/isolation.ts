@@ -11,7 +11,7 @@ import {
 import { listenerPortForHost } from '@/features/_sdk/register';
 import { maintenance } from '@/Services/maintenance';
 import type { TestSession } from './accounts';
-import { deviceCellCipher } from './device';
+import { deviceCellCipher, deviceRenewClientKey } from './device';
 import { check, waitFor, type E2eContext, type E2eScenario } from './scenario';
 
 /**
@@ -168,6 +168,12 @@ export function isolationScenario(
                                 featureId,
                                 opts?.workspaceId ?? workspace.id
                             ),
+                        renewClientKey: async () => {
+                            await deviceRenewClientKey(
+                                (command, input, o) => victim.client.send(command, input, o),
+                                victim.password
+                            );
+                        },
                         repo,
                         origins: ctx.deps.origins,
                         signal: ctx.signal,
