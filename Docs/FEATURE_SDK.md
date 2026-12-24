@@ -1056,6 +1056,9 @@ test('la commande affichée suit le code reçu', async () => {
 - `server.workspace('personal' | 'shared')` assoit le test dans un espace dont
   l'appelant est propriétaire ; sans cet appel, aucun espace n'est actif et
   `useActiveWorkspace()` rend `null`.
+- `server.account('user' | 'moderator' | 'admin')` donne au test un compte, à
+  ce rôle sur l'instance ; sans cet appel, aucun compte n'est connu et
+  `useCurrentUser()` rend `null`.
 - `server.ciphers` règle l'étage navigateur du test, qui n'a pas de vraie
   cryptographie : `protection` (ce que le chiffre dit du serveur), `held`
   (l'onglet tient-il ses clés), `unavailable` (l'état `waiting` ou `blocked`

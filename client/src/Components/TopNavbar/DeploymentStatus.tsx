@@ -1,6 +1,7 @@
 import { motion, AnimatePresence } from 'framer-motion';
+import { useLocalUser } from '@/stores/currentUser';
 import { useServerStatus } from '@/stores/serverStatus';
-import type { BootTask } from '@deveye/types';
+import { canModerate, type BootTask } from '@deveye/types';
 import styles from './DeploymentStatus.module.css';
 
 /** The task worth showing: errors first, then a warning, then the in-flight one. */
@@ -18,8 +19,17 @@ function pickPrimary(tasks: BootTask[]): BootTask | null {
  * crucially, errors/warnings before the related feature is used. Once
  * everything is `done` it disappears; a terminal `warning` stays as a calm
  * amber chip.
+ *
+ * For those who run this instance only: an ordinary account can act on none
+ * of it. The chip is not mounted for them, so their browser never polls
+ * `/api/status` on its behalf.
  */
 export function DeploymentStatus() {
+    const user = useLocalUser();
+    return user && canModerate(user.role) ? <DeploymentChip /> : null;
+}
+
+function DeploymentChip() {
     const status = useServerStatus();
     const visible = status !== null && !status.ready;
     const primary = visible ? pickPrimary(status.tasks) : null;

@@ -1,6 +1,6 @@
 {
   "strict": ["client/src/Components/SecrecyGate"],
-  "ceiling": 623,
+  "ceiling": 620,
   "untested": [
     "client/src/App.tsx",
     "client/src/Components/ActionMenu/index.tsx",
@@ -23,7 +23,6 @@
     "client/src/Components/Dialog/dialogPrimary.tsx",
     "client/src/Components/Dropzone/index.tsx",
     "client/src/Components/ErrorBoundary/index.tsx",
-    "client/src/Components/ErrorNote/index.tsx",
     "client/src/Components/ErrorNote/slot.tsx",
     "client/src/Components/FeatureSettings/NotificationsNotice.tsx",
     "client/src/Components/FeatureSettings/ReadOnlyNotice.tsx",
@@ -69,7 +68,6 @@
     "client/src/Components/Term/index.tsx",
     "client/src/Components/TextArea/index.tsx",
     "client/src/Components/TopNavbar/ConnectionStatus.tsx",
-    "client/src/Components/TopNavbar/DeploymentStatus.tsx",
     "client/src/Components/TopNavbar/EditableTopbarWidgets.tsx",
     "client/src/Components/TopNavbar/LivePresence.tsx",
     "client/src/Components/TopNavbar/PublicIp.tsx",
@@ -346,7 +344,6 @@
     "features/devices/src/client/TopbarWidget.tsx",
     "features/devices/src/client/index.tsx",
     "features/devices/src/client/manage/DeviceDialogs.tsx",
-    "features/devices/src/client/manage/DownloadAgent.tsx",
     "features/devices/src/client/manage/EnrollElsewhere.tsx",
     "features/devices/src/client/manage/LinkInfo.tsx",
     "features/devices/src/client/manage/ReconnectAgent.tsx",

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 
-import { AGENT_TARGETS, agentManifestSchema, type AgentManifest } from '@deveye/types';
+import { AGENT_TARGETS, agentManifestSchema, type AgentManifest, type BootTaskState } from '@deveye/types';
 
 import { env } from '@/Utils/Env';
 import { logger } from '@/logger';
@@ -165,11 +165,16 @@ async function settle(distDir: string, errors: string[], want: string, note?: st
         progress: null,
         detail: qualify(
             version
-                ? `Agents en v${version} — build v${want} indisponible`
+                ? `Agents en v${version}, build v${want} indisponible`
                 : `Build v${want} indisponible (${available}/${AGENT_TARGETS.length} binaires)`
         ),
         error: errorDetail
     });
+}
+
+/** Where the reconcile stands; `pending` until it has registered at boot. */
+export function agentSyncState(): BootTaskState {
+    return status.snapshot().tasks.find((t) => t.id === TASK_ID)?.state ?? 'pending';
 }
 
 interface ReconcileOptions {

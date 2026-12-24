@@ -3,8 +3,12 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { DeviceRow } from '@deveye/types';
 
+import { setFederationOriginsForTest } from '@/auth/federation';
+import { signAccessToken } from '@/auth/jwt';
 import type { Database } from '@/db';
 import { ORIGINS } from '@/features/_sdk/context';
+import { status } from '@/status';
+import { appVersion } from '@/version';
 import { agentRoutes } from './routes';
 
 /**
@@ -253,5 +257,34 @@ describe("l'installation", () => {
             assert.ok(res.body.includes(`'${ORIGINS.app}'`), path);
             assert.ok(!res.body.includes('__DEVEYE_SERVER__'), path);
         }
+    });
+});
+
+describe('les binaires proposés', () => {
+    // Une origine fédérée présente son jeton en en-tête : la session se lit sans cookie.
+    const ELSEWHERE = 'https://ailleurs.exemple';
+    before(() => setFederationOriginsForTest(ELSEWHERE));
+    after(() => setFederationOriginsForTest(undefined));
+
+    it('la réponse dit la version du serveur et où en est sa synchronisation', async () => {
+        const token = await signAccessToken(OWNER, 'session');
+        const targets = async (): Promise<{ serverVersion: string; sync: string }> => {
+            const res = await app.inject({
+                method: 'GET',
+                url: `/api/agent/targets?workspace=${WORKSPACE}`,
+                headers: { origin: ELSEWHERE, authorization: `Bearer ${token}` }
+            });
+            assert.equal(res.statusCode, 200);
+            return (res.json() as { data: { serverVersion: string; sync: string } }).data;
+        };
+
+        assert.deepEqual(await targets().then(({ serverVersion, sync }) => ({ serverVersion, sync })), {
+            serverVersion: appVersion(),
+            sync: 'pending'
+        });
+
+        status.register('agent-sync', 'Synchronisation des agents');
+        status.update('agent-sync', { state: 'warning' });
+        assert.equal((await targets()).sync, 'warning');
     });
 });

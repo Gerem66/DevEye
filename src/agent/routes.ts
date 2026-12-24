@@ -19,11 +19,12 @@ import { readAccessToken } from '@/auth/federation';
 import { signDeviceToken, verifyAccessToken } from '@/auth/jwt';
 import { holdsFeatureIn } from '@/features/_access';
 import { sha256hex } from '@/Utils/hash';
+import { appVersion } from '@/version';
 import { authenticateDevice, deviceTokenOf } from './deviceAuth';
 import { readInstaller, renderInstaller } from './installers';
 import { orderSigningPublicKey } from './orders';
 import type { AuditLog } from '@/Services/AuditLog';
-import { agentDistDir, readSyncedManifest } from './sync';
+import { agentDistDir, agentSyncState, readSyncedManifest } from './sync';
 import { metricIntervalOf } from './cadence';
 import { deviceRowToDevice } from './mappers';
 import type { MonitorHub } from './hub';
@@ -193,7 +194,16 @@ export async function agentRoutes(app: FastifyInstance, { db, hub, live, audit }
                 return { id: t.id, os: t.os, label: t.label, available: sizeBytes !== null, sizeBytes, sha256 };
             })
         );
-        return reply.send(ok(agentTargetsResponseSchema.parse({ agentVersion: manifest?.version ?? null, targets })));
+        return reply.send(
+            ok(
+                agentTargetsResponseSchema.parse({
+                    agentVersion: manifest?.version ?? null,
+                    serverVersion: appVersion(),
+                    sync: agentSyncState(),
+                    targets
+                })
+            )
+        );
     });
 
     // Stream a prebuilt agent binary as a download. Gated like the pairing it

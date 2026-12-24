@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-    APP_VERSION,
     Button,
     CopyButton,
     Dialog,
@@ -9,13 +8,14 @@ import {
     httpFetch,
     httpGet,
     useActiveWorkspace,
+    useCurrentUser,
     type ErrorNoteInput
 } from 'deveye-sdk-client';
 import {
     AGENT_TARGETS,
     agentTargetsResponseSchema,
-    compareVersions,
     type AgentOs,
+    type AgentTargetsResponse,
     type AgentTargetStatus
 } from '@deveye/types';
 
@@ -43,6 +43,32 @@ function formatSize(bytes: number | null): string {
     return `${Math.max(1, Math.round(bytes / 1024))} Ko`;
 }
 
+/** Le jeu d'agents que le serveur propose, et où en est sa synchronisation. */
+type Served = Pick<AgentTargetsResponse, 'agentVersion' | 'serverVersion' | 'sync'>;
+
+const CHECK_SYNC =
+    'Vérifiez la synchronisation des agents : AGENT_REPO, le jeton de téléchargement et le build de la CI.';
+
+/**
+ * Ce qui cloche dans le jeu servi, une fois la synchronisation arrêtée sur
+ * son verdict ; `null` quand il est bon ou qu'elle travaille encore.
+ * L'administrateur lit où réparer, les autres ce qu'ils peuvent signaler.
+ */
+function servedTrouble({ agentVersion, serverVersion, sync }: Served, isAdmin: boolean): string | null {
+    if (sync === 'error') {
+        return isAdmin
+            ? `Aucun binaire d’agent sur ce serveur. ${CHECK_SYNC}`
+            : 'Aucun agent n’est disponible au téléchargement sur ce DevEye pour le moment.';
+    }
+    if (sync !== 'warning') return null;
+    if (isAdmin) {
+        const served = agentVersion === null ? 'Agents de version inconnue' : `Agents en v${agentVersion}`;
+        return `${served}, alors que ce serveur est en v${serverVersion}. ${CHECK_SYNC}`;
+    }
+    const gap = agentVersion === null ? `v${serverVersion} attendue` : `v${agentVersion} au lieu de v${serverVersion}`;
+    return `Les agents proposés ici ne sont pas à la bonne version (${gap}).`;
+}
+
 /**
  * Two-step "Télécharger l'agent" picker: an OS, then the architecture.
  * Availability comes from `/api/agent/targets`; targets without a shipped binary
@@ -53,9 +79,10 @@ export function DownloadAgent({ open, onClose }: { open: boolean; onClose: () =>
     // Les deux routes exigent le droit d'appairer dans l'espace visé : elles
     // n'ont pas de session de socket pour le déduire.
     const workspaceId = useActiveWorkspace()?.id;
+    const isAdmin = useCurrentUser()?.role === 'admin';
     const [os, setOs] = useState<AgentOs | null>(null);
     const [statuses, setStatuses] = useState<AgentTargetStatus[]>([]);
-    const [agentVersion, setAgentVersion] = useState<string | null>(null);
+    const [served, setServed] = useState<Served | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<ErrorNoteInput | null>(null);
     /** Cible en cours de téléchargement (un seul à la fois). */
@@ -73,7 +100,7 @@ export function DownloadAgent({ open, onClose }: { open: boolean; onClose: () =>
         httpGet(`/api/agent/targets?workspace=${workspaceId ?? ''}`, agentTargetsResponseSchema)
             .then((res) => {
                 setStatuses(res.targets);
-                setAgentVersion(res.agentVersion);
+                setServed({ agentVersion: res.agentVersion, serverVersion: res.serverVersion, sync: res.sync });
             })
             .catch((e: unknown) => setError(errorNote(e, 'Impossible de récupérer les versions disponibles.')))
             .finally(() => setLoading(false));
@@ -124,12 +151,8 @@ export function DownloadAgent({ open, onClose }: { open: boolean; onClose: () =>
         }
     };
 
-    // The direction of the version gap decides the message: a served set NEWER
-    // than this interface is a deploy still rolling out (transient), a served
-    // set OLDER is a stale `agent/dist` that nothing will fix on its own.
-    const versionGap = agentVersion === null ? 0 : compareVersions(agentVersion, APP_VERSION);
-    const servedStale = versionGap < 0;
-    const versionMismatch = versionGap !== 0;
+    const trouble = served === null ? null : servedTrouble(served, isAdmin);
+    const syncing = served?.sync === 'pending' || served?.sync === 'running';
 
     const title = os ? `Agent pour ${OS_GROUPS.find((g) => g.os === os)?.label}` : "Télécharger l'agent";
 
@@ -159,26 +182,26 @@ export function DownloadAgent({ open, onClose }: { open: boolean; onClose: () =>
         >
             <ErrorNote note={error} />
 
-            {agentVersion !== null &&
-                (versionMismatch ? (
-                    <p className={`${styles.agentVersion} ${styles.agentVersionWarn}`}>
-                        <span className='icon icon-info' />
-                        {servedStale ? (
-                            <>
-                                Agent v{agentVersion}, en retard sur l’interface (v{APP_VERSION}). Les binaires proposés
-                                ici sont périmés : vérifiez la synchronisation des agents (AGENT_REPO / jeton de
-                                téléchargement).
-                            </>
-                        ) : (
-                            <>
-                                Agent v{agentVersion}, différent de l’interface (v{APP_VERSION}). Une nouvelle version
-                                est peut-être en cours de déploiement.
-                            </>
-                        )}
-                    </p>
-                ) : (
-                    <p className={styles.agentVersion}>Version de l’agent : v{agentVersion}</p>
-                ))}
+            {/* Sans code, le bandeau offre le signalement : l'écart ne se répare pas d'ici. */}
+            {trouble !== null && !isAdmin && <ErrorNote note={{ message: trouble, code: null }} />}
+
+            {trouble !== null && isAdmin ? (
+                <p className={`${styles.agentVersion} ${styles.agentVersionWarn}`}>
+                    <span className='icon icon-info' />
+                    {trouble}
+                </p>
+            ) : syncing ? (
+                <p className={styles.agentVersion}>
+                    Les agents de ce DevEye se mettent à jour. Réessayez dans quelques minutes pour avoir la dernière
+                    version.
+                </p>
+            ) : (
+                trouble === null &&
+                served !== null &&
+                served.agentVersion !== null && (
+                    <p className={styles.agentVersion}>Version de l’agent : v{served.agentVersion}</p>
+                )
+            )}
 
             {os === null ? (
                 <div className={styles.osGrid}>

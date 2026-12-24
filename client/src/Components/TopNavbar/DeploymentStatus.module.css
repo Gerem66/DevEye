@@ -4,7 +4,7 @@
     /* No flex `gap`: the inter-item spacing is carried by the icon and the text
        wrapper so the text can collapse to *zero* width on reveal, with no gap
        left dangling between the icon and the bar. */
-    max-width: 280px;
+    max-width: 340px;
     overflow: hidden;
     padding: 4px 10px;
     border-radius: 999px;
@@ -76,7 +76,7 @@
 .zone:hover .text,
 .zone.error .text,
 .zone.warning .text {
-    max-width: 240px;
+    max-width: 300px;
     margin-left: var(--space-xs);
     opacity: 1;
     transform: none;
@@ -139,4 +139,18 @@
     border-radius: 999px;
     background: var(--accent);
     transition: width var(--transition-fast);
+}
+
+/* A phone-width bar has no room for the wider pill, which would cover the
+   logo: just enough for the agent version warning to read in full. */
+@media (max-width: 640px) {
+    .zone {
+        max-width: 288px;
+    }
+
+    .zone:hover .text,
+    .zone.error .text,
+    .zone.warning .text {
+        max-width: 248px;
+    }
 }

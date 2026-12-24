@@ -10,6 +10,7 @@ import {
     type ErrorCode,
     type FeatureCommandName,
     type ServerMessage,
+    type UserRole,
     type WorkspaceKind
 } from '@deveye/types';
 import type { FeatureManifest } from '@deveye/types/sdk';
@@ -19,6 +20,7 @@ import type { z, ZodType } from 'zod';
 import { ws } from '@/api/ws';
 import { replaceCipherSource } from '@/keys/ciphers';
 import { moduleManifest, registerClientModules } from '@/sdk/registry';
+import { setCurrentUser } from '@/stores/currentUser';
 import { resetWorkspace, syncWorkspacesFromServer } from '@/stores/workspace';
 import { paperCipherSource, type PaperCiphers } from './paperCipher';
 
@@ -75,6 +77,11 @@ export interface FakeServer {
      * session le livre à la connexion. Sans cet appel, aucun espace n'est actif.
      */
     workspace(kind: WorkspaceKind): void;
+    /**
+     * Le compte du test, au rôle donné sur l'instance. Sans cet appel, aucun
+     * compte n'est connu et `useCurrentUser()` rend `null`.
+     */
+    account(role: UserRole): void;
     /**
      * L'étage navigateur du test : des cellules de papier (`paperCell`), que
      * `clientCipher()` scelle et ouvre sans cryptographie. À régler avant le
@@ -209,6 +216,7 @@ export function fakeServer(): FakeServer {
         received = [];
         problems = [];
         resetWorkspace();
+        setCurrentUser(null);
         Object.assign(ciphers, {
             protection: 'escrowed',
             held: true,
@@ -248,6 +256,28 @@ export function fakeServer(): FakeServer {
             assert.ok(FakeSocket.open, 'push : la socket n’est pas ouverte');
             FakeSocket.open.deliver({ command, payload: { ok: true, data } });
         },
+        account: (role) =>
+            setCurrentUser({
+                id: 1,
+                email: 'essai@example.test',
+                username: 'Essai',
+                avatar: '',
+                color: 'blue',
+                role,
+                settings: [],
+                security: {
+                    loginConfirmation: null,
+                    trustedBrowsers: null,
+                    twoFactor: false,
+                    stepUpValidation: false,
+                    passwordEncryption: false,
+                    reAuthValidation: false
+                },
+                personalWorkspaceId: 1,
+                defaultWorkspaceId: null,
+                lastLogin: 0,
+                created: 0
+            }),
         workspace: (kind) =>
             syncWorkspacesFromServer(
                 [
