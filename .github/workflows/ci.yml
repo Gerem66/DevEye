@@ -199,7 +199,7 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
+        run: cargo clippy --release --all-targets --features signer -- -D warnings
 
       - name: Build
         run: cargo build --release --locked

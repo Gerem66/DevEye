@@ -31,7 +31,7 @@
     "ci:features": "npm run lint:features && npm run format:check:features && npm run typecheck:features && npm run test:features",
     "ci:smoke": "tsx scripts/smoke-all.ts",
     "e2e": "tsx scripts/e2e-all.ts",
-    "ci:agent": "cd agent; /usr/bin/cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test",
+    "ci:agent": "cd agent; /usr/bin/cargo fmt --check && cargo clippy --all-targets --features signer -- -D warnings && cargo test",
     "clean": "rm -rf node_modules client/node_modules client/build package-lock.json",
     "test": "DOTENV_CONFIG_PATH=.env.test NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./scripts/property-setup.mjs' tsx --test \"src/**/*.test.ts\" \"scripts/lib/*.test.ts\" \"statuspage/*.test.ts\"",
     "test:features": "DOTENV_CONFIG_PATH=.env.test NODE_OPTIONS='--disable-warning=ExperimentalWarning --import=./scripts/property-setup.mjs' tsx --test \"features/*/src/**/*.test.ts\"",

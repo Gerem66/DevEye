@@ -41,8 +41,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("keygen") => {
-            use rand::rngs::OsRng;
-            let sk = SigningKey::generate(&mut OsRng);
+            use rand::RngCore;
+            let mut secret = [0u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut secret);
+            let sk = SigningKey::from_bytes(&secret);
             let vk: VerifyingKey = sk.verifying_key();
             // The public line is what goes into agent/update-signing.pub; the
             // private line is what goes into the CI secret AGENT_UPDATE_SIGNING_KEY.
