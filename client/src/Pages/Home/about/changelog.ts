@@ -12,6 +12,44 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG: readonly ChangelogEntry[] = [
     {
+        version: '0.28.0',
+        date: '2026-12-25',
+        changes: [
+            {
+                kind: 'added',
+                text: 'Sécurité : avec le chiffrement par mot de passe, le coffre de mots de passe, les notes privées, les projets confidentiels et les signatures PDF sont chiffrés dans le navigateur ; le serveur les range sans pouvoir les lire, à aucun moment, et l’export des données les sort dans une seconde archive, écrite par le navigateur, à décompresser au même endroit que la première'
+            },
+            {
+                kind: 'improved',
+                text: 'Connexion : passé la première connexion sur cette version, le mot de passe ne quitte plus le navigateur, ni pour se connecter ni pour confirmer une action ; un compte chiffré qui a un code de récupération en reçoit un nouveau, à noter avant de continuer, et la page de connexion dit pourquoi elle refuse'
+            },
+            {
+                kind: 'added',
+                text: 'Mots de passe : le coffre d’un espace partagé peut être chiffré de bout en bout, depuis l’onglet Chiffrement de ses réglages ; seuls les membres qui ont activé le chiffrement par mot de passe l’ouvrent, sa clé change quand l’un d’eux perd l’accès, et l’empreinte de la clé de chaque compte se compare dans Sécurité et dans la liste des membres'
+            },
+            {
+                kind: 'added',
+                text: 'Tableau blanc : avec le chiffrement par mot de passe, « Nouveau tableau chiffré » crée un tableau chiffré de bout en bout, dans l’espace personnel ou dans un espace partagé qui l’a activé ; son titre, son dessin, ses images et les curseurs restent illisibles pour le serveur, et il se copie, se déplace, se duplique et s’exporte par le navigateur'
+            },
+            {
+                kind: 'improved',
+                text: 'Appareils et CloudSync : le terminal, l’explorateur de fichiers et les journaux d’une machine sont chiffrés jusqu’à elle, et sa clé se compare avec celle qu’affiche l’agent ; tous trois demandent un agent à jour, qui se met à jour depuis la fiche de la machine, le terminal affiche plus vite une longue sortie et un gros fichier se télécharge sans tenir en mémoire'
+            },
+            {
+                kind: 'added',
+                text: 'Mail : les dossiers s’affichent en arbre, par ordre alphabétique, et se rangent par « Ranger dans… » ; la recherche comprend des mots-clés (de:, objet:, est:nonlu, avant:…) avec une barre de filtres et une aide, les messages cochés se déplacent dans un dossier, et une règle de tri créée depuis une recherche range les nouveaux messages à chaque relève'
+            },
+            {
+                kind: 'fixed',
+                text: 'Appareils et Uptime : le ménage des anciennes mesures ne retarde plus les relevés des agents ni des sondes, une machine restée connectée longtemps ne perd plus sa liaison, le code de l’application donné à la connexion n’est pas redemandé au premier terminal, la barre de défilement du terminal se saisit à la souris, et l’avertissement « Agents non à jour » ne s’affiche plus qu’aux administrateurs et aux modérateurs'
+            },
+            {
+                kind: 'fixed',
+                text: 'Mail, Notes, Tableau blanc et Sentinelle : une boîte dont la connexion tombe n’arrête plus le serveur, un enregistrement refusé ne perd plus le texte d’une note, un texte en cours de frappe ne disparaît plus chez les autres participants d’un tableau, et clore ou rouvrir un constat demande le droit d’écrire sur la machine'
+            }
+        ]
+    },
+    {
         version: '0.27.2',
         date: '2026-11-25',
         changes: [
